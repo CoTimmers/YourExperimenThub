@@ -1,0 +1,176 @@
+# YourExperimenThub — production-style stack: PostgreSQL + N stateless API
+# replicas + nginx frontend (static SPA + reverse proxy, the single ingress).
+#
+# Quick start (from the repo root):
+#   1. Create ./.env with a strong secret (the api service refuses to start
+#      without one — there is deliberately NO insecure default):
+#        printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\n' \
+#          "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" > .env
+#   2. docker compose up -d --build
+#   3. Open http://localhost:8080  (smoke test: node scripts/e2e-smoke.mjs)
+#
+# SCALING (single host):
+#   docker compose up -d --scale api=3
+#   - The api service publishes no host ports (nginx is the only ingress), so
+#     replicas never collide; nginx re-resolves the `api` DNS name every 10s
+#     (resolver 127.0.0.11 in infra/nginx.conf) and spreads requests across
+#     replica IPs.
+#   - ALL api replicas share the same named `media` volume mounted at
+#     /app/uploads — this is the horizontal-scaling contract for the local-disk
+#     storage adapter and it only holds on a single host. Scaling across hosts
+#     requires the S3-compatible storage adapter first (see ARCHITECTURE.md).
+#   - A one-shot `migrate` service completes schema sync before any API replica
+#     starts, so first boot and `--scale api=N` use a single schema writer.
+
+services:
+  recommender:
+    build: ./recommender
+    environment:
+      PORT: "7010"
+      LOG_REQUESTS: ${RECOMMENDER_LOG_REQUESTS:-1}
+      MAX_CONCURRENT_REQUESTS: ${RECOMMENDER_MAX_CONCURRENT_REQUESTS:-4}
+      REQUEST_QUEUE_TIMEOUT_SECONDS: ${RECOMMENDER_QUEUE_TIMEOUT_SECONDS:-0.05}
+      # Optional researcher-sandbox budget overrides (see recommender/README.md).
+      SANDBOX_STAGE_WALL_SECONDS: ${SANDBOX_STAGE_WALL_SECONDS:-3.0}
+      SANDBOX_PIPELINE_WALL_SECONDS: ${SANDBOX_PIPELINE_WALL_SECONDS:-8.0}
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-512}
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 1g
+    networks:
+      - recommender_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7010/readyz', timeout=2).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: yeh
+      # Required even though the DB lives only on an internal Docker network.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}
+      POSTGRES_DB: yourexperimenthub
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - database_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yeh -d yourexperimenthub"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql://yeh:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/yourexperimenthub
+      RUN_MIGRATIONS: "true"
+      START_SERVER: "false"
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - database_internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: ./backend
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      DATABASE_URL: postgresql://yeh:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/yourexperimenthub
+      # Required, >= 32 chars, no default — generate with: openssl rand -hex 48
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required in .env — generate one with openssl rand -hex 48}
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_MB: "500"
+      # Same-origin in production (nginx proxies /api), so CORS barely matters;
+      # set it to the public origin anyway for correctness.
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+      # Optional Python recommender service. The API falls back to its local
+      # heuristic if this URL is blank or unavailable.
+      RECOMMENDER_URL: ${RECOMMENDER_URL:-http://recommender:7010}
+      RECOMMENDER_TIMEOUT_MS: ${RECOMMENDER_TIMEOUT_MS:-3000}
+      RESEARCH_PYTHON_TIMEOUT_MS: ${RESEARCH_PYTHON_TIMEOUT_MS:-15000}
+      # Optional participant recruitment integrations.
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:8080}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: "${EMAIL_FROM:-YourExperimentHub <studies@example.com>}"
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # Schema sync is owned by the one-shot migrate service above.
+      RUN_MIGRATIONS: "false"
+    volumes:
+      # Shared by ALL api replicas — the media store (single-host constraint).
+      - media:/app/uploads
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge
+      - database_internal
+      - recommender_internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      recommender:
+        condition: service_healthy
+    healthcheck:
+      # /readyz = DB ping + media-dir writability (503 => wget exits non-zero).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3001/api/v1/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      # infra/nginx.conf lives outside the frontend context; expose it to the
+      # build as a named context (COPY --from=infra in frontend/Dockerfile).
+      additional_contexts:
+        infra: ./infra
+    ports:
+      - "8080:80"
+    networks:
+      - edge
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  media:
+
+networks:
+  edge:
+  database_internal:
+    internal: true
+  recommender_internal:
+    internal: true

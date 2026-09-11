@@ -1,0 +1,14 @@
+node_modules
+dist
+uploads
+coverage
+test
+*.db
+*.db-journal
+prisma/dev.db
+prisma/schema.postgres.prisma
+.env
+.env.*
+!.env.example
+npm-debug.log*
+.DS_Store

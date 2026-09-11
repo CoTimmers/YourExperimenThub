@@ -1,0 +1,444 @@
+// Data model for YourExperimenThub.
+// Dev: SQLite. Prod: switch provider to "postgresql" (see infra/README notes);
+// enums/arrays are modeled as validated strings to stay portable between both.
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "darwin", "darwin-arm64"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String   @id
+  email            String   @unique
+  passwordHash     String
+  handle           String   @unique
+  displayName      String
+  description      String   @default("")
+  avatarColor      String
+  // Legacy accounts predate explicit roles and already had researcher access.
+  // Registration always supplies this field; the default only keeps existing
+  // installations usable when the column is added.
+  accountType      String   @default("researcher") // researcher | participant
+  authVersion      Int      @default(0)
+  storageUsedBytes BigInt   @default(0)
+  subscriberCount  Int      @default(0)
+  createdAt        DateTime @default(now())
+
+  videos              Video[]
+  comments            Comment[]
+  refreshTokens       RefreshToken[]
+  videoReactions      VideoReaction[]
+  commentLikes        CommentLike[]
+  subscriptions       Subscription[]                  @relation("subscriber")
+  subscribers         Subscription[]                  @relation("channel")
+  watchHistory        WatchHistory[]
+  researchExperiments ResearchExperiment[]            @relation("ResearchExperimentOwner")
+  publishedAlgorithms PublishedRecommenderAlgorithm[]
+  researchAssignments ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
+}
+
+// A public catalog entry is a stable family. Every POSTed update creates a new
+// child version; version rows are immutable and remain available to experiment
+// snapshots after the family is unpublished.
+model PublishedRecommenderAlgorithm {
+  id              String                                 @id
+  ownerId         String
+  owner           User                                   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name            String
+  description     String
+  contractVersion String                                 @default("candidate-context-v1")
+  latestVersion   Int                                    @default(1)
+  published       Boolean                                @default(true)
+  createdAt       DateTime                               @default(now())
+  updatedAt       DateTime                               @updatedAt
+  versions        PublishedRecommenderAlgorithmVersion[]
+
+  @@index([published, updatedAt(sort: Desc), id])
+  @@index([ownerId, updatedAt(sort: Desc)])
+}
+
+model PublishedRecommenderAlgorithmVersion {
+  publicationId     String
+  version           Int
+  publication       PublishedRecommenderAlgorithm @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  name              String
+  description       String
+  authorDisplayName String
+  source            String
+  checksum          String
+  contractVersion   String                        @default("candidate-context-v1")
+  createdAt         DateTime                      @default(now())
+
+  @@id([publicationId, version])
+  @@index([publicationId, createdAt(sort: Desc)])
+}
+
+model RefreshToken {
+  id        String    @id
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model Video {
+  id           String   @id
+  ownerId      String
+  owner        User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  title        String
+  description  String   @default("")
+  tags         String   @default("") // comma-separated, normalized lowercase
+  visibility   String   @default("public") // public | unlisted | private
+  filePath     String
+  thumbPath    String?
+  mimeType     String
+  fileSize     Int
+  durationSec  Float    @default(0)
+  viewCount    Int      @default(0)
+  likeCount    Int      @default(0)
+  dislikeCount Int      @default(0)
+  commentCount Int      @default(0)
+  publishedAt  DateTime @default(now())
+  createdAt    DateTime @default(now())
+
+  comments  Comment[]
+  reactions VideoReaction[]
+  views     VideoView[]
+  history   WatchHistory[]
+
+  @@index([visibility, publishedAt(sort: Desc), id])
+  @@index([visibility, viewCount(sort: Desc), id])
+  @@index([ownerId, publishedAt(sort: Desc)])
+}
+
+model VideoReaction {
+  userId    String
+  videoId   String
+  type      String // like | dislike
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@id([userId, videoId])
+  @@index([videoId])
+  @@index([userId, type, createdAt(sort: Desc)])
+}
+
+// One row per (video, viewer, 6h bucket) — deduplicates view counting.
+model VideoView {
+  videoId   String
+  viewerKey String // "u:<userId>" or "s:<anonSessionId>"
+  bucket    Int // floor(epochSeconds / 21600)
+  createdAt DateTime @default(now())
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@id([videoId, viewerKey, bucket])
+}
+
+model Comment {
+  id         String    @id
+  videoId    String
+  video      Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  authorId   String
+  author     User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parentId   String?
+  parent     Comment?  @relation("replies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies    Comment[] @relation("replies")
+  text       String
+  likeCount  Int       @default(0)
+  replyCount Int       @default(0)
+  edited     Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+
+  likes CommentLike[]
+
+  @@index([videoId, parentId, createdAt(sort: Desc)])
+  @@index([videoId, parentId, likeCount(sort: Desc)])
+  @@index([parentId, createdAt])
+}
+
+model CommentLike {
+  userId    String
+  commentId String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@id([userId, commentId])
+  @@index([commentId])
+}
+
+model Subscription {
+  subscriberId String
+  channelId    String
+  createdAt    DateTime @default(now())
+  subscriber   User     @relation("subscriber", fields: [subscriberId], references: [id], onDelete: Cascade)
+  channel      User     @relation("channel", fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@id([subscriberId, channelId])
+  @@index([channelId])
+  @@index([subscriberId, createdAt(sort: Desc)])
+}
+
+model WatchHistory {
+  userId    String
+  videoId   String
+  watchedAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@id([userId, videoId])
+  @@index([userId, watchedAt(sort: Desc)])
+}
+
+model ResearchExperiment {
+  id                           String   @id
+  ownerId                      String
+  owner                        User     @relation("ResearchExperimentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  code                         String   @unique
+  name                         String
+  status                       String
+  experimentPurpose            String   @default("recommender")
+  trainingVideoSelection       String   @default("random")
+  trainingVideoIds             String   @default("")
+  participantInstructions      String   @default("")
+  datasetMode                  String
+  datasetName                  String
+  videoIds                     String   @default("")
+  importedInteractions         String   @default("")
+  metadata                     String   @default("")
+  videoFormat                  String
+  userIds                      String   @default("")
+  participantMode              String   @default("openCode")
+  participantEmails            String   @default("[]")
+  syntheticUsers               Boolean  @default(false)
+  openRouterModel              String   @default("")
+  syntheticPersonas            String   @default("[]")
+  syntheticSystemPrompt        String   @default("")
+  syntheticChoicePrompt        String   @default("")
+  syntheticDecisionPrompt      String   @default("")
+  syntheticQuestionnairePrompt String   @default("")
+  syntheticPromptVersion       Int      @default(1)
+  syntheticRunStatus           String   @default("idle")
+  syntheticRunCompleted        Int      @default(0)
+  syntheticRunTotal            Int      @default(0)
+  syntheticRunError            String   @default("")
+  algorithms                   String   @default("[]")
+  // Immutable, server-resolved catalog snapshots. Source stays executable even
+  // when a catalog family later publishes a new version or is unpublished.
+  publishedAlgorithms          String   @default("[]")
+  algorithmAssignmentMode      String   @default("roundRobin")
+  nextAssignmentIndex          Int      @default(0)
+  customAlgorithmName          String   @default("")
+  customAlgorithmCode          String   @default("")
+  preFilterMethods             String   @default("[]")
+  postFilterMethods            String   @default("[]")
+  customPreFilterName          String   @default("")
+  customPreFilterCode          String   @default("")
+  customPostFilterName         String   @default("")
+  customPostFilterCode         String   @default("")
+  shareAlgorithm               Boolean  @default(false)
+  trainBeforeStart             Boolean  @default(false)
+  warmupInteractions           Int      @default(0)
+  warmupVideoIds               String   @default("")
+  warmupMinWatchSeconds        Int      @default(5)
+  feedbackTypes                String   @default("[]")
+  interactionDepth             Int      @default(20)
+  recommendationLimit          Int      @default(20)
+  endFormEnabled               Boolean  @default(false)
+  questions                    String   @default("[]")
+  shareData                    Boolean  @default(false)
+  participantCount             Int      @default(0)
+  syncVersion                  Int      @default(0)
+  createdAt                    DateTime
+  updatedAt                    DateTime
+  syncedAt                     DateTime @updatedAt
+
+  videos                 ResearchExperimentVideo[]
+  users                  ResearchExperimentUser[]
+  interactions           ResearchExperimentInteraction[]
+  algorithmRows          ResearchExperimentAlgorithm[]
+  feedbackQuestions      ResearchExperimentFeedbackQuestion[]
+  questionnaireResponses ResearchExperimentQuestionnaireResponse[]
+  syntheticLlmCalls      ResearchExperimentSyntheticLlmCall[]
+  invitations            ResearchExperimentInvitation[]
+
+  @@index([ownerId, updatedAt(sort: Desc)])
+  @@index([shareData, updatedAt(sort: Desc)])
+}
+
+model ResearchExperimentInvitation {
+  id               String             @id
+  experimentId     String
+  email            String
+  participantId    String
+  tokenHash        String             @unique
+  sentAt           DateTime?
+  acceptedAt       DateTime?
+  acceptedByUserId String?
+  createdAt        DateTime           @default(now())
+  experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@unique([experimentId, email])
+  @@index([experimentId, sentAt])
+  @@index([acceptedByUserId])
+}
+
+model ResearchExperimentVideo {
+  experimentId     String
+  videoId          String
+  source           String
+  sourceId         String
+  title            String
+  url              String
+  providerUrl      String             @default("")
+  thumbnailUrl     String
+  description      String             @default("")
+  channelTitle     String             @default("")
+  publishedAt      String             @default("")
+  durationSeconds  Int                @default(0)
+  viewCount        String             @default("")
+  likeCount        String             @default("")
+  commentCount     String             @default("")
+  tags             String             @default("")
+  metadataJson     String             @default("")
+  enrichmentStatus String             @default("pending")
+  enrichedAt       String             @default("")
+  enrichmentError  String             @default("")
+  datasetName      String
+  position         Int
+  playable         Boolean
+  experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@id([experimentId, videoId])
+  @@index([experimentId, position])
+  @@index([experimentId, enrichmentStatus])
+}
+
+model ResearchExperimentUser {
+  experimentId     String
+  participantId    String
+  accountId        String?
+  source           String
+  profile          String
+  contactAgain     Boolean
+  algorithmId      String
+  assignmentSource String
+  joinedAt         String
+  experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  account          User?              @relation("ResearchParticipantAccount", fields: [accountId], references: [id], onDelete: SetNull)
+
+  @@id([experimentId, participantId])
+  @@unique([experimentId, accountId])
+  @@index([experimentId, algorithmId])
+}
+
+model ResearchExperimentInteraction {
+  experimentId            String
+  interactionId           String
+  participantId           String
+  videoId                 String
+  eventType               String
+  rating                  String
+  liked                   String
+  watchTimeMs             String
+  algorithmId             String
+  rank                    String
+  recommendationSetId     String
+  recommendedVideoIds     String
+  recommendationLatencyMs String
+  textFeedback            String
+  createdAt               String
+  source                  String
+  metadata                String
+  experiment              ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@id([experimentId, interactionId])
+  @@index([experimentId, participantId])
+  @@index([experimentId, videoId])
+  @@index([experimentId, eventType])
+  @@index([experimentId, algorithmId])
+}
+
+model ResearchExperimentAlgorithm {
+  experimentId       String
+  algorithmId        String
+  label              String
+  source             String
+  shared             Boolean
+  trainBeforeStart   Boolean
+  warmupInteractions Int
+  experiment         ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@id([experimentId, algorithmId])
+}
+
+model ResearchExperimentFeedbackQuestion {
+  experimentId String
+  questionId   String
+  text         String
+  type         String
+  position     Int
+  experiment   ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@id([experimentId, questionId])
+  @@index([experimentId, position])
+}
+
+model ResearchExperimentQuestionnaireResponse {
+  experimentId  String
+  participantId String
+  questionId    String
+  questionText  String
+  questionType  String
+  answerText    String
+  answerValue   Int?
+  submissionId  String
+  submittedAt   DateTime
+  experiment    ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@id([experimentId, participantId, questionId])
+  @@index([experimentId, participantId])
+  @@index([experimentId, questionId])
+  @@index([experimentId, submissionId])
+}
+
+model ResearchExperimentSyntheticLlmCall {
+  experimentId        String
+  callId              String
+  participantId       String
+  personaId           String
+  personaName         String
+  personaRun          Int
+  callType            String
+  phase               String
+  sequence            Int
+  attempt             Int                @default(1)
+  videoId             String
+  recommendationSetId String
+  model               String
+  systemPrompt        String
+  userPrompt          String
+  rawAnswer           String
+  parsedAnswer        String
+  status              String
+  error               String
+  latencyMs           Int
+  createdAt           DateTime           @default(now())
+  experiment          ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@id([experimentId, callId])
+  @@index([experimentId, participantId])
+  @@index([experimentId, callType])
+  @@index([experimentId, status])
+  @@index([experimentId, createdAt])
+}

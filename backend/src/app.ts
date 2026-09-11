@@ -1,0 +1,104 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
+import multipart from '@fastify/multipart';
+import { config, isTest } from './config.js';
+import authPlugin from './plugins/auth.js';
+import errorPlugin from './plugins/errors.js';
+import authRoutes from './modules/auth/routes.js';
+import channelRoutes from './modules/channels/routes.js';
+import videoRoutes from './modules/videos/routes.js';
+import mediaRoutes from './modules/videos/media.js';
+import commentRoutes from './modules/comments/routes.js';
+import subscriptionRoutes from './modules/subscriptions/routes.js';
+import historyRoutes from './modules/history/routes.js';
+import researchRoutes from './modules/research/routes.js';
+import publishedAlgorithmRoutes from './modules/research/published-algorithms.js';
+
+export async function buildApp() {
+  const app = Fastify({
+    logger: isTest ? false : { level: 'info' },
+    bodyLimit: 1024 * 1024, // JSON bodies; large uploads go through multipart limits
+    trustProxy: 1, // exactly one hop: nginx, which overwrites X-Forwarded-For
+    // nginx overwrites/mints this at the only production ingress. Fastify then
+    // adopts the same value as req.id for correlated proxy and API logs.
+    requestIdHeader: 'x-request-id',
+  });
+
+  await app.register(cors, {
+    origin: config.CORS_ORIGIN.split(',').map((o) => o.trim()),
+    credentials: false,
+  });
+
+  if (!isTest) {
+    await app.register(rateLimit, {
+      global: true,
+      max: 300,
+      timeWindow: '1 minute',
+      keyGenerator: (req) => req.user?.id ?? req.ip,
+    });
+  }
+
+  await app.register(multipart, {
+    limits: {
+      fileSize: config.MAX_UPLOAD_MB * 1024 * 1024,
+      files: 1,
+      fields: 10,
+      fieldSize: 10 * 1024,
+    },
+  });
+
+  await app.register(errorPlugin);
+  await app.register(authPlugin);
+
+  app.get('/api/v1/healthz', async () => ({ ok: true }));
+
+  app.get('/api/v1/readyz', async (_req, reply) => {
+    const { prisma } = await import('./lib/prisma.js');
+    const { access, constants } = await import('node:fs/promises');
+    const { ffmpegAvailable } = await import('./lib/ffmpeg.js');
+    const recommenderConfigured = Boolean(config.RECOMMENDER_URL);
+    const checks = {
+      db: false,
+      media: false,
+      recommender: !recommenderConfigured,
+      ffmpeg: await ffmpegAvailable(),
+    };
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      checks.db = true;
+    } catch { /* not ready */ }
+    try {
+      await access(config.UPLOAD_DIR, constants.W_OK);
+      checks.media = true;
+    } catch { /* not ready */ }
+    if (recommenderConfigured) {
+      try {
+        const baseUrl = config.RECOMMENDER_URL.endsWith('/')
+          ? config.RECOMMENDER_URL
+          : `${config.RECOMMENDER_URL}/`;
+        const response = await fetch(new URL('readyz', baseUrl), {
+          signal: AbortSignal.timeout(Math.min(1_000, config.RECOMMENDER_TIMEOUT_MS)),
+        });
+        if (response.ok) {
+          const body = await response.json() as { ready?: unknown };
+          checks.recommender = body.ready === true;
+        }
+      } catch { /* not ready */ }
+    }
+    const ready = checks.db && checks.media && checks.ffmpeg && checks.recommender;
+    return reply.status(ready ? 200 : 503).send({ ready, recommenderConfigured, ...checks });
+  });
+
+  await app.register(authRoutes, { prefix: '/api/v1/auth' });
+  await app.register(channelRoutes, { prefix: '/api/v1' });
+  await app.register(videoRoutes, { prefix: '/api/v1' });
+  await app.register(commentRoutes, { prefix: '/api/v1' });
+  await app.register(subscriptionRoutes, { prefix: '/api/v1' });
+  await app.register(historyRoutes, { prefix: '/api/v1' });
+  await app.register(researchRoutes, { prefix: '/api/v1' });
+  await app.register(publishedAlgorithmRoutes, { prefix: '/api/v1' });
+  await app.register(mediaRoutes, { prefix: '/media' });
+
+  return app;
+}

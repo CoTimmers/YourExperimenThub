@@ -1,0 +1,239 @@
+import { useState } from 'react'
+import type { FormEvent } from 'react'
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import BrandWordmark from '../components/BrandWordmark.tsx'
+import type { AccountType } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/AuthContext.tsx'
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const isLocalPath = (value: unknown): value is string => typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
+
+function BrandMark() {
+  return <BrandWordmark large />
+}
+
+function EyeIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z" />
+      <circle cx="12" cy="12" r="3" />
+      {open && <line x1="4" y1="4" x2="20" y2="20" />}
+    </svg>
+  )
+}
+
+interface FieldErrors {
+  email?: string
+  password?: string
+}
+
+export default function LoginPage() {
+  const { user, ready, accountProfile, login } = useAuth()
+  const location = useLocation()
+  const [searchParams] = useSearchParams()
+
+  const from = (location.state as { from?: unknown } | null)?.from
+  const roleFromState = (location.state as { role?: unknown } | null)?.role
+  const fromQuery = searchParams.get('from')
+  const roleQuery = searchParams.get('role')
+  const cleanFrom =
+    isLocalPath(from)
+      ? from
+      : isLocalPath(fromQuery)
+        ? fromQuery
+        : '/'
+  const initialRole: AccountType | null =
+    roleFromState === 'researcher' || roleFromState === 'participant'
+      ? roleFromState
+      : roleQuery === 'researcher' || roleQuery === 'participant'
+        ? roleQuery
+        : cleanFrom.startsWith('/participant')
+          ? 'participant'
+          : cleanFrom.startsWith('/researcher')
+            ? 'researcher'
+            : null
+
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [accountType, setAccountType] = useState<AccountType | null>(initialRole)
+  const [showPassword, setShowPassword] = useState(false)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  const [apiError, setApiError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const dest = cleanFrom !== '/'
+    ? cleanFrom
+    : accountType === 'participant'
+      ? '/participant'
+      : accountType === 'researcher'
+        ? '/researcher'
+        : cleanFrom
+  const signedInDest =
+    cleanFrom !== '/'
+      ? cleanFrom
+      : accountProfile?.accountType === 'participant'
+        ? '/participant'
+        : accountProfile?.accountType === 'researcher'
+          ? '/researcher'
+          : dest
+
+  // Already signed in (or just signed in): go where the user was headed.
+  if (ready && user) return <Navigate to={signedInDest} replace />
+
+  function validate(): boolean {
+    const errs: FieldErrors = {}
+    if (!EMAIL_RE.test(email.trim())) errs.email = 'Enter a valid email address.'
+    if (!password) errs.password = 'Enter your password.'
+    setFieldErrors(errs)
+    return Object.keys(errs).length === 0
+  }
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault()
+    setApiError(null)
+    if (!validate()) return
+    setSubmitting(true)
+    try {
+      await login(email.trim(), password, accountType ? { accountType } : undefined)
+      // AuthContext now has the user — the <Navigate> above takes over.
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="page-narrow">
+      <div className="card" style={{ padding: '32px 32px 28px' }}>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 8,
+            marginBottom: 24,
+            textAlign: 'center',
+          }}
+        >
+          <BrandMark />
+          <h1 style={{ fontSize: 22, fontWeight: 500 }}>Sign in</h1>
+          <p className="muted">to continue as a researcher or participant</p>
+        </div>
+
+        {apiError && (
+          <div
+            className="form-error"
+            role="alert"
+            style={{
+              background: 'rgba(255, 78, 69, 0.12)',
+              border: '1px solid rgba(255, 78, 69, 0.4)',
+              borderRadius: 8,
+              padding: '10px 12px',
+              marginBottom: 16,
+            }}
+          >
+            {apiError}
+          </div>
+        )}
+
+        <form onSubmit={onSubmit} noValidate>
+          <fieldset className="field" style={{ border: 0, padding: 0 }}>
+            <legend>Continue as</legend>
+            <div className="chip-row" style={{ marginBottom: 0 }}>
+              <button
+                type="button"
+                className={accountType === 'researcher' ? 'chip active' : 'chip'}
+                aria-pressed={accountType === 'researcher'}
+                onClick={() => setAccountType('researcher')}
+                disabled={submitting}
+              >
+                Researcher
+              </button>
+              <button
+                type="button"
+                className={accountType === 'participant' ? 'chip active' : 'chip'}
+                aria-pressed={accountType === 'participant'}
+                onClick={() => setAccountType('participant')}
+                disabled={submitting}
+              >
+                Participant
+              </button>
+            </div>
+          </fieldset>
+
+          <div className="field">
+            <label htmlFor="login-email">Email</label>
+            <input
+              id="login-email"
+              className="input"
+              type="email"
+              autoComplete="email"
+              autoFocus
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              disabled={submitting}
+              aria-invalid={Boolean(fieldErrors.email)}
+              aria-describedby={fieldErrors.email ? 'login-email-error' : undefined}
+            />
+            {fieldErrors.email && <div id="login-email-error" className="form-error">{fieldErrors.email}</div>}
+          </div>
+
+          <div className="field">
+            <label htmlFor="login-password">Password</label>
+            <div style={{ position: 'relative' }}>
+              <input
+                id="login-password"
+                className="input"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                style={{ paddingRight: 44 }}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={submitting}
+              />
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowPassword((s) => !s)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                style={{ position: 'absolute', right: 2, top: 2, width: 36, height: 36 }}
+              >
+                <EyeIcon open={showPassword} />
+              </button>
+            </div>
+            {fieldErrors.password && <div className="form-error">{fieldErrors.password}</div>}
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={submitting}
+            style={{ width: '100%', marginTop: 8 }}
+          >
+            {submitting ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
+
+        <p className="muted" style={{ marginTop: 20, textAlign: 'center' }}>
+          New to YourExperimenThub?{' '}
+          <Link
+            to={accountType ? `/register?role=${accountType}&from=${encodeURIComponent(dest)}` : '/register'}
+            state={{ from: dest, role: accountType ?? undefined }}
+            style={{ color: 'var(--link)' }}
+          >
+            Create an account
+          </Link>
+        </p>
+      </div>
+    </div>
+  )
+}

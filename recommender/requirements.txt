@@ -1,0 +1,9 @@
+# Scientific stack for sandboxed researcher code. numpy is the only third-party
+# package on the import allowlist (see ALLOWED_IMPORT_ROOTS in
+# research_pipeline.py); it covers the documented use cases (collaborative
+# filtering, linear algebra, statistics) with a containable surface. scipy and
+# pandas are intentionally NOT installed/allowlisted by default: their lazy
+# submodule loading and file-I/O surfaces cannot be contained by the in-process
+# validator. An operator who accepts that risk can add them here AND to
+# ALLOWED_IMPORT_ROOTS.
+numpy>=1.26,<3
