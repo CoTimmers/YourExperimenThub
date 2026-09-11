@@ -15,7 +15,7 @@ import {
   type ExperimentFeedbackStatus,
 } from '../lib/experimentFeedback.ts'
 import type { AccountProfile } from '../context/AuthContext.tsx'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 import { formatViews, timeAgo } from '../lib/format.ts'
 import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime } from '../lib/watchTime.ts'
 import { isResearchPreviewMode } from '../lib/researchPreview.ts'

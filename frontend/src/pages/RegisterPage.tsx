@@ -4,7 +4,7 @@ import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import type { AccountType } from '../context/AuthContext.tsx'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const HANDLE_RE = /^[a-zA-Z0-9_]{3,30}$/

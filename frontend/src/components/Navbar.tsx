@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 import Avatar from './Avatar.tsx'
 import BrandWordmark from './BrandWordmark.tsx'
 

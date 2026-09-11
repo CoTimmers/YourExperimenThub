@@ -20,7 +20,7 @@ import type {
   PublishedAlgorithmSummary,
   SharedResearchDatasetSummary,
 } from '../api/types.ts'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 import { downloadText } from '../lib/download.ts'
 import {
   MAX_PYTHON_FILTER_LENGTH,

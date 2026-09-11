@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { setSubscription } from '../api/endpoints.ts'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 
 interface SubscribeButtonProps {
   /** Channel handle without the leading '@'. */

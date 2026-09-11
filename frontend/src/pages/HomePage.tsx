@@ -6,7 +6,7 @@ import type { FeedSort, User, VideoCard } from '../api/types.ts'
 import EmptyState from '../components/EmptyState.tsx'
 import VideoGrid from '../components/VideoGrid.tsx'
 import type { AccountProfile } from '../context/AuthContext.tsx'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 import {
   assignParticipantAlgorithm,
   experimentAlgorithmIds,

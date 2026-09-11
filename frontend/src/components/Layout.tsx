@@ -1,6 +1,6 @@
 import { Suspense } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 import { isResearchPreviewMode } from '../lib/researchPreview.ts'
 import Navbar from './Navbar.tsx'
 import Sidebar from './Sidebar.tsx'

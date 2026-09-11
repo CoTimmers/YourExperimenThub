@@ -10,7 +10,7 @@ import {
 } from '../api/endpoints.ts'
 import type { SharedResearchDatasetSummary } from '../api/types.ts'
 import DatabasePagination from '../components/DatabasePagination.tsx'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 import { DATABASE_PAGE_SIZE, paginateDatabaseRows } from '../lib/databasePagination.ts'
 import { downloadText } from '../lib/download.ts'
 import {

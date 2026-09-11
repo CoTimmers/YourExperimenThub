@@ -4,7 +4,7 @@ import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate 
 import Layout from './components/Layout.tsx'
 import EmptyState from './components/EmptyState.tsx'
 import Spinner from './components/Spinner.tsx'
-import { useAuth } from './context/AuthContext.tsx'
+import { useAuth } from './context/useAuth.ts'
 
 // Page components are provided by page agents; each default-exports its component.
 const HomePage = lazy(() => import('./pages/HomePage.tsx'))

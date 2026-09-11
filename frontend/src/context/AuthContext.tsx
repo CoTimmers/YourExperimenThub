@@ -1,37 +1,15 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { User } from '../api/types.ts'
-import type { AccountType as ApiAccountType } from '../api/types.ts'
 import { hasTokens } from '../api/client.ts'
 import * as endpoints from '../api/endpoints.ts'
 import type { RegisterInput } from '../api/endpoints.ts'
+import { AuthContext } from './auth-context.ts'
+import type { AccountProfile } from './auth-context.ts'
+
+export type { AccountProfile, AccountType, AuthContextValue } from './auth-context.ts'
 
 const PROFILE_PREFIX = 'yeh.accountProfile.'
-
-export type AccountType = ApiAccountType
-
-export interface AccountProfile {
-  accountType: AccountType
-  participantId?: string
-  contactAgain?: boolean
-}
-
-export interface AuthContextValue {
-  /** Current user, or null when anonymous. */
-  user: User | null
-  /** Server-authoritative product role plus account-scoped participant preferences. */
-  accountProfile: AccountProfile | null
-  /** False until the initial /auth/me check has settled — gate auth redirects on this. */
-  ready: boolean
-  login: (email: string, password: string, profile?: AccountProfile) => Promise<User>
-  register: (input: RegisterInput, profile?: AccountProfile) => Promise<User>
-  logout: () => Promise<void>
-  /** Re-fetches /auth/me (e.g. after PATCH /channels/me). */
-  refreshUser: () => Promise<void>
-  setAccountProfile: (profile: AccountProfile) => void
-}
-
-const AuthContext = createContext<AuthContextValue | null>(null)
 
 function profileKey(userId: string): string {
   return `${PROFILE_PREFIX}${userId}`
@@ -163,10 +141,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
-}
-
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext)
-  if (!ctx) throw new Error('useAuth must be used within <AuthProvider>')
-  return ctx
 }

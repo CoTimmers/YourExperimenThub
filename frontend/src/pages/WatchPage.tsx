@@ -16,7 +16,7 @@ import {
 import SubscribeButton from '../components/SubscribeButton.tsx'
 import VideoCard from '../components/VideoCard.tsx'
 import type { AccountProfile } from '../context/AuthContext.tsx'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 import { formatSubs, formatViews } from '../lib/format.ts'
 import { usePlaybackWatchTime } from '../lib/watchTime.ts'
 import { isResearchPreviewMode, withResearchPreview } from '../lib/researchPreview.ts'

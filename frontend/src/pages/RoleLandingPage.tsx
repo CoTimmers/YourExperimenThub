@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { useAuth } from '../context/AuthContext.tsx'
+import { useAuth } from '../context/useAuth.ts'
 
 const PAGE_CSS = `
 .role-page { max-width: 1180px; margin: 0 auto; padding: 28px 0 56px; }
