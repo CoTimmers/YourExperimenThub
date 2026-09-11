@@ -19,7 +19,7 @@ export async function buildApp() {
   const app = Fastify({
     logger: isTest ? false : { level: 'info' },
     bodyLimit: 1024 * 1024, // JSON bodies; large uploads go through multipart limits
-    trustProxy: 1, // exactly one hop: nginx, which overwrites X-Forwarded-For
+    trustProxy: config.TRUST_PROXY.split(',').map((address) => address.trim()).filter(Boolean),
     // nginx overwrites/mints this at the only production ingress. Fastify then
     // adopts the same value as req.id for correlated proxy and API logs.
     requestIdHeader: 'x-request-id',

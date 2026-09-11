@@ -8,6 +8,17 @@ experience. The app is a monorepo (Fastify API + React SPA + optional Python
 recommender service) that runs with zero external services in development and
 deploys to a Docker stack in production.
 
+## Start here
+
+| If you want to… | Read or run… |
+|---|---|
+| Try the project locally | [Development quickstart](#development-quickstart) |
+| Understand the system | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Change an API or data flow | [API-CONTRACT.md](API-CONTRACT.md) and [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Work on the React application | [frontend/README.md](frontend/README.md) |
+| Work on ranking or Python filters | [recommender/README.md](recommender/README.md) |
+| Deploy the complete stack | [Production deployment](#production-deployment-docker-compose) |
+
 ## Features
 
 - **Accounts & channels** — email/password auth (bcrypt 12), short-lived JWT
@@ -53,8 +64,8 @@ Browser ──▶ nginx (frontend container)          ┌──▶ PostgreSQL (p
   atomic increments, media is streamed with constant memory via Range
   requests.
 - Detailed docs (binding contracts for contributors):
-  - [specifications.txt](specifications.txt) — goals, functional and
-    non-functional requirements.
+  - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, code map, change workflow, and
+    review checklist.
   - [ARCHITECTURE.md](ARCHITECTURE.md) — design decisions, scalability
     rationale, database portability, security model, ops.
   - [API-CONTRACT.md](API-CONTRACT.md) — every endpoint, response shapes,
@@ -62,32 +73,30 @@ Browser ──▶ nginx (frontend container)          ┌──▶ PostgreSQL (p
 
 ## Development quickstart
 
-Prerequisites: Node.js 20.19+ (22 recommended), npm. `ffmpeg` on your PATH is
-strongly recommended (thumbnails, duration, seeded sample videos); without it
-the API degrades gracefully.
+Prerequisites: Node.js 20.19+ (22 recommended), npm, and Python 3.10+ (3.12
+recommended). Install `ffmpeg` too if you want generated thumbnails, duration
+metadata, and the seeded demo videos.
 
-**Backend** (SQLite — no external services):
-
-```bash
-cd backend
-cp .env.example .env
-npm i
-npx prisma db push     # create the SQLite schema
-npm run seed           # demo users + playable sample videos (needs ffmpeg)
-npm run dev            # API on http://localhost:3001
-```
-
-**Frontend** (in a second terminal):
+From a fresh clone:
 
 ```bash
-cd frontend
-npm i
-npm run dev            # app on http://localhost:5173 (proxies /api + /media)
+./scripts/setup-dev.sh --seed
+./scripts/dev.sh
 ```
+
+The setup script installs locked Node dependencies, creates
+`recommender/.venv`, copies the safe local backend environment template, builds
+the SQLite schema, and optionally seeds demo data. The development script then
+starts the recommender on port 7010, API on port 3001, and web app on port 5173;
+press Ctrl+C once to stop all three.
 
 Open http://localhost:5173. The first screen asks whether you are a researcher
-or a participant. Log in with a demo account:
+or a participant. With `--seed`, log in using
 **demo1@example.com … demo8@example.com**, password **password123**.
+
+To start from an empty database, omit `--seed` and register your first account
+in the app. See [CONTRIBUTING.md](CONTRIBUTING.md) for manual component commands,
+common change paths, and troubleshooting.
 
 The researcher workspace keeps a local working copy for responsive editing and
 synchronizes experiment definitions, datasets, assignments, interactions, and
@@ -107,13 +116,6 @@ methods.
 
 Account roles and experiment ownership are enforced by the backend on every
 research mutation; the frontend role gates are only the corresponding UX layer.
-
-**Python recommender** (before starting/restarting the backend):
-
-```bash
-cd recommender
-python3 main.py          # recommender on http://localhost:7010
-```
 
 Set `RECOMMENDER_URL=http://127.0.0.1:7010` in `backend/.env` to have the
 backend use it for `Recommended`, related videos, and research-experiment
@@ -218,15 +220,8 @@ Operational notes:
 ## Testing
 
 ```bash
-# Backend integration tests (vitest + fastify.inject: auth, authorization,
-# videos, comments, subscriptions, validation & security edge cases)
-cd backend && npm test
-
-# Frontend static checks and production build
-cd frontend && npm run lint && npm run build
-
-# Recommender sandbox, HTTP-boundary, semantic, and max-limit performance tests
-python3 -m unittest discover -s recommender -p 'test_*.py' -v
+# Tests, typechecks, production builds, and Compose validation
+./scripts/check.sh
 
 # End-to-end smoke against a RUNNING stack (default http://localhost:8080):
 # register -> login -> upload -> stream (Range/206) -> comment -> like

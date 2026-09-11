@@ -104,6 +104,9 @@ services:
       # Same-origin in production (nginx proxies /api), so CORS barely matters;
       # set it to the public origin anyway for correctness.
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+      # nginx reaches the API over Docker's private edge network and overwrites
+      # forwarded client headers. Avoid hop-count trust, which is path-sensitive.
+      TRUST_PROXY: ${TRUST_PROXY:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
       # Optional Python recommender service. The API falls back to its local
       # heuristic if this URL is blank or unavailable.
       RECOMMENDER_URL: ${RECOMMENDER_URL:-http://recommender:7010}

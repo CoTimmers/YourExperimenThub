@@ -26,6 +26,12 @@ const EnvSchema = z.object({
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(2047).default(500),
   USER_QUOTA_MB: z.coerce.number().int().min(1).default(2048),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  // Only addresses belonging to the local/dev proxy or private container
+  // networks may supply forwarded client details. Keep this explicit: numeric
+  // hop-count trust is vulnerable when paths to the API have different lengths.
+  TRUST_PROXY: z.string().trim().default(
+    '127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7',
+  ),
   RECOMMENDER_URL: z.string().trim().default(''),
   RECOMMENDER_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(3000),
   // Ordinary feed calls keep the short fail-fast deadline above (3s) so a slow

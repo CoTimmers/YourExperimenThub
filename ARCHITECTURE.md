@@ -86,7 +86,7 @@ scripts/e2e-smoke.mjs       # boots stack, exercises full user journey over HTTP
 | Search | Isolated behind `searchVideos()`: portable `lower() LIKE` scan now; relevance = title > tag > description/channel, ties by recency. Prod upgrade path behind the same seam: Postgres `pg_trgm`/FTS | Contract stays stable when the engine is swapped |
 | Recommendations | Optional for ordinary feeds, required for recommender experiments. Bounded payloads contain already-visible candidates and interaction signals; responses contain ranked IDs, finite final scores, and bounded fallback warnings. The API ignores unknown IDs and hydrates valid rows itself | Researchers can replace ranking logic without handling auth, media, SQL visibility, or frontend contracts |
 | Uploads | Multipart **streamed to a temp file** (never buffered in memory) → size + extension + declared-MIME + **magic-byte** checks → moved into storage under a random UUID key; rejects are deleted. Per-user storage quota (env, default 2 GB) + 10/hour rate limit. ffmpeg/ffprobe run with `execFile` (no shell), `-nostdin`, hard timeout, on our own stored file only; probe runs inline in the request (seconds), failure degrades to `durationSec 0` / no thumb | Large files can't exhaust memory; disk exhaustion capped; no shell/arg injection surface |
-| Rate limits | Two layers. (1) nginx `limit_req` on auth and mapped expensive research authoring/ranking/side-effect routes, so those bounds are global. (2) In-app limits for remaining traffic are explicitly per-replica. nginx overwrites `X-Forwarded-For`; Fastify trusts exactly one hop | Brute-force and compute/external-side-effect bounds do not multiply with API replicas |
+| Rate limits | Two layers. (1) nginx `limit_req` on auth and mapped expensive research authoring/ranking/side-effect routes, so those bounds are global. (2) In-app limits for remaining traffic are explicitly per-replica. nginx overwrites `X-Forwarded-For`; Fastify accepts forwarded headers only from the configured loopback/private ingress CIDRs | Brute-force and compute/external-side-effect bounds do not multiply with API replicas |
 
 ## Database portability (dev SQLite → prod Postgres)
 
@@ -104,7 +104,7 @@ env-based provider switch. The working pattern used here:
   them) — enum-like fields are strings validated by Zod at the boundary; no
   arrays — tags are a normalized comma-separated string.
 
-## Security model (summary — see specifications.txt §4.2)
+## Security model
 
 - bcrypt(12) passwords; uniform `Invalid credentials` + dummy-hash compare
   (timing-safe); tight nginx-level `/auth` limits.
