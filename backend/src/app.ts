@@ -8,6 +8,7 @@ import { GLOBAL_RATE_LIMIT } from './lib/rate-limits.js';
 import { storage } from './lib/storage.js';
 import authPlugin from './plugins/auth.js';
 import errorPlugin from './plugins/errors.js';
+import nulGuard from './plugins/nul-guard.js';
 import authRoutes from './modules/auth/routes.js';
 import channelRoutes from './modules/channels/routes.js';
 import videoRoutes from './modules/videos/routes.js';
@@ -62,6 +63,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   });
 
   await app.register(errorPlugin);
+  await app.register(nulGuard);
   await app.register(authPlugin);
 
   app.get('/api/v1/healthz', async () => ({ ok: true }));
@@ -69,12 +71,17 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.get('/api/v1/readyz', async (_req, reply) => {
     const { prisma } = await import('./lib/prisma.js');
     const { ffmpegAvailable } = await import('./lib/ffmpeg.js');
+    const { executorConfigured, executorReadiness } = await import('./modules/research/executor-client.js');
     const recommenderConfigured = Boolean(config.RECOMMENDER_URL);
+    const executorEnabled = executorConfigured();
     const checks = {
       db: false,
       media: false,
       recommender: !recommenderConfigured,
       ffmpeg: await ffmpegAvailable(),
+      // Reported only when EXECUTOR_URL is set; a disabled feature never makes
+      // the API unready.
+      ...(executorEnabled ? { executor: false } : {}),
     };
     try {
       await prisma.$queryRaw`SELECT 1`;
@@ -98,8 +105,17 @@ export async function buildApp(options: BuildAppOptions = {}) {
         }
       } catch { /* not ready */ }
     }
+    if (executorEnabled) {
+      try {
+        checks.executor = (await executorReadiness({ timeoutMs: 1_000 })).ready;
+      } catch { /* not ready */ }
+    }
+    // The sandbox executor is reported but never gates readiness: Python
+    // projects degrade to their documented fallback, while the rest of the
+    // platform (and the compose health chain) must stay up — e.g. while the
+    // executor builds its base image on first boot.
     const ready = checks.db && checks.media && checks.ffmpeg && checks.recommender;
-    return reply.status(ready ? 200 : 503).send({ ready, recommenderConfigured, ...checks });
+    return reply.status(ready ? 200 : 503).send({ ready, recommenderConfigured, executorConfigured: executorEnabled, ...checks });
   });
 
   await app.register(authRoutes, { prefix: '/api/v1/auth' });

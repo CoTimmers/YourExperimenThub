@@ -142,7 +142,7 @@ edited, author: { id, handle, displayName, avatarColor }, myLike: boolean }`
 | Method | Path | Notes |
 |---|---|---|
 | GET | /api/v1/healthz | liveness — always `{ ok: true }`, no dependencies |
-| GET | /api/v1/readyz | readiness — requires DB connectivity, writable media (checked through the storage adapter), ffmpeg, and the configured recommender's `/readyz`; `503` when any required dependency is unavailable |
+| GET | /api/v1/readyz | readiness — requires DB connectivity, writable media (checked through the storage adapter), ffmpeg, the configured recommender's `/readyz`, and — only when `EXECUTOR_URL` is set — the sandbox executor's `/readyz`; reports `executorConfigured` and, when configured, `executor`; `503` when any required dependency is unavailable |
 
 ## Research studies
 
@@ -153,7 +153,7 @@ owner routes (existence is not revealed).
 ### Authoring and synchronization
 | Method | Path | Auth | Body → Returns / notes |
 |---|---|---|---|
-| GET | /research/capabilities | researcher | `{ emailDelivery }` — whether the operator configured invitation email delivery (there are no platform OpenRouter/YouTube keys) |
+| GET | /research/capabilities | researcher | `{ emailDelivery, pythonProjects, environments: { maxEnvironments, maxTotalBytes, maxEnvironmentBytes, dailyComputeSeconds } }` — `emailDelivery`: invitation email delivery configured; `pythonProjects`: the sandbox executor is configured and ready (there are no platform OpenRouter/YouTube keys) |
 | POST | /research/python-filters/validate | researcher | `{ stage: "pre" \| "algorithm" \| "post", source, samples[] }` → `{ valid, error?, results? }`; expects `pre_filter`, `score_candidate` or `post_filter` respectively |
 | GET | /research/experiments/mine | researcher | `?limit&cursor` → `{ items: draft[], nextCursor }`; drafts include `researcherId` and `syncVersion` |
 | PUT | /research/experiments/:id/database | owner | `{ experiment, database }` → `{ syncVersion }`. Creates or replaces the definition and normalized tables. `experiment.syncVersion` must equal the stored value (0 for a new experiment): mismatch `409 CONFLICT`, code used by another experiment `409 CODE_TAKEN`, structural change after data collection `409 EXPERIMENT_LOCKED`. Body ≤ 5 MiB; `videoIds` ≤ 1 000 000, `interactions` ≤ 2 000 000, `metadata` ≤ 1 500 000, `userIds` ≤ 500 000 characters; ≤ 50 personas, `runCount` ≤ 100 each and ≤ 500 in total. `syntheticRun*` fields are server-owned and ignored |
@@ -163,6 +163,41 @@ owner routes (existence is not revealed).
 | POST | /research/experiments/:id/videos/enrich | owner | `{ force? = false, limit? 1–25 (25), youtubeApiKey? }` → `{ summary: { scanned, enriched, partial, skipped, failed, remaining }, database }`. One bounded batch per request; `force: true` first re-marks every video for enrichment. When another claimant (the batch started by a save, the worker, another replica) holds the videos, the call waits for it (≤ 20 s) and `remaining` counts every video not enriched yet, including those in flight. Clients loop with `force: false` until `remaining === 0` or a batch makes no progress. Without the researcher's `youtubeApiKey` only public oEmbed fields are resolved |
 
 Experiment `status` is `draft | published | archived`.
+
+Custom algorithm draft fields: `customAlgorithmMode: "function" | "project"`
+(default `function`), `customProjectFiles: { [path]: string }` (default `{}`;
+≤ 20 files, ≤ 200 000 characters each, ≤ 500 000 in total, paths matching
+`^[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*){0,3}\.(py|json|txt|csv|md)$`),
+and `customProjectEnvironmentId` (default `""` = the base environment). In
+project mode the arm id is still `customAlgorithmName`, `recommender.py` is
+required, `customAlgorithmCode` is ignored, and the configured pre/post filters
+are not applied to that arm (the project controls the whole pipeline).
+Publishing requires a `ready` environment (or the base). Participant and public
+payloads always carry `customProjectFiles: {}` and
+`customProjectEnvironmentId: ""`.
+
+### Python projects and environments
+Available when the operator runs the sandbox executor (`EXECUTOR_URL`);
+otherwise bases/create/rebuild/validate answer `400 VALIDATION` "Python
+projects are not enabled on this server".
+
+| Method | Path | Auth | Body → Returns / notes |
+|---|---|---|---|
+| GET | /research/environment-bases | researcher | `{ items: [{ id, python, packages: [{ name, version }] }] }` (the shared read-only base, currently `scientific-cpu-1`: Python 3.12 + numpy, scipy, pandas, scikit-learn, CPU only) |
+| GET | /research/environments | researcher | `{ items: [Environment], usage: { environments, totalBytes, computeSecondsToday } }` |
+| POST | /research/environments | researcher | `{ name (1–80), baseId, requirements }` → `202 { environment, warnings[] }`. Requirements: ≤ 40 lines, ≤ 4 000 characters, one `name==version` (or `name[extra]==version`) per line; no options, URLs, paths, markers or hashes; GPU packages refused; base packages may only be pinned at their base version. `400 VALIDATION` names the offending line; `409 ENVIRONMENT_QUOTA_EXCEEDED`; `409 COMPUTE_QUOTA_EXCEEDED`; `503 EXECUTOR_BUSY` / `EXECUTOR_UNAVAILABLE`; `507 ENV_STORAGE_FULL`. Identical requirements reuse the same content-addressed image at no cost |
+| GET | /research/environments/:id | owner | `{ environment, log }` (build log ≤ 64 KB; a build lost by an executor restart becomes `failed` "Build interrupted; start it again") |
+| POST | /research/environments/:id/rebuild | owner | `202 { environment, warnings[] }`; only for `failed` environments (`409 CONFLICT` otherwise) |
+| DELETE | /research/environments/:id | owner | `204`; `409 ENVIRONMENT_IN_USE` while a non-archived experiment references it |
+| POST | /research/projects/validate | researcher | `{ files, environmentId ("" = base), experimentId? }` → `{ valid, stage?: "load"\|"init"\|"fit"\|"rank"\|"output", error?, traceback?, location?, ranking?: [{ videoId, score }], output, durationMs, cpuMs, sample: { source: "experiment"\|"builtin", videos, candidates, interactions } }`. Runs the project once on a sample (the owned experiment's videos, else a built-in sample); charged to the compute budget |
+
+`Environment = { id, name, baseId, requirements, status: "building" | "ready" |
+"failed", sizeBytes, packages: [{ name, version }], error, createdAt, updatedAt }`.
+Quotas (operator-configurable): 3 environments and 1 GB of environment layers
+per researcher, 500 MB per environment, 7 200 CPU-seconds per UTC day for
+validations, fits, builds and synthetic runs (participant ranking is not
+charged). An environment whose image disappears from the executor is marked
+`failed` ("rebuild the environment").
 
 ### Participants
 | Method | Path | Auth | Body → Returns / notes |
@@ -246,11 +281,14 @@ or was interrupted. Starting a replacement run clears the prior synthetic rows.
 Every Python ranking attempt (participant ranking and synthetic runs) records
 an owner-only row exposed as `database.rankingEvents`: `{ id, experimentId,
 participantId, algorithmId, outcome: "python" | "fallback", reason: "" |
-"unavailable" | "unusable_result" | "capacity" | "stage_errors", warnings[],
+"unavailable" | "unusable_result" | "capacity" | "stage_errors" |
+"project_error", warnings,
 candidateCount, returnedCount, latencyMs, source: "participant" | "synthetic",
 createdAt }` where `warnings` is a JSON-encoded string array (`"[]"` when
 none). `stage_errors` means a custom stage failed for some candidates
-and its documented fail-open rule applied. Concurrent Python ranking is capped
+and its documented fail-open rule applied; `project_error` means a Python
+project raised or returned invalid output (the owner's event carries
+`[stage] message`, participants only see the generic fallback text). Concurrent Python ranking is capped
 per experiment and API replica (`RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT`,
 default 2); a participant request that cannot get a slot within about one
 second is served the dataset order with `reason: "capacity"`. Synthetic runs
@@ -269,6 +307,40 @@ include ranking events or LLM audit rows.
 
 Experiments store immutable server-resolved snapshots of the catalog versions
 they use; client-supplied source for a catalog algorithm is ignored.
+
+## Sandbox executor service (Python projects)
+
+Internal service configured with `EXECUTOR_URL` + `EXECUTOR_TOKEN` (bearer, ≥ 32
+characters; only `/healthz` is unauthenticated). Only the API calls it. It runs
+each project in a gVisor (`runsc`) container: no network, read-only image,
+`/tmp` and `/work` as size-capped tmpfs, 1 CPU, 1 GB memory, 64 processes, no
+capabilities, non-root. Project files and data travel as JSON lines over the
+container's stdin/stdout. One warm sandbox per `(experimentId, projectHash,
+image, datasetVersion)` is kept for 10 minutes (at most 6 in total).
+
+Researcher contract (`sandbox/README.md`): `recommender.py` defines
+`class Recommender` with `__init__()`, optional `fit(dataset)` (called once per
+sandbox with `{ videos, interactions }`) and `rank(request)` (request
+`{ participantId, algorithmId, limit, sourceVideoId?, candidates, interactions }`)
+returning `{ videoId: score }` with finite scores; omitted candidates are
+excluded. The `yeh` SDK in the base image offers feature helpers and the
+platform's built-in filters.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | /healthz, /readyz | readiness reports the runtime, `insecureRuntime`, bases, environment storage, warm sandboxes |
+| GET | /bases | base environments and their packages |
+| POST | /environments | `{ baseId, requirements }` → `202 { buildId, imageTag, status: "building" }` or `200 … "ready"` for an existing content-addressed image; `507 ENV_STORAGE_FULL` |
+| GET | /environments/builds/:buildId | `{ status, imageTag, sizeBytes?, packages?, log, error?, durationMs?, cpuMs? }`; unknown build → `404` |
+| GET, DELETE | /environments/images/:imageTag | image metadata / removal (also stops sandboxes using it) |
+| POST | /projects/validate | one-shot run on a sample → `{ valid, stage?, error?, traceback?, location?, ranking?, output, durationMs, cpuMs }` |
+| POST | /rank | warm call; `409 SANDBOX_COLD` asks the API to resend with `files` + `dataset`; `422 PROJECT_ERROR { stage, message }`; `503 EXECUTOR_BUSY` (+ `Retry-After`); `504 TIMEOUT`; `404 IMAGE_NOT_FOUND`; `503 BASE_NOT_READY` |
+| DELETE | /sandboxes/:experimentId | stops that experiment's warm sandboxes (called on save, archive and delete) |
+
+Environment builds run in a build sandbox whose only network path is an
+allowlisting proxy to `pypi.org` and `files.pythonhosted.org`; pip installs
+binary wheels only into a size-capped tmpfs, and the resulting layer (only the
+packages not already in the base) becomes the image `yeh-env:<content hash>`.
 
 ## Python recommender service
 
@@ -312,6 +384,9 @@ client stops reading Python responses after 2 MiB.
 
 ## Conventions
 - IDs are UUID strings; treat as opaque.
+- Text never contains U+0000: a NUL character anywhere in a path parameter,
+  query string, JSON body or multipart text field is `400 VALIDATION` ("Text
+  must not contain NUL (U+0000) characters"); PostgreSQL cannot store it.
 - Rate limits: the key is the authenticated user (from a valid Bearer access
   token) and otherwise the client IP. In-app limits are per API replica;
   `/auth/*` and the expensive research routes are additionally bounded
@@ -331,5 +406,7 @@ client stops reading Python responses after 2 MiB.
 - Status codes: validation `400 VALIDATION` · auth `401 UNAUTHORIZED` ·
   ownership/CSRF `403 FORBIDDEN` · missing-or-private `404 NOT_FOUND` ·
   conflicts `409 CONFLICT` (plus `CODE_TAKEN`, `EXPERIMENT_LOCKED`,
-  `SYNTHETIC_RESULTS_EXIST`) · size/quota `413 PAYLOAD_TOO_LARGE` /
-  `QUOTA_EXCEEDED` · rate `429 RATE_LIMITED`.
+  `SYNTHETIC_RESULTS_EXIST`, `ENVIRONMENT_QUOTA_EXCEEDED`, `ENVIRONMENT_IN_USE`,
+  `COMPUTE_QUOTA_EXCEEDED`) · size/quota `413 PAYLOAD_TOO_LARGE` /
+  `QUOTA_EXCEEDED` · rate `429 RATE_LIMITED` · executor `503 EXECUTOR_BUSY` /
+  `EXECUTOR_UNAVAILABLE`, `507 ENV_STORAGE_FULL`.

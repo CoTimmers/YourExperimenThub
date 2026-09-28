@@ -2,6 +2,8 @@ import {
   EXPERIMENT_LIMITS,
   SYNTHETIC_LIMITS,
   type AlgorithmAssignmentMode,
+  type CustomAlgorithmMode,
+  type EnvironmentStatus,
   type ExperimentPurpose,
   type FeedbackType,
   type ParticipantMode,
@@ -19,7 +21,12 @@ import {
   type SyntheticPersona,
 } from './experiments.ts'
 import { validatePythonMethodStructure } from './pythonFilter.ts'
-import { OPENROUTER_KEY_REQUIRED_MESSAGE, isMissingOpenRouterKey } from './researchCapabilities.ts'
+import { validateProjectFiles } from './pythonProjects.ts'
+import {
+  OPENROUTER_KEY_REQUIRED_MESSAGE,
+  PYTHON_PROJECTS_UNAVAILABLE_MESSAGE,
+  isMissingOpenRouterKey,
+} from './researchCapabilities.ts'
 import { validateSyntheticPromptTemplate } from './syntheticPrompts.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -65,6 +72,15 @@ export interface ExperimentDraftInput {
   customAlgorithmEnabled: boolean
   customAlgorithmName: string
   customAlgorithmCode: string
+  /** Contract P5: `function` uses customAlgorithmCode, `project` uses customProjectFiles. */
+  customAlgorithmMode: CustomAlgorithmMode
+  customProjectFiles: Record<string, string>
+  /** Researcher environment id, `''` for the shared base image. */
+  customProjectEnvironmentId: string
+  /** The researcher's environments as the builder knows them; null while loading or unavailable (the server then decides). */
+  projectEnvironments: Array<{ id: string; status: EnvironmentStatus }> | null
+  /** `capabilities.pythonProjects`; null while the capabilities are still loading. */
+  pythonProjectsAvailable: boolean | null
   preFilteringEnabled: boolean
   customPreFilterEnabled: boolean
   customPreFilterName: string
@@ -110,6 +126,16 @@ export function validateExperimentDraft(
   if (cleanName.length > EXPERIMENT_LIMITS.nameMaxLength) {
     return { message: `The experiment name must contain at most ${EXPERIMENT_LIMITS.nameMaxLength} characters.`, step: 0 }
   }
+  // Project files are part of the saved draft, so the P1 limits (paths, sizes,
+  // count) and the entry module gate drafts too: the server would refuse the
+  // save otherwise. The entry class and the environment only gate publishing.
+  const projectArm = input.experimentPurpose === 'recommender'
+    && input.customAlgorithmEnabled
+    && input.customAlgorithmMode === 'project'
+  const projectValidation = projectArm ? validateProjectFiles(input.customProjectFiles) : null
+  if (projectValidation && !projectValidation.valid) {
+    return { message: `Python project: ${projectValidation.errors[0]}`, step: 2 }
+  }
   if (!options.publish) return null
 
   const {
@@ -123,6 +149,9 @@ export function validateExperimentDraft(
     customAlgorithmEnabled,
     customAlgorithmName,
     customAlgorithmCode,
+    customProjectEnvironmentId,
+    projectEnvironments,
+    pythonProjectsAvailable,
     preFilteringEnabled,
     customPreFilterEnabled,
     postFilteringEnabled,
@@ -144,9 +173,13 @@ export function validateExperimentDraft(
   if (experimentPurpose === 'recommender' && algorithmCount === 0) {
     return { message: 'Choose at least one baseline or define a custom algorithm.', step: 2 }
   }
+  if (projectArm && !customAlgorithmName.trim()) {
+    return { message: 'Give the researcher-defined algorithm a name, or disable it.', step: 2 }
+  }
   if (
     experimentPurpose === 'recommender'
     && customAlgorithmEnabled
+    && !projectArm
     && (!customAlgorithmName.trim() || !customAlgorithmCode.trim())
   ) {
     return { message: 'Give the researcher-defined algorithm a name and Python implementation, or disable it.', step: 2 }
@@ -175,8 +208,25 @@ export function validateExperimentDraft(
     if (BASELINE_ALGORITHMS.some((algorithm) => algorithm.id.toLowerCase() === cleanAlgorithmName.toLowerCase())) {
       return { message: 'Choose a researcher-defined algorithm name that does not match a built-in algorithm ID.', step: 2 }
     }
-    const pythonError = validatePythonMethodStructure('algorithm', customAlgorithmCode)
-    if (pythonError) return { message: `Researcher-defined algorithm: ${pythonError}`, step: 2 }
+    if (projectArm && projectValidation) {
+      if (pythonProjectsAvailable === false) return { message: PYTHON_PROJECTS_UNAVAILABLE_MESSAGE, step: 2 }
+      if (!projectValidation.publishable) return { message: `Python project: ${projectValidation.errors[0]}`, step: 2 }
+      if (customProjectEnvironmentId && projectEnvironments !== null) {
+        const environment = projectEnvironments.find((item) => item.id === customProjectEnvironmentId)
+        if (!environment) {
+          return { message: 'The selected environment no longer exists. Choose the base environment or one of your ready environments.', step: 2 }
+        }
+        if (environment.status === 'building') {
+          return { message: 'The selected environment is still building. Wait until it is ready, or publish with the base environment.', step: 2 }
+        }
+        if (environment.status !== 'ready') {
+          return { message: 'The selected environment failed to build. Rebuild it from the dashboard, or choose the base environment.', step: 2 }
+        }
+      }
+    } else {
+      const pythonError = validatePythonMethodStructure('algorithm', customAlgorithmCode)
+      if (pythonError) return { message: `Researcher-defined algorithm: ${pythonError}`, step: 2 }
+    }
   }
   if (
     experimentPurpose === 'recommender'

@@ -27,7 +27,13 @@ const BoolEnv = z.preprocess(
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
-  DATABASE_URL: z.string().min(1).default('file:./dev.db'),
+  // PostgreSQL in every environment; Prisma reads the variable itself, so it is
+  // required rather than defaulted. Development: backend/.env points at the
+  // docker-compose.dev.yml database (scripts/setup-dev.sh starts it).
+  DATABASE_URL: z
+    .string({ required_error: 'is required (see backend/.env.example)' })
+    .trim()
+    .regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// URL (SQLite is no longer supported; see backend/.env.example)'),
   JWT_SECRET: z.string().default('dev-only-secret-change-me'),
   // jsonwebtoken `expiresIn`: seconds, or a duration such as 15m / 1h / 30d.
   // Validated here so a typo fails at boot instead of at the first login. A
@@ -56,7 +62,7 @@ const EnvSchema = z.object({
   ALLOW_OPEN_RESEARCHER_SIGNUP: BoolEnv,
   BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
   UPLOAD_DIR: z.string().default('./uploads'),
-  // Video.fileSize is a portable Prisma Int (signed 32-bit). Keep one upload
+  // Video.fileSize is a Prisma Int (PostgreSQL integer, signed 32-bit). Keep one upload
   // below that boundary so a successfully stored file can never fail only when
   // its database row is created.
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(2047).default(500),
@@ -83,6 +89,27 @@ const EnvSchema = z.object({
   INVITATION_TTL_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   // Concurrent Python ranking calls per experiment per API replica.
   RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT: z.coerce.number().int().min(1).max(64).default(2),
+  // Sandbox executor for full Python projects (contract P4/P5). An empty URL
+  // disables the feature cleanly: capabilities report pythonProjects=false and
+  // the project/environment routes answer 400 VALIDATION.
+  EXECUTOR_URL: z.string().trim().default(''),
+  EXECUTOR_TOKEN: z.string().trim().default(''),
+  // Warm ranking calls and control-plane calls (bases, builds, images).
+  EXECUTOR_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(8_000),
+  // A ranking call that resends files + dataset starts a sandbox (load, init
+  // and an optional fit) before ranking; participants wait at most this long.
+  EXECUTOR_COLD_RANK_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(45_000),
+  // Project validation runs load + init + fit + rank end to end.
+  EXECUTOR_VALIDATE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
+  // Per-researcher environment quotas (contract P3).
+  RESEARCH_MAX_ENVIRONMENTS: z.coerce.number().int().min(0).max(1_000).default(3),
+  RESEARCH_MAX_ENVIRONMENT_TOTAL_MB: z.coerce.number().int().min(1).max(1_000_000).default(1024),
+  // Reported to clients as the per-environment size cap; the executor enforces
+  // it (ENV_MAX_MB) on the build tmpfs.
+  RESEARCH_MAX_ENVIRONMENT_MB: z.coerce.number().int().min(1).max(1_000_000).default(500),
+  // Daily CPU-second budget per researcher for validations, fits, builds and
+  // synthetic project ranking. Participant ranking is never charged.
+  RESEARCH_DAILY_COMPUTE_SECONDS: z.coerce.number().int().min(0).max(10_000_000).default(7_200),
 });
 
 // Paid or quota-bound third-party APIs (OpenRouter, YouTube Data API) are used

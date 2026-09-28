@@ -3,8 +3,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
-    // One schema-synced SQLite template per run; every test file gets its own
-    // copy, so integration tests never share rows or need an external server.
+    // One migrated PostgreSQL template database per run (TEST_DATABASE_URL, or
+    // the disposable yeh-test-postgres Docker container); every test file gets
+    // its own clone, so integration tests never share rows and stay parallel.
     globalSetup: ['test/setup/global-db.ts'],
     setupFiles: ['test/setup/file-db.ts'],
     testTimeout: 20_000,

@@ -30,6 +30,13 @@
 #
 # RESILIENCE: every long-running service restarts unless stopped explicitly
 # (host reboot, OOM kill, crash); the one-shot migrate service does not.
+#
+# PYTHON PROJECTS (gVisor sandboxes, optional): the executor + egress proxy
+# live in docker-compose.executor.yml, an opt-in overlay (it requires
+# EXECUTOR_TOKEN and DOCKER_GID and mounts the Docker socket). Enable it with
+# COMPOSE_FILE=docker-compose.yml:docker-compose.executor.yml in .env; see
+# that file and executor/README.md. Without it the API runs with the feature
+# disabled (EXECUTOR_URL empty).
 
 services:
   recommender:
@@ -94,10 +101,9 @@ services:
       retries: 12
 
   # One-shot schema gate: `prisma migrate deploy` of the committed history in
-  # backend/prisma/postgres/migrations (authored with scripts/postgres-migration.sh;
-  # `docker compose run --rm migrate prisma migrate status` inspects a database,
-  # `... prisma migrate resolve --applied <dir>` baselines one created by the
-  # former `db push` flow). No restart policy: it must run exactly once per up.
+  # backend/prisma/migrations (authored with `npm run db:migrate`, see
+  # CONTRIBUTING.md; `docker compose run --rm migrate prisma migrate status`
+  # inspects the database). No restart policy: it must run exactly once per up.
   migrate:
     build: ./backend
     environment:
@@ -152,6 +158,13 @@ services:
       # own key with each synthetic run or enrichment request (never stored).
       # Concurrent recommender (Python) calls per experiment, per API replica.
       RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT: ${RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT:-2}
+      # Python-project executor (docker-compose.executor.yml sets both when
+      # enabled). Empty EXECUTOR_URL = feature disabled.
+      EXECUTOR_URL: ${EXECUTOR_URL:-}
+      EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:-}
+      RESEARCH_MAX_ENVIRONMENTS: ${RESEARCH_MAX_ENVIRONMENTS:-3}
+      RESEARCH_MAX_ENVIRONMENT_TOTAL_MB: ${RESEARCH_MAX_ENVIRONMENT_TOTAL_MB:-1024}
+      RESEARCH_DAILY_COMPUTE_SECONDS: ${RESEARCH_DAILY_COMPUTE_SECONDS:-7200}
       # Sessions: the refresh token is an HttpOnly cookie. Secure by default;
       # browsers accept Secure cookies on http://localhost but not on other
       # plain-HTTP hosts — set COOKIE_SECURE=false only for such test setups.

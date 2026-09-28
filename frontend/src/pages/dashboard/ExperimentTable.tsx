@@ -153,6 +153,11 @@ export default function ExperimentTable({
             ) : (
               <div>
                 {experimentAlgorithmIds(experiment).length} algorithm{experimentAlgorithmIds(experiment).length === 1 ? '' : 's'}
+                {experiment.customAlgorithmMode === 'project' && experiment.customAlgorithmName && (
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    Python project arm: {experiment.customAlgorithmName}{experiment.customProjectEnvironmentId ? '' : ' (base environment)'}
+                  </div>
+                )}
                 {experiment.publishedAlgorithms.length > 0 && (
                   <div className="muted" style={{ fontSize: 12 }}>
                     Pinned: {experiment.publishedAlgorithms.map((snapshot) => (

@@ -7,9 +7,11 @@ change. The root [README](README.md) explains the product; the
 
 ## Set up a local environment
 
-Install Node.js 20.19+ (22 recommended), npm, and Python 3.10+ (3.12
-recommended). `ffmpeg` is optional for most development and required for seeded
-sample videos, thumbnails, and duration probing.
+Install Node.js 20.19+ (22 recommended), npm, Python 3.10+ (3.12
+recommended), and Docker with Compose v2: the database is PostgreSQL in every
+environment, and development and the backend tests run it in containers.
+`ffmpeg` is optional for most development and required for seeded sample
+videos, thumbnails, and duration probing.
 
 ```bash
 ./scripts/setup-dev.sh --seed
@@ -17,10 +19,26 @@ sample videos, thumbnails, and duration probing.
 ```
 
 Omit `--seed` for an empty database. The setup script is idempotent with
-respect to configuration and data: it never overwrites `backend/.env`, and
-Prisma schema sync does not request destructive data loss.
+respect to configuration and data: it never overwrites `backend/.env` (it only
+replaces a pre-PostgreSQL `DATABASE_URL="file:…"` line), and it applies
+migrations with `prisma migrate deploy`, which never resets data.
 
-If you prefer separate terminals, start each component directly:
+The development database is the `postgres` service of
+[docker-compose.dev.yml](docker-compose.dev.yml) (its own Compose project
+`yourexperimenthub-dev`, container `yeh-dev-postgres`, volume `yeh-dev-pgdata`,
+`127.0.0.1:55432`; `DEV_POSTGRES_PORT` moves it, then update `DATABASE_URL` in
+`backend/.env`). `scripts/dev.sh` starts it and applies new migrations before
+the services. By hand:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d --wait   # start
+docker compose -f docker-compose.dev.yml stop           # stop, keep the data
+docker compose -f docker-compose.dev.yml down -v        # delete it and its data
+cd backend && npx prisma migrate reset                  # recreate the schema (deletes data)
+```
+
+If you prefer separate terminals, start each component directly (with the
+database running):
 
 ```bash
 cd recommender && .venv/bin/python main.py
@@ -28,14 +46,15 @@ cd backend && npm run dev
 cd frontend && npm run dev
 ```
 
-The ports are 7010 (recommender), 3001 (API), and 5173 (web app).
+The ports are 7010 (recommender), 3001 (API), 5173 (web app), and 55432
+(development PostgreSQL).
 
 ## Repository map
 
 | Path | Responsibility | Start here when changing… |
 |---|---|---|
 | `backend/src/modules/` | Fastify routes and domain workflows | API behavior, auth, videos, research data |
-| `backend/prisma/` | SQLite development schema and demo seed | persisted data or sample content |
+| `backend/prisma/` | PostgreSQL schema, committed migrations, and demo seed | persisted data or sample content |
 | `backend/test/` | HTTP and domain integration tests | backend behavior and regressions |
 | `frontend/src/pages/` | Route-level React screens | a page or user journey |
 | `frontend/src/components/` | Shared React UI | reusable interface elements |
@@ -43,6 +62,8 @@ The ports are 7010 (recommender), 3001 (API), and 5173 (web app).
 | `frontend/src/lib/` | Experiment models and client domain logic | builders, algorithms, filters, exports |
 | `recommender/research_pipeline.py` | Validated, isolated Python ranking pipeline | research algorithms or sandbox rules |
 | `recommender/main.py` | Recommender HTTP service | ranking endpoints and service limits |
+| `executor/` | Sandbox executor for Python projects (Docker driver, warm pool, builds) | project execution, environments, limits |
+| `sandbox/` | Base image, in-sandbox agent, `yeh` SDK | the researcher Python contract and helpers |
 | `infra/` and `docker-compose.yml` | Production-style runtime | proxying, containers, or service topology |
 | `scripts/` | Setup, checks, and end-to-end smoke tests | repository-wide automation |
 
@@ -52,11 +73,18 @@ Backend modules usually keep route registration and domain behavior together.
 Reuse helpers in `backend/src/lib/` (pagination cursors, rate-limit classes in
 `rate-limits.ts`, visibility in `videos.ts`), validate inputs at the route
 boundary, and enforce ownership and visibility on the server. If persisted data
-changes, update `backend/prisma/schema.prisma`, run `npm run db:push` from
-`backend/`, generate the matching Postgres migration with
-`scripts/postgres-migration.sh <name>` (needs Docker; review the SQL — renames
-become DROP + ADD unless edited), and update the seed if newcomers need
-representative data.
+changes, follow [Database migrations](#database-migrations) and update the seed
+if newcomers need representative data.
+
+Transactions run at PostgreSQL's default READ COMMITTED isolation: each
+statement sees the rows committed when *it* starts. A "read, then write based
+on what was read" sequence (recounting children, applying a delta to a state
+read earlier) must either make the write conditional on the state it read
+(`updateMany({ where: { …, version } })` and check `count`) or first lock a row
+every competing writer also locks (`lockRowForUpdate()` in
+`backend/src/lib/prisma.ts`). Give every `orderBy` a unique tie-breaker (usually
+the id): rows with equal keys, and rows read without `orderBy`, come back in no
+particular order.
 
 Frontend pages should call typed functions from `frontend/src/api/endpoints.ts`.
 Keep wire types in `frontend/src/api/types.ts`, reusable UI in `components/`,
@@ -73,9 +101,55 @@ modifying its sandbox. Its dependencies are hash-pinned
 `test_sandbox_surface.py` fails when an upgrade changes what researcher code
 can reach; review the diff before regenerating the baseline.
 
+The sandbox executor (`executor/`) is the most privileged component: it drives
+Docker. Keep it stdlib-only, keep every container option in
+`executor/yeh_executor/dockercli.py` built from configuration (never from
+request input), and treat sandbox output as untrusted. The base image lock
+(`sandbox/requirements.lock`) is regenerated with
+`scripts/pin-sandbox-requirements.sh`; the `yeh` SDK has parity tests against
+the recommender's built-in filters. Run the executor locally with
+`DEV_EXECUTOR=1 ./scripts/dev.sh` (sandboxes use `runc`, explicitly insecure —
+development only) and its real-Docker suite with
+`EXECUTOR_INTEGRATION=1 SANDBOX_RUNTIME=runc EXECUTOR_ALLOW_INSECURE_RUNTIME=true python -m unittest test_integration`
+from `executor/`. Production sandboxes require gVisor
+(`scripts/install-gvisor.sh`).
+
 When an endpoint, response shape, visibility rule, or error changes, update
 `API-CONTRACT.md` in the same commit. When a dependency or scaling assumption
 changes, update `ARCHITECTURE.md`.
+
+## Database migrations
+
+`backend/prisma/schema.prisma` is the single schema, and
+`backend/prisma/migrations/` is the committed history every environment
+applies with `prisma migrate deploy` (development via `scripts/setup-dev.sh`
+and `scripts/dev.sh`, tests via the test harness, production via the
+one-shot Compose `migrate` service). Never edit an applied migration; add one:
+
+1. Edit `backend/prisma/schema.prisma`.
+2. With the development database running, from `backend/`:
+   `npm run db:migrate -- --name add_video_captions`
+   (`prisma migrate dev`: writes `prisma/migrations/<timestamp>_add_video_captions/migration.sql`,
+   applies it to the development database, and regenerates the client).
+3. Review the SQL. Prisma renders a column or table rename as DROP + ADD, and
+   a required column added to a populated table needs a default or a backfill.
+   When the SQL must be edited, generate it without applying
+   (`npm run db:migrate -- --name <change> --create-only`), edit
+   `migration.sql` (e.g. `ALTER … RENAME` so data survives), then apply it
+   with `npm run db:migrate`. Never edit a migration that is already
+   committed or applied elsewhere; add a new one.
+4. `npm run db:check` must pass (it replays the history on a throwaway shadow
+   database — `SHADOW_DATABASE_URL`, or a temporary Docker container — and
+   fails when the schema has changes no migration covers). CI runs it.
+5. Commit the schema change and the migration directory together.
+
+| Command (from `backend/`) | What it does |
+|---|---|
+| `npm run db:migrate -- --name <change>` | create + apply a migration in development (`prisma migrate dev`) |
+| `npm run db:deploy` | apply pending committed migrations (`prisma migrate deploy`) |
+| `npm run db:check` | fail when the schema has changes no migration covers |
+| `npm run db:generate` | regenerate the Prisma client |
+| `npm run seed` | demo data (`FRESH=1` wipes the demo tables first) |
 
 ## Verify the change
 
@@ -99,15 +173,22 @@ the API on `http://localhost:3001` by default; pass a URL argument or set
 they send `RESEARCHER_SIGNUP_CODE` when it is set.
 
 Backend integration tests build the real app with `buildTestApp()` and create
-users with `createTestUser()` (`backend/test/helpers/`); every test file gets
-its own copy of a freshly pushed SQLite schema, so no external service is
-needed. Use `buildApp({ rateLimit: true })` in suites that exercise rate
-limits. Frontend unit tests live next to the code (`*.test.ts`, vitest; add
+users with `createTestUser()` (`backend/test/helpers/`). They run on
+PostgreSQL, never on the development database: the vitest global setup
+(`backend/test/setup/global-db.ts`) uses `TEST_DATABASE_URL` when set (any
+PostgreSQL 13+ server and a role with `CREATEDB`; the URL's database is only
+used to create and drop databases), otherwise it starts — and leaves running for
+the next run — the disposable `yeh-test-postgres` container on
+`127.0.0.1:55433` (tmpfs storage; `docker rm -f yeh-test-postgres` removes it).
+It migrates one template database per run, every test file gets its own clone
+(`CREATE DATABASE … TEMPLATE`), so files run in parallel without sharing rows,
+and all of the run's databases are dropped at the end. Use
+`buildApp({ rateLimit: true })` in suites that exercise rate limits. Frontend unit tests live next to the code (`*.test.ts`, vitest; add
 `// @vitest-environment jsdom` for browser APIs).
 
 ## Local files and secrets
 
-Local `.env` files, SQLite databases, uploaded media, virtual environments,
+Local `.env` files, uploaded media, virtual environments,
 dependency directories, and build output are intentionally ignored. Commit
 only `.env.example` templates, and keep every example value non-sensitive.
 Never put participant data or real integration keys in fixtures, screenshots,

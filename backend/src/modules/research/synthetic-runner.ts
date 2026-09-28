@@ -55,6 +55,16 @@ import {
 } from './synthetic-lease.js';
 import { configuredVideos, planSyntheticRun } from './synthetic-preconditions.js';
 import { PythonCapacityError, acquirePythonRankingSlot } from './python-capacity.js';
+import { assertComputeBudget } from './compute-usage.js';
+import { executorConfigured } from './executor-client.js';
+import { PYTHON_PROJECTS_DISABLED_MESSAGE } from './environments.js';
+import { parseStoredProjectFiles } from './project-files.js';
+import {
+  rankProjectArm,
+  resolveProjectEnvironment,
+  type ProjectRankFailureReason,
+  type ProjectRankTarget,
+} from './project-ranking.js';
 import { pythonOutcomeReason, recordRankingEvent, type RankingFallbackReason } from './ranking-events.js';
 
 // A synthetic run must never silently use a fallback order, so it waits for a
@@ -106,6 +116,65 @@ async function rankWithBusyRetry(
       await heartbeatSyntheticRun(lease);
       await waitForOpenRouterRetry(delayMs, lease.signal);
     }
+  }
+}
+
+/** A project arm's cold start includes load, init and fit; synthetic runs can afford the full budget. */
+const SYNTHETIC_COLD_RANK_TIMEOUT_MS = 180_000;
+
+class ProjectRankingError extends Error {
+  constructor(public readonly reason: ProjectRankFailureReason, detail: string) {
+    super(detail);
+    this.name = 'ProjectRankingError';
+  }
+}
+
+/**
+ * Project arms (contract P5) rank through the sandbox executor. Busy answers
+ * retry with the recommender's backoff; researcher-code failures stop the run
+ * (synthetic runs never fall back). Every call is charged to the researcher's
+ * daily compute budget.
+ */
+async function rankProjectWithBusyRetry(
+  target: ProjectRankTarget,
+  request: PythonExperimentRankingRequest,
+  lease: SyntheticRunLease,
+  logger: FastifyBaseLogger,
+): Promise<PythonExperimentRankingResponse> {
+  const startedAt = Date.now();
+  let attempts = 0;
+  for (;;) {
+    await assertComputeBudget(target.ownerId);
+    const outcome = await rankProjectArm(target, {
+      participantId: request.participantId,
+      algorithmId: request.algorithmId,
+      ...(request.sourceVideoId ? { sourceVideoId: request.sourceVideoId } : {}),
+      limit: request.limit,
+      candidates: request.candidates,
+      interactions: request.interactions,
+    }, {
+      warmTimeoutMs: config.EXECUTOR_TIMEOUT_MS,
+      coldTimeoutMs: Math.max(config.EXECUTOR_COLD_RANK_TIMEOUT_MS, SYNTHETIC_COLD_RANK_TIMEOUT_MS),
+      chargeCpu: true,
+      logger,
+    });
+    if (outcome.kind === 'ranked') return { items: outcome.items };
+    if (!outcome.busy) throw new ProjectRankingError(outcome.reason, outcome.detail);
+    attempts += 1;
+    const waitedMs = Date.now() - startedAt;
+    const delayMs = Math.min(
+      RECOMMENDER_BUSY_MAX_DELAY_MS,
+      Math.max(outcome.retryAfterMs ?? 0, 1_000 * 2 ** Math.min(attempts - 1, 4)),
+    );
+    if (waitedMs + delayMs > RECOMMENDER_BUSY_MAX_WAIT_MS) {
+      throw new RecommenderBusyTimeoutError(lease.experimentId, waitedMs, attempts);
+    }
+    logger.warn(
+      { experimentId: lease.experimentId, participantId: request.participantId, attempts, delayMs },
+      'Sandbox executor busy; synthetic project ranking will retry',
+    );
+    await heartbeatSyntheticRun(lease);
+    await waitForOpenRouterRetry(delayMs, lease.signal);
   }
 }
 
@@ -741,6 +810,8 @@ async function rankSyntheticVideosWithPython(input: {
   customAlgorithm: { name: string; source: string } | null;
   customPreFilter: { name: string; source: string } | null;
   customPostFilter: { name: string; source: string } | null;
+  /** Set for project arms: the sandbox executor ranks instead of the recommender. */
+  project?: ProjectRankTarget | null;
   logger: FastifyBaseLogger;
   lease: SyntheticRunLease;
 }): Promise<SyntheticRankableVideo[]> {
@@ -785,7 +856,7 @@ async function rankSyntheticVideosWithPython(input: {
   let release: (() => void) | null = null;
   try {
     release = await acquireSyntheticRankingSlot(input.lease);
-    result = await rankWithBusyRetry({
+    const rankRequest: PythonExperimentRankingRequest = {
       experimentId: input.experimentId,
       participantId: input.participantId,
       algorithmId: input.algorithmId,
@@ -804,7 +875,10 @@ async function rankSyntheticVideosWithPython(input: {
         candidate.channelTitle.trim() || `item:${candidate.videoId}`,
       )),
       interactions,
-    }, input.lease, input.logger);
+    };
+    result = input.project
+      ? await rankProjectWithBusyRetry(input.project, rankRequest, input.lease, input.logger)
+      : await rankWithBusyRetry(rankRequest, input.lease, input.logger);
   } catch (error) {
     if (error instanceof SyntheticRunLeaseLostError) throw error;
     const reason = error instanceof Error ? error.message : 'Unknown Python recommender failure';
@@ -812,9 +886,11 @@ async function rankSyntheticVideosWithPython(input: {
     // itself stops instead of ranking without the configured pipeline.
     await recordOutcome({
       outcome: 'fallback',
-      reason: error instanceof PythonCapacityError || error instanceof RecommenderBusyTimeoutError
-        ? 'capacity'
-        : 'unavailable',
+      reason: error instanceof ProjectRankingError
+        ? error.reason
+        : error instanceof PythonCapacityError || error instanceof RecommenderBusyTimeoutError
+          ? 'capacity'
+          : 'unavailable',
       warnings: [reason],
       returnedCount: 0,
     });
@@ -1039,7 +1115,7 @@ async function executeSyntheticRun(
       where: { id: experimentId },
       include: {
         videos: { where: { playable: true }, orderBy: { position: 'asc' } },
-        interactions: { where: { source: 'imported' }, orderBy: { createdAt: 'asc' } },
+        interactions: { where: { source: 'imported' }, orderBy: [{ createdAt: 'asc' }, { interactionId: 'asc' }] },
         algorithmRows: { orderBy: { algorithmId: 'asc' } },
         feedbackQuestions: { orderBy: { position: 'asc' } },
       },
@@ -1122,10 +1198,29 @@ async function executeSyntheticRun(
       experiment.customPostFilterName ?? '',
       experiment.customPostFilterCode ?? '',
     );
-    const configuredCustomAlgorithm = configuredPythonAlgorithm(
-      experiment.customAlgorithmName ?? '',
-      experiment.customAlgorithmCode ?? '',
-    );
+    // Project arms (contract P5) rank in the sandbox executor; the quick
+    // function source is ignored in that mode. Preconditions fail the run
+    // before any participant is simulated.
+    const projectMode = experiment.customAlgorithmMode === 'project' && customAlgorithmId.length > 0;
+    let projectTarget: ProjectRankTarget | null = null;
+    if (projectMode) {
+      if (!executorConfigured()) throw new Error(PYTHON_PROJECTS_DISABLED_MESSAGE);
+      const environment = await resolveProjectEnvironment(experiment.customProjectEnvironmentId, experiment.ownerId);
+      if (!environment.ok) throw new Error(`The Python project cannot run: ${environment.detail}`);
+      projectTarget = {
+        experimentId,
+        ownerId: experiment.ownerId,
+        syncVersion: experiment.syncVersion,
+        files: parseStoredProjectFiles(experiment.customProjectFiles),
+        environmentId: experiment.customProjectEnvironmentId,
+      };
+    }
+    const configuredCustomAlgorithm = projectMode
+      ? null
+      : configuredPythonAlgorithm(
+        experiment.customAlgorithmName ?? '',
+        experiment.customAlgorithmCode ?? '',
+      );
     const publishedAlgorithmsByArm = new Map(
       publishedAlgorithmSnapshots.map((snapshot) => [
         publishedAlgorithmArmId(snapshot.publicationId),
@@ -1265,6 +1360,7 @@ async function executeSyntheticRun(
                   ?? (configuredCustomAlgorithm?.name === algorithmId ? configuredCustomAlgorithm : null),
                 customPreFilter,
                 customPostFilter,
+                project: projectTarget && algorithmId === customAlgorithmId ? projectTarget : null,
                 logger,
                 lease,
               });

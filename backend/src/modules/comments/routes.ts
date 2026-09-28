@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { prisma } from '../../lib/prisma.js';
+import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { newId } from '../../lib/ids.js';
 import { badRequest, forbidden, notFound } from '../../lib/errors.js';
 import {
@@ -209,8 +209,13 @@ export default async function commentRoutes(app: FastifyInstance) {
           // ahead of time: a reply posted while this request is in flight
           // would leave the counter off by one forever. Instead the video's
           // counter is recomputed from the surviving rows inside the same
-          // transaction, which also heals any earlier drift.
+          // transaction, which also heals any earlier drift. The video row is
+          // locked first: every comment create increments that row, so under
+          // READ COMMITTED each concurrent create is either committed before
+          // the recount (and counted by it) or still waiting on the lock (and
+          // increments after us) — none is lost.
           await prisma.$transaction(async (tx) => {
+            await lockRowForUpdate(tx, 'Video', comment.videoId);
             await tx.comment.delete({ where: { id } });
             await tx.$executeRaw`
               UPDATE "Video"

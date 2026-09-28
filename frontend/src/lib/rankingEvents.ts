@@ -17,6 +17,8 @@ export interface RankingOutcomeStats {
   reasons: Record<Exclude<RankingReason, ''>, number>
   /** Python outcomes whose custom stages failed for some rows. */
   stageErrors: number
+  /** Fallbacks caused by the researcher's Python project raising or returning an invalid mapping (contract P5). */
+  projectErrors: number
   /** Distinct warning strings seen, most frequent first (bounded). */
   topWarnings: Array<{ message: string; count: number }>
   averageLatencyMs: number | null
@@ -36,7 +38,7 @@ export interface RankingEventSummary extends RankingOutcomeStats {
 const MAX_TOP_WARNINGS = 5
 
 function emptyReasons(): RankingOutcomeStats['reasons'] {
-  return { unavailable: 0, unusable_result: 0, capacity: 0, stage_errors: 0 }
+  return { unavailable: 0, unusable_result: 0, capacity: 0, stage_errors: 0, project_error: 0 }
 }
 
 /** Ranking-event warnings are stored as a JSON string array; tolerate legacy plain text. */
@@ -61,6 +63,7 @@ class StatsAccumulator {
   fallback = 0
   reasons = emptyReasons()
   stageErrors = 0
+  projectErrors = 0
   latencyTotal = 0
   latencyCount = 0
   warnings = new Map<string, number>()
@@ -71,6 +74,7 @@ class StatsAccumulator {
     else this.fallback += 1
     if (isKnownReason(event.reason)) this.reasons[event.reason] += 1
     if (event.reason === 'stage_errors') this.stageErrors += 1
+    if (event.reason === 'project_error') this.projectErrors += 1
     if (Number.isFinite(event.latencyMs) && event.latencyMs >= 0) {
       this.latencyTotal += event.latencyMs
       this.latencyCount += 1
@@ -89,6 +93,7 @@ class StatsAccumulator {
       pythonShare: this.total > 0 ? this.python / this.total : null,
       reasons: { ...this.reasons },
       stageErrors: this.stageErrors,
+      projectErrors: this.projectErrors,
       topWarnings: Array.from(this.warnings.entries())
         .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
         .slice(0, MAX_TOP_WARNINGS)

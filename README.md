@@ -5,8 +5,8 @@ recommender systems in a YouTube-like video interface. Researchers configure
 datasets, algorithms, participant flows, feedback signals, and sharing options;
 participants join with an experiment code and interact with a familiar video
 experience. The app is a monorepo (Fastify API + React SPA + optional Python
-recommender service) that runs with zero external services in development and
-deploys to a Docker stack in production.
+recommender service) on PostgreSQL everywhere: a small Docker container in
+development and tests, a Docker Compose stack in production.
 
 ## Start here
 
@@ -41,6 +41,10 @@ deploys to a Docker stack in production.
   validation and sample previews), feedback signals, interaction depth, end questionnaire, preview
   mode, experiment deletion, JSON/schema exports, and data/algorithm sharing
   toggles.
+- **Python projects** (optional executor) — multi-file Python with classes,
+  pandas / scipy / scikit-learn, and the researcher's own pinned packages,
+  executed in gVisor sandboxes with a validation console (stage, traceback,
+  captured output, ranking preview), per-researcher environments and quotas.
 - **YouTube-like participant surface** — paginated home feed (recommended/latest/popular), search across title /
   tags / description / channel with relevance/date/views sort, related
   videos, and an optional Python recommender service for recommended feeds.
@@ -52,7 +56,7 @@ deploys to a Docker stack in production.
 ## Architecture at a glance
 
 ```
-Browser ──▶ nginx (frontend container)          ┌──▶ PostgreSQL (prod) / SQLite (dev)
+Browser ──▶ nginx (frontend container)          ┌──▶ PostgreSQL (dev, tests, CI, prod)
             • static React build                │
             • proxies /api and /media ──▶ Fastify API (stateless, N replicas)
             • global auth/research limits       ├──▶ StorageAdapter (shared uploads volume → S3-ready)
@@ -69,15 +73,16 @@ Browser ──▶ nginx (frontend container)          ┌──▶ PostgreSQL (p
   - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, code map, change workflow, and
     review checklist.
   - [ARCHITECTURE.md](ARCHITECTURE.md) — design decisions, scalability
-    rationale, database portability, security model, ops.
+    rationale, database and migrations, security model, ops.
   - [API-CONTRACT.md](API-CONTRACT.md) — every endpoint, response shapes,
     pagination and visibility conventions, status codes.
 
 ## Development quickstart
 
-Prerequisites: Node.js 20.19+ (22 recommended), npm, and Python 3.10+ (3.12
-recommended). Install `ffmpeg` too if you want generated thumbnails, duration
-metadata, and the seeded demo videos.
+Prerequisites: Node.js 20.19+ (22 recommended), npm, Python 3.10+ (3.12
+recommended), and Docker with Compose v2 (the development PostgreSQL runs in a
+container, and so do the backend tests). Install `ffmpeg` too if you want
+generated thumbnails, duration metadata, and the seeded demo videos.
 
 From a fresh clone:
 
@@ -88,11 +93,16 @@ From a fresh clone:
 
 The setup script installs locked Node dependencies, creates
 `recommender/.venv` (hash-pinned numpy), copies the safe local backend
-environment template, builds the SQLite schema, and optionally seeds demo
-data. The development script then starts the recommender on port 7010 (bound
-to `127.0.0.1` — it executes researcher Python and has no container around it
-in development), API on port 3001, and web app on port 5173; press Ctrl+C once
-to stop all three.
+environment template, starts the development PostgreSQL
+([docker-compose.dev.yml](docker-compose.dev.yml): container
+`yeh-dev-postgres`, `127.0.0.1:55432`, data in the `yeh-dev-pgdata` volume),
+applies the migrations, and optionally seeds demo data. The development script
+makes sure that database is running and migrated, then starts the recommender
+on port 7010 (bound to `127.0.0.1` — it executes researcher Python and has no
+container around it in development), API on port 3001, and web app on port
+5173; press Ctrl+C once to stop all three (the database container keeps
+running; `docker compose -f docker-compose.dev.yml stop` stops it, `down -v`
+deletes it with its data).
 
 Open http://localhost:5173. The first screen asks whether you are a researcher
 or a participant. With `--seed`, log in using
@@ -120,6 +130,20 @@ algorithm's score; and `post_filter(candidate, context)` returns a final
 re-ranking score. Higher numeric values appear first. Imports, filesystem and
 network access, attributes, and unbounded control flow are disabled in custom
 methods.
+
+When the operator runs the sandbox executor, a custom algorithm can instead be
+a **Python project**: several files where `recommender.py` defines
+`class Recommender` with an optional `fit(dataset)` (called once per sandbox
+with the experiment's videos and imported interactions) and
+`rank(request) → {videoId: score}` (candidates left out are filtered). Projects
+may import the base environment (Python 3.12, numpy, scipy, pandas,
+scikit-learn, the platform's `yeh` helpers) and packages from the researcher's
+own environments — pinned `name==version` lists built in the dashboard (CPU
+only; GPU packages are refused; 500 MB per environment, 3 environments and
+1 GB per researcher, 7 200 CPU-seconds per day). Each experiment gets its own
+gVisor sandbox with no network; a project replaces the configured pre/post
+filters for its arm. The researcher contract and SDK are documented in
+[sandbox/README.md](sandbox/README.md).
 
 Account roles and experiment ownership are enforced by the backend on every
 research mutation; the frontend role gates are only the corresponding UX layer.
@@ -236,18 +260,34 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 ```
 
 Every knob (cookie security, invitation TTL, trusted upstream proxies,
-platform-key fallback, recommender budgets, container memory) is documented in
-[.env.example](.env.example).
+recommender budgets, Python-project executor, container memory) is documented
+in [.env.example](.env.example).
+
+**Python projects (optional).** They need gVisor on the host and the executor
+overlay:
+
+```bash
+sudo ./scripts/install-gvisor.sh          # Debian/Ubuntu VM; registers runsc with Docker
+printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.executor.yml\nEXECUTOR_TOKEN=%s\nDOCKER_GID=%s\n' \
+  "$(openssl rand -hex 32)" "$(stat -c %g /var/run/docker.sock)" >> .env
+docker compose up -d --build
+node scripts/e2e-python-project.mjs      # environment build, validation, ranking
+```
+
+The executor mounts the Docker socket and is therefore the most privileged
+component; read [executor/README.md](executor/README.md) before enabling it.
+The first start builds the ~500 MB base image. The platform works without
+the executor — project features are simply hidden.
 
 Operational notes:
 
 - **Schema migrations** — the `migrate` service runs `prisma migrate deploy`
-  against `backend/prisma/postgres/migrations/` and refuses to start without a
-  migration history. Add a migration with `scripts/postgres-migration.sh <name>`
-  after changing `backend/prisma/schema.prisma`; CI fails when the schema is
-  not covered (`scripts/postgres-migration.sh --check`). A database created by
-  the former `db push` gate is baselined once with
-  `docker compose run --rm migrate prisma migrate resolve --applied <first_migration_dir>`.
+  against the committed `backend/prisma/migrations/` (the same history
+  development and CI use) and refuses to start without one;
+  `docker compose run --rm migrate prisma migrate status` inspects a database.
+  Adding a migration: [CONTRIBUTING.md](CONTRIBUTING.md#database-migrations);
+  CI fails when `backend/prisma/schema.prisma` has changes no migration covers
+  (`npm --prefix backend run db:check`).
 - **Sessions over HTTPS** — the refresh cookie is `Secure` by default
   (`COOKIE_SECURE=true`). Browsers accept it on `http://localhost`; any other
   plain-HTTP deployment must terminate TLS in front of nginx (recommended) or
@@ -284,16 +324,21 @@ Operational notes:
 ## Testing
 
 ```bash
-# Unit and integration tests, typechecks, lint, production builds, recommender
-# tests and Compose validation
+# Unit and integration tests, typechecks, lint, production builds, migration
+# coverage (db:check), recommender tests and Compose validation. The backend
+# tests run on PostgreSQL: TEST_DATABASE_URL when set, otherwise a disposable
+# container (yeh-test-postgres, 127.0.0.1:55433, tmpfs) that the test harness
+# starts and reuses.
 ./scripts/check.sh
 
 # End-to-end journeys against a RUNNING stack (default http://localhost:8080):
 # registration options -> register -> login -> cookie refresh/logout -> upload
 # -> stream (Range/206) -> comment -> like -> subscribe -> search, then a
-# researcher publishing and ranking a custom Python algorithm
+# researcher publishing and ranking a custom Python algorithm, then (with the
+# executor overlay) a Python project with its own environment
 node scripts/e2e-smoke.mjs                 # or: BASE_URL=... node scripts/e2e-smoke.mjs
 node scripts/e2e-research-algorithm.mjs http://localhost:8080
+node scripts/e2e-python-project.mjs http://localhost:8080
 ```
 
 CI runs the same checks plus an `e2e` job that builds the Compose stack and

@@ -330,7 +330,16 @@ describe('synthetic run routes and lease', () => {
     expect((await runState(draft.id)).syntheticRunStatus).toBe('idle');
     const capabilities = await app.inject({ method: 'GET', url: '/api/v1/research/capabilities', headers: owner.headers });
     expect(capabilities.statusCode).toBe(200);
-    expect(capabilities.json()).toEqual({ emailDelivery: false });
+    expect(capabilities.json()).toEqual({
+      emailDelivery: false,
+      pythonProjects: false,
+      environments: {
+        maxEnvironments: config.RESEARCH_MAX_ENVIRONMENTS,
+        maxTotalBytes: config.RESEARCH_MAX_ENVIRONMENT_TOTAL_MB * 1024 * 1024,
+        maxEnvironmentBytes: config.RESEARCH_MAX_ENVIRONMENT_MB * 1024 * 1024,
+        dailyComputeSeconds: config.RESEARCH_DAILY_COMPUTE_SECONDS,
+      },
+    });
 
     const researcherRun = await start(draft.id, { openRouterApiKey: 'sk-researcher' });
     expect(researcherRun.statusCode).toBe(202);

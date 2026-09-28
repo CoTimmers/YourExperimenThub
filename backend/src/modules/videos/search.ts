@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 
-// Search engine seam (ARCHITECTURE.md): a portable lower() LIKE scan today,
+// Search engine seam (ARCHITECTURE.md): a lower() LIKE scan today,
 // swappable for pg_trgm/FTS later without touching the route. The query is a
 // $queryRaw *tagged template* — every user value is a bound parameter, never
 // string-concatenated SQL.
@@ -37,7 +37,7 @@ export async function searchVideos(
         : Prisma.sql`"rank" DESC, v."publishedAt" DESC, v."id" DESC`;
 
   // Public videos only — unlisted/private never appear in search results.
-  // Quoted identifiers work on both SQLite (dev) and PostgreSQL (prod).
+  // Identifiers are quoted: PostgreSQL folds unquoted names to lower case.
   const rows = await prisma.$queryRaw<Array<{ id: string }>>`
     SELECT
       v."id",

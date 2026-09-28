@@ -8,11 +8,32 @@ permissions:
   contents: read
 
 jobs:
+  # PostgreSQL like every other environment. The service's `postgres` database
+  # is only the maintenance connection: the test harness creates one migrated
+  # template plus one clone per test file, and db:check replays the migration
+  # history on the separate, empty `shadow` database.
   backend:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: shadow
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d shadow"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shadow
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,6 +43,8 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
       - run: npm run db:generate
+      - name: Every schema change has a migration
+        run: npm run db:check
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
@@ -57,34 +80,92 @@ jobs:
       - run: python -m pip install --require-hashes -r recommender/requirements.txt
       - run: python -m unittest discover -s recommender -p 'test_*.py' -v
 
+  # Sandbox agent + yeh SDK + build script, executor (fake docker driver, real
+  # agent as a local subprocess) and the build egress proxy: standard library
+  # only, no Docker daemon needed.
+  executor-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s sandbox -p 'test_*.py' -v
+      - run: python -m unittest discover -s executor -p 'test_*.py' -v
+      - run: python -m unittest discover -s infra/egress-proxy -p 'test_*.py' -v
+
+  # Real Docker daemon: builds the sandbox base image (hash-locked scientific
+  # stack), runs real sandboxes and a tiny environment build through the
+  # egress proxy. gVisor is installed from its apt repository when possible
+  # (GitHub's ubuntu runners are real VMs, so systrap works); if the install
+  # step fails the suite falls back to runc with the insecure flag and says so.
+  executor-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install gVisor (best effort)
+        id: gvisor
+        continue-on-error: true
+        run: sudo bash scripts/install-gvisor.sh
+      - name: Choose the sandbox runtime
+        run: |
+          if [ "${{ steps.gvisor.outcome }}" = "success" ]; then
+            echo "SANDBOX_RUNTIME=runsc" >> "$GITHUB_ENV"
+            echo "EXECUTOR_ALLOW_INSECURE_RUNTIME=false" >> "$GITHUB_ENV"
+            echo "::notice::executor integration suite runs under gVisor (runsc)"
+          else
+            echo "SANDBOX_RUNTIME=runc" >> "$GITHUB_ENV"
+            echo "EXECUTOR_ALLOW_INSECURE_RUNTIME=true" >> "$GITHUB_ENV"
+            echo "::warning::gVisor could not be installed on this runner; integration suite runs under runc with EXECUTOR_ALLOW_INSECURE_RUNTIME=true"
+          fi
+      - name: Prebuild the sandbox base image (cached layers speed up the suite)
+        run: docker build -t yeh-sandbox-base:scientific-cpu-1 sandbox/
+      - name: Build the executor image (bundles sandbox/ as a named context)
+        run: docker build --build-context sandbox=./sandbox -t yeh-executor:ci executor/
+      - name: Executor integration suite
+        run: python -m unittest test_integration -v
+        working-directory: executor
+        env:
+          EXECUTOR_INTEGRATION: "1"
+      - name: Remove leftover sandboxes
+        if: always()
+        run: |
+          docker ps -aq --filter label=yeh.sandbox=1 | xargs -r docker rm -f
+
   compose:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Development database compose file
+        run: docker compose -f docker-compose.dev.yml config --quiet
       - run: docker compose config --quiet
         env:
           JWT_SECRET: 12345678901234567890123456789012
           POSTGRES_PASSWORD: validation-only
+      - name: Compose configuration with the executor overlay
+        run: docker compose -f docker-compose.yml -f docker-compose.executor.yml config --quiet
+        env:
+          JWT_SECRET: 12345678901234567890123456789012
+          POSTGRES_PASSWORD: validation-only
+          EXECUTOR_TOKEN: 12345678901234567890123456789012
+          DOCKER_GID: "0"
 
-  # Full stack through the nginx ingress: build, boot, wait for readiness, then
-  # drive the real user journeys (scripts/e2e-*.mjs). Also proves that the
-  # committed Postgres migration history matches backend/prisma/schema.prisma
-  # before spending minutes on the image build.
+  # Full stack through the nginx ingress: build, boot (the one-shot migrate
+  # service applies backend/prisma/migrations to a fresh database), wait for
+  # readiness, then drive the real user journeys (scripts/e2e-*.mjs).
   e2e:
     runs-on: ubuntu-latest
-    needs: [backend, frontend, recommender, compose]
+    needs: [backend, frontend, recommender, executor-unit, compose]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: backend/package-lock.json
-      - run: npm --prefix backend ci
-      - name: Postgres migration history matches schema.prisma
-        # Invoked through bash: the executable bit is not guaranteed on every checkout.
-        run: bash scripts/postgres-migration.sh --check
       - name: Generate throwaway secrets
         run: |
           code="ci-researcher-$(openssl rand -hex 8)"

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
-import { prisma } from '../../lib/prisma.js';
+import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { mapWithConcurrency } from './shared.js';
 
 export const INVITATION_STATUSES = ['queued', 'not_configured', 'sent', 'failed', 'accepted', 'expired'] as const;
@@ -240,6 +240,10 @@ export async function issueInvitations(
   const resendPending = options.resendPending ?? false;
 
   const issued = await prisma.$transaction(async (tx) => {
+    // Issuances for one experiment serialize on its row, so a concurrent
+    // second request (double click) reads the rows this one wrote and does not
+    // re-issue — and thereby invalidate — links that were just sent.
+    await lockRowForUpdate(tx, 'ResearchExperiment', experimentId);
     await tx.researchExperimentInvitation.deleteMany({
       where: { experimentId, email: { notIn: emails } },
     });

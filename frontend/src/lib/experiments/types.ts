@@ -2,6 +2,7 @@ import type { PublishedAlgorithmDetail } from '../../api/types.ts'
 import type {
   AlgorithmAssignmentMode,
   AlgorithmAssignmentSource,
+  CustomAlgorithmMode,
   ExperimentPurpose,
   ExperimentStatus,
   FeedbackType,
@@ -22,6 +23,7 @@ import type {
 export type {
   AlgorithmAssignmentMode,
   AlgorithmAssignmentSource,
+  CustomAlgorithmMode,
   ExperimentPurpose,
   ExperimentStatus,
   FeedbackType,
@@ -87,6 +89,18 @@ export interface ExperimentDraft {
   algorithmAssignmentMode: AlgorithmAssignmentMode
   customAlgorithmName: string
   customAlgorithmCode: string
+  /**
+   * Contract P5: `function` runs `customAlgorithmCode` in the restricted
+   * recommender sandbox; `project` runs `customProjectFiles` in a gVisor
+   * sandbox (the arm still uses `customAlgorithmName` as its id, and
+   * `customAlgorithmCode` is ignored). Participant/public payloads never
+   * carry the project files or the environment id.
+   */
+  customAlgorithmMode: CustomAlgorithmMode
+  /** `{ [path]: content }`, P1 limits; `{}` outside project mode. */
+  customProjectFiles: Record<string, string>
+  /** Researcher environment id, or `''` for the shared base image. */
+  customProjectEnvironmentId: string
   preFilterMethods: PreFilterMethod[]
   postFilterMethods: PostFilterMethod[]
   customPreFilterName: string

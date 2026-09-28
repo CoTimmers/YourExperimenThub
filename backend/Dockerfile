@@ -1,15 +1,12 @@
 # YourExperimenThub API — multi-stage build.
 #
-# Stage 1 (build):  full deps, generate the *Postgres* Prisma client, compile TS.
-#   Prisma's datasource provider is a static literal, so the build derives
-#   prisma/postgres/schema.prisma from the dev (SQLite) schema and generates
-#   the client against it — a client generated for sqlite cannot open a
-#   postgresql:// URL (see ARCHITECTURE.md "Database portability"). The derived
-#   schema sits next to the committed prisma/postgres/migrations/ history, which
-#   is where Prisma expects the migrations directory (sibling of the schema).
+# Stage 1 (build):  full deps, generate the Prisma client from
+#   prisma/schema.prisma (PostgreSQL, the same schema as development and CI),
+#   compile TS.
 # Stage 2 (runtime): node:22-alpine + ffmpeg, production deps + the Prisma CLI
 #   (pinned to the lockfile version — needed at container start for
-#   `prisma migrate deploy`), non-root, exec-form entrypoint so SIGTERM reaches node.
+#   `prisma migrate deploy` of prisma/migrations/), non-root, exec-form
+#   entrypoint so SIGTERM reaches node.
 
 # --- Stage 1: build ----------------------------------------------------------
 FROM node:22-alpine AS build
@@ -19,12 +16,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY prisma ./prisma
-# Provider swap (sqlite -> postgresql) — the SAME sed as scripts/postgres-migration.sh
-# — then generate the client used in production.
-RUN mkdir -p prisma/postgres \
-    && sed 's/provider *= *"sqlite"/provider = "postgresql"/' prisma/schema.prisma > prisma/postgres/schema.prisma \
-    && grep -q 'provider = "postgresql"' prisma/postgres/schema.prisma \
-    && npx prisma generate --schema=prisma/postgres/schema.prisma
+RUN npx prisma generate
 
 COPY tsconfig.json ./
 COPY src ./src
@@ -51,13 +43,12 @@ RUN npm ci --omit=dev \
        "prisma@$(node -p "require('./package-lock.json').packages['node_modules/prisma'].version")" \
     && npm cache clean --force
 
-# Generated Prisma client (postgres provider + musl query engine) from build.
+# Generated Prisma client (musl query engine) from build.
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
-# Compiled app, schema sources (incl. the committed prisma/postgres/migrations
-# history) and the derived Postgres schema the entrypoint deploys with.
+# Compiled app, the schema and the committed prisma/migrations/ history the
+# entrypoint deploys.
 COPY --from=build /app/dist ./dist
 COPY prisma ./prisma
-COPY --from=build /app/prisma/postgres/schema.prisma ./prisma/postgres/schema.prisma
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # Non-root. /app/uploads is the shared media volume mount point; creating and

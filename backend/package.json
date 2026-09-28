@@ -11,7 +11,9 @@
     "start": "node dist/server.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
-    "db:push": "prisma db push",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:check": "bash ../scripts/db-check.sh",
     "db:generate": "prisma generate",
     "seed": "tsx prisma/seed.ts",
     "test": "vitest run"

@@ -1,0 +1,154 @@
+# Python-project executor (gVisor sandboxes) — OPT-IN overlay for
+# docker-compose.yml. The default stack boots without it; enable it with
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.executor.yml   (in .env)
+#   EXECUTOR_TOKEN=$(openssl rand -hex 32)                         (in .env)
+#   DOCKER_GID=$(stat -c %g /var/run/docker.sock)                  (in .env)
+#   docker compose up -d --build
+#
+# or ad hoc: docker compose -f docker-compose.yml -f docker-compose.executor.yml up -d --build
+#
+# Why a separate file and not a profile: Compose interpolates `${VAR:?}` for
+# EVERY service before profiles are applied, so a required EXECUTOR_TOKEN in
+# a profiled service would break `docker compose up` for people who never
+# enable the executor. With this overlay the token is strictly required only
+# when the executor is part of the stack, and the API gets its EXECUTOR_URL /
+# EXECUTOR_TOKEN wiring in the same place.
+#
+# !!! PRIVILEGE WARNING !!!
+# The executor mounts the host's /var/run/docker.sock. Whoever controls that
+# socket controls the host (root-equivalent). The executor is therefore the
+# MOST PRIVILEGED component of the stack: it is reachable only from the API
+# over an internal network, authenticates every call with a bearer token,
+# never passes request input to docker as an option (see executor/README.md
+# "Security model"), and researcher code never runs inside it — only in
+# sandboxes it starts with a fixed, hardened configuration. Phase 3 moves this
+# to dedicated execution hosts.
+
+services:
+  executor:
+    build:
+      context: ./executor
+      # The sandbox build context is bundled into the image so the executor
+      # can (re)build the base image itself when it is missing or changed.
+      additional_contexts:
+        sandbox: ./sandbox
+    environment:
+      PORT: "7020"
+      LOG_REQUESTS: ${EXECUTOR_LOG_REQUESTS:-1}
+      # Required, >= 32 chars: openssl rand -hex 32. Shared with the API below.
+      EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:?EXECUTOR_TOKEN is required to run the executor — generate one with openssl rand -hex 32}
+      # Container runtime for sandboxes. `runsc` (gVisor) is the ONLY
+      # production value; install it with scripts/install-gvisor.sh. `runc`
+      # is refused unless EXECUTOR_ALLOW_INSECURE_RUNTIME=true (development).
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runsc}
+      EXECUTOR_ALLOW_INSECURE_RUNTIME: ${EXECUTOR_ALLOW_INSECURE_RUNTIME:-false}
+      # Execution sandboxes (P2 defaults).
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-1024}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-1}
+      SANDBOX_PIDS_LIMIT: ${SANDBOX_PIDS_LIMIT:-64}
+      SANDBOX_TMP_MB: ${SANDBOX_TMP_MB:-64}
+      SANDBOX_WORK_MB: ${SANDBOX_WORK_MB:-256}
+      SANDBOX_LOAD_TIMEOUT_SECONDS: ${SANDBOX_LOAD_TIMEOUT_SECONDS:-30}
+      SANDBOX_FIT_TIMEOUT_SECONDS: ${SANDBOX_FIT_TIMEOUT_SECONDS:-120}
+      SANDBOX_RANK_TIMEOUT_SECONDS: ${SANDBOX_RANK_TIMEOUT_SECONDS:-5}
+      SANDBOX_VALIDATION_TIMEOUT_SECONDS: ${SANDBOX_VALIDATION_TIMEOUT_SECONDS:-90}
+      SANDBOX_IDLE_SECONDS: ${SANDBOX_IDLE_SECONDS:-600}
+      MAX_WARM_SANDBOXES: ${MAX_WARM_SANDBOXES:-6}
+      MAX_CONCURRENT_EXECUTIONS: ${MAX_CONCURRENT_EXECUTIONS:-4}
+      MAX_CONCURRENT_VALIDATIONS: ${MAX_CONCURRENT_VALIDATIONS:-2}
+      # Environment builds (P3). Builds run on the `build` network below and
+      # reach PyPI only through the egress proxy.
+      BUILD_NETWORK: ${BUILD_NETWORK:-yeh_build}
+      BUILD_PROXY_URL: http://egress-proxy:3128
+      ENV_MAX_MB: ${ENV_MAX_MB:-500}
+      ENV_TOTAL_MAX_GB: ${ENV_TOTAL_MAX_GB:-20}
+      BUILD_TIMEOUT_SECONDS: ${BUILD_TIMEOUT_SECONDS:-600}
+      BUILD_MEMORY_MB: ${BUILD_MEMORY_MB:-2048}
+      MAX_CONCURRENT_BUILDS: ${MAX_CONCURRENT_BUILDS:-1}
+    volumes:
+      # Root-equivalent on the host; see the warning above.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Spool for environment layers while they are sanitized (disk, not RAM;
+      # at most ENV_MAX_MB per concurrent build).
+      - executor_scratch:/scratch
+    # The executor runs as a non-root user; it needs the docker socket's group.
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID to the group id owning /var/run/docker.sock (stat -c %g /var/run/docker.sock)}"
+    init: true
+    read_only: true
+    tmpfs:
+      # Docker CLI/buildx state + small temp files only (layers spool to /scratch).
+      - /tmp:rw,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: ${EXECUTOR_MEM_LIMIT:-512m}
+    restart: unless-stopped
+    networks:
+      - executor_internal
+    healthcheck:
+      # /readyz is 503 until the base image exists (first boot builds it: a
+      # few minutes); the API treats a not-ready executor as "feature off".
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7020/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      egress-proxy:
+        condition: service_started
+
+  # The only way out of a build sandbox: CONNECT to pypi.org:443 and
+  # files.pythonhosted.org:443, nothing else (infra/egress-proxy/proxy.py).
+  egress-proxy:
+    build: ./infra/egress-proxy
+    environment:
+      PORT: "3128"
+      ALLOWED_HOSTS: pypi.org:443,files.pythonhosted.org:443
+      MAX_CONNECTIONS: ${EGRESS_PROXY_MAX_CONNECTIONS:-32}
+      LOG_REQUESTS: ${EGRESS_PROXY_LOG_REQUESTS:-1}
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    restart: unless-stopped
+    networks:
+      - build      # where build sandboxes find it as `egress-proxy`
+      - egress     # its own way to the internet (not internal)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.create_connection(('127.0.0.1',3128),timeout=2); s.sendall(b'GET / HTTP/1.1\\r\\n\\r\\n'); assert s.recv(64).startswith(b'HTTP/1.1 405')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  api:
+    environment:
+      # Enables the Python-project feature in the API (empty = disabled).
+      EXECUTOR_URL: ${EXECUTOR_URL:-http://executor:7020}
+      EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:?EXECUTOR_TOKEN is required to run the executor — generate one with openssl rand -hex 32}
+    networks:
+      - executor_internal
+
+volumes:
+  executor_scratch:
+
+networks:
+  # API <-> executor only. No gateway: the executor cannot reach anything else.
+  executor_internal:
+    internal: true
+  # Build sandboxes + the egress proxy. Fixed name because the executor starts
+  # sandboxes with `docker run --network <BUILD_NETWORK>` outside Compose.
+  build:
+    name: ${BUILD_NETWORK:-yeh_build}
+    internal: true
+  egress:
+    driver: bridge

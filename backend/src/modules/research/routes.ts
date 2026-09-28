@@ -5,6 +5,8 @@ import participantRoutes from './participant.routes.js';
 import invitationRoutes from './invitation.routes.js';
 import syntheticRoutes from './synthetic.routes.js';
 import sharedDatasetsRoutes from './shared-datasets.routes.js';
+import environmentRoutes from './environment.routes.js';
+import projectRoutes from './project.routes.js';
 
 // Entry point registered by app.ts. Schemas live in ./schemas.ts (the limits
 // the frontend mirrors), payload shapes in ./serializers.ts, and each route
@@ -26,4 +28,6 @@ export default async function researchRoutes(app: FastifyInstance) {
   await app.register(invitationRoutes);
   await app.register(syntheticRoutes);
   await app.register(sharedDatasetsRoutes);
+  await app.register(environmentRoutes);
+  await app.register(projectRoutes);
 }

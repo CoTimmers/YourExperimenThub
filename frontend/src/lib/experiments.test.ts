@@ -31,6 +31,7 @@ import {
   type ExperimentDraft,
   type ExperimentVideoRow,
 } from './experiments'
+import { normalizeExperimentDraft } from './experiments/drafts'
 
 vi.mock('../api/endpoints', () => ({
   assignResearchExperimentParticipant: vi.fn(),
@@ -81,6 +82,9 @@ function draft(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     algorithmAssignmentMode: 'roundRobin',
     customAlgorithmName: '',
     customAlgorithmCode: '',
+    customAlgorithmMode: 'function',
+    customProjectFiles: {},
+    customProjectEnvironmentId: '',
     preFilterMethods: [],
     postFilterMethods: [],
     customPreFilterName: '',
@@ -485,5 +489,47 @@ describe('storage migration', () => {
     expect(localStorage.getItem('yeh.experiment.database.v1.legacy')).toBeNull()
     expect(localStorage.getItem('yeh.experiment.database.v2.r1.legacy')).not.toBeNull()
     expect(localStorage.getItem('yeh.research.storage.version')).toBe('2')
+  })
+})
+
+describe('normalizeExperimentDraft Python project fields (contract P5)', () => {
+  it('defaults missing or malformed project fields', () => {
+    const legacy = draft()
+    const stripped = { ...legacy } as Partial<ExperimentDraft>
+    delete stripped.customAlgorithmMode
+    delete stripped.customProjectFiles
+    delete stripped.customProjectEnvironmentId
+    const normalized = normalizeExperimentDraft(stripped as ExperimentDraft)
+    expect(normalized.customAlgorithmMode).toBe('function')
+    expect(normalized.customProjectFiles).toEqual({})
+    expect(normalized.customProjectEnvironmentId).toBe('')
+
+    const malformed = normalizeExperimentDraft({
+      ...legacy,
+      customAlgorithmMode: 'script' as ExperimentDraft['customAlgorithmMode'],
+      customProjectFiles: ['recommender.py'] as unknown as Record<string, string>,
+      customProjectEnvironmentId: 42 as unknown as string,
+    })
+    expect(malformed.customAlgorithmMode).toBe('function')
+    expect(malformed.customProjectFiles).toEqual({})
+    expect(malformed.customProjectEnvironmentId).toBe('')
+  })
+
+  it('keeps project mode, string files and the environment id', () => {
+    const normalized = normalizeExperimentDraft(draft({
+      customAlgorithmMode: 'project',
+      customAlgorithmName: 'my-project',
+      customProjectFiles: { 'recommender.py': 'class Recommender: ...', 'weights.json': 7 as unknown as string },
+      customProjectEnvironmentId: 'env-1',
+    }))
+    expect(normalized.customAlgorithmMode).toBe('project')
+    expect(normalized.customProjectFiles).toEqual({ 'recommender.py': 'class Recommender: ...' })
+    expect(normalized.customProjectEnvironmentId).toBe('env-1')
+  })
+
+  it('drops payloads whose project files are not an object', async () => {
+    const { isExperimentDraft } = await import('./experiments')
+    expect(isExperimentDraft({ ...draft(), customProjectFiles: 'recommender.py' })).toBe(false)
+    expect(isExperimentDraft({ ...draft(), customProjectFiles: { 'recommender.py': '' } })).toBe(true)
   })
 })

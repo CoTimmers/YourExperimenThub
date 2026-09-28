@@ -35,8 +35,10 @@ import {
   isMissingOpenRouterKey,
   OPENROUTER_KEY_REQUIREMENT,
 } from '../lib/researchCapabilities.ts'
+import { useResearchCapabilities } from '../lib/useResearchCapabilities.ts'
 import { PAGE_CSS } from './dashboard/DashboardStyles.ts'
 import EnrichmentDialog from './dashboard/EnrichmentDialog.tsx'
+import EnvironmentsSection from './dashboard/EnvironmentsSection.tsx'
 import ExperimentDatabaseSection from './dashboard/ExperimentDatabaseSection.tsx'
 import ExperimentTable from './dashboard/ExperimentTable.tsx'
 import InvitationStatusPanel from './dashboard/InvitationStatusPanel.tsx'
@@ -93,6 +95,7 @@ export default function ResearcherDashboardPage() {
   const syntheticRunDialogRef = useRef<HTMLFormElement | null>(null)
   const experimentsRef = useRef<ExperimentDraft[]>([])
   const researcherId = user?.id ?? ''
+  const { capabilities } = useResearchCapabilities(Boolean(user))
 
   useEffect(() => {
     experimentsRef.current = experiments
@@ -594,6 +597,7 @@ export default function ResearcherDashboardPage() {
           />
         </>
       )}
+      <EnvironmentsSection capabilities={capabilities} experiments={experiments} />
       {syntheticLiveTarget && (
         <div className="dash-modal-backdrop" role="presentation" onMouseDown={closeSyntheticLiveActivity}>
           <SyntheticLivePanel

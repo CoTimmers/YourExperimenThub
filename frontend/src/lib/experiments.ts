@@ -7,6 +7,7 @@
 export type {
   AlgorithmAssignmentMode,
   AlgorithmAssignmentSource,
+  CustomAlgorithmMode,
   DatasetMode,
   ExperimentAlgorithmRow,
   ExperimentDatabase,

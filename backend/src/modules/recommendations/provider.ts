@@ -108,6 +108,8 @@ export async function loadRecommendationProfile(userId: string | undefined): Pro
     }),
     prisma.subscription.findMany({
       where: { subscriberId: userId },
+      // The 200 most recent: without an order PostgreSQL may return any 200.
+      orderBy: [{ createdAt: 'desc' }, { channelId: 'desc' }],
       select: { channelId: true },
       take: 200,
     }),

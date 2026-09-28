@@ -1,7 +1,12 @@
-// Data model for YourExperimenThub.
-// Dev: SQLite. Prod: the Docker build switches the provider to "postgresql"
-// (see ARCHITECTURE.md "Database portability"); enums/arrays are modeled as
-// validated strings to stay portable between both.
+// Data model for YourExperimenThub — PostgreSQL in every environment (dev,
+// tests, CI, production; see ARCHITECTURE.md "Database: PostgreSQL
+// everywhere"). Enumerations are validated strings and structured values are
+// JSON text: a historical choice kept as is; native enums/JSONB are an
+// optional, separate migration.
+//
+// Changing this file? Run `npm run db:migrate -- --name <change>` and commit
+// the generated prisma/migrations/<timestamp>_<change>/ directory with it
+// (`npm run db:check` fails when a schema change has no migration).
 
 generator client {
   provider      = "prisma-client-js"
@@ -9,7 +14,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -41,6 +46,8 @@ model User {
   researchExperiments ResearchExperiment[]            @relation("ResearchExperimentOwner")
   publishedAlgorithms PublishedRecommenderAlgorithm[]
   researchAssignments ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
+  researchEnvironments ResearchEnvironment[]          @relation("ResearchEnvironmentOwner")
+  researchComputeUsage ResearchComputeUsage[]         @relation("ResearchComputeUsageOwner")
 }
 
 // A public catalog entry is a stable family. Every POSTed update creates a new
@@ -251,6 +258,14 @@ model ResearchExperiment {
   nextAssignmentIndex          Int       @default(0)
   customAlgorithmName          String    @default("")
   customAlgorithmCode          String    @default("")
+  // function | project: how the researcher-defined arm is implemented. In
+  // project mode the arm runs `customProjectFiles` (JSON object path -> text,
+  // contract P1 limits) in a gVisor sandbox using the researcher environment
+  // `customProjectEnvironmentId` ('' = shared base image); customAlgorithmCode
+  // is ignored. Owner-only: never part of participant or public payloads.
+  customAlgorithmMode          String    @default("function")
+  customProjectFiles           String    @default("{}")
+  customProjectEnvironmentId   String    @default("")
   preFilterMethods             String    @default("[]")
   postFilterMethods            String    @default("[]")
   customPreFilterName          String    @default("")
@@ -480,7 +495,7 @@ model ResearchExperimentRankingEvent {
   // python | fallback ("fallback" from the synthetic runner means the run was
   // stopped: synthetic runs never use a fallback order)
   outcome        String
-  // '' | unavailable | unusable_result | capacity | stage_errors
+  // '' | unavailable | unusable_result | capacity | stage_errors | project_error
   reason         String             @default("")
   // JSON string array, <= 20 entries of <= 500 characters
   warnings       String             @default("[]")
@@ -494,4 +509,54 @@ model ResearchExperimentRankingEvent {
 
   @@index([experimentId, createdAt(sort: Desc)])
   @@index([experimentId, participantId])
+}
+
+// Researcher Python environments (contract P3/P5): the shared read-only base
+// image plus one layer of pinned extra packages, built by the sandbox executor.
+// Rows with the same requirementsHash (base id + normalized requirements)
+// share one executor image; the image is deleted only when the last row
+// referencing it goes away.
+model ResearchEnvironment {
+  id               String    @id
+  ownerId          String
+  owner            User      @relation("ResearchEnvironmentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  name             String
+  baseId           String
+  // Requirements as entered by the researcher (<= 40 lines, <= 4000 chars).
+  requirements     String
+  requirementsHash String
+  // Executor identifiers; '' until the executor answered.
+  imageTag         String    @default("")
+  buildId          String    @default("")
+  // building | ready | failed
+  status           String    @default("building")
+  sizeBytes        BigInt    @default(0)
+  // JSON array of { name, version } reported by the executor once ready.
+  packages         String    @default("[]")
+  error            String    @default("")
+  // Executor build log, bounded (<= 64 KB).
+  log              String    @default("")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  lastUsedAt       DateTime?
+  // Last time a `building` status was refreshed from the executor (throttle).
+  refreshedAt      DateTime?
+
+  @@index([ownerId, createdAt(sort: Desc)])
+  @@index([imageTag])
+  @@index([status, updatedAt])
+}
+
+// Daily CPU budget per researcher (contract P3): validations, fits, builds and
+// synthetic project ranking are charged here; participant ranking is not.
+// One row per researcher and UTC day; atomic increments keep it replica-safe.
+model ResearchComputeUsage {
+  ownerId   String
+  // UTC day, YYYY-MM-DD.
+  day       String
+  cpuMs     Int      @default(0)
+  updatedAt DateTime @updatedAt
+  owner     User     @relation("ResearchComputeUsageOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, day])
 }

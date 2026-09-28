@@ -12,7 +12,7 @@ import {
 import type { PublishedAlgorithmDetail, SharedResearchDatasetSummary } from '../api/types.ts'
 import { useAuth } from '../context/useAuth.ts'
 import { DEFAULT_ALGORITHM_PYTHON } from '../lib/algorithmConfiguration.ts'
-import { RESEARCH_ERROR_CODES } from '../lib/experimentContract.ts'
+import { DEFAULT_ENVIRONMENT_BASE_ID, RESEARCH_ERROR_CODES } from '../lib/experimentContract.ts'
 import { parseParticipantEmails, validateExperimentDraft } from '../lib/experimentDraftValidation.ts'
 import {
   ExperimentSyncConflictError,
@@ -24,6 +24,7 @@ import {
   csvToVideoLines,
   loadOwnedExperimentFromBackend,
   type AlgorithmAssignmentMode,
+  type CustomAlgorithmMode,
   type DatasetMode,
   type ExperimentDatabase,
   type ExperimentDraft,
@@ -43,7 +44,10 @@ import {
 } from '../lib/experiments.ts'
 import { DEFAULT_POST_FILTER_PYTHON, DEFAULT_PRE_FILTER_PYTHON } from '../lib/filterConfiguration.ts'
 import { useModalFocus } from '../lib/modalFocus.ts'
-import { OPENROUTER_KEY_REQUIREMENT } from '../lib/researchCapabilities.ts'
+import type { ProjectFiles } from '../lib/pythonProjects.ts'
+import { OPENROUTER_KEY_REQUIREMENT, pythonProjectAvailability } from '../lib/researchCapabilities.ts'
+import { useProjectEnvironments } from '../lib/useProjectEnvironments.ts'
+import { useResearchCapabilities } from '../lib/useResearchCapabilities.ts'
 import {
   DEFAULT_SYNTHETIC_PROMPTS,
   createSyntheticPromptDefaults,
@@ -118,6 +122,9 @@ export default function CreateExperimentPage() {
   const [customAlgorithmEnabled, setCustomAlgorithmEnabled] = useState(false)
   const [customAlgorithmName, setCustomAlgorithmName] = useState('')
   const [customAlgorithmCode, setCustomAlgorithmCode] = useState(DEFAULT_ALGORITHM_PYTHON)
+  const [customAlgorithmMode, setCustomAlgorithmMode] = useState<CustomAlgorithmMode>('function')
+  const [customProjectFiles, setCustomProjectFiles] = useState<ProjectFiles>({})
+  const [customProjectEnvironmentId, setCustomProjectEnvironmentId] = useState('')
   const [preFilteringEnabled, setPreFilteringEnabled] = useState(false)
   const [preFilterMethods, setPreFilterMethods] = useState<PreFilterMethod[]>([])
   const [postFilteringEnabled, setPostFilteringEnabled] = useState(false)
@@ -176,6 +183,18 @@ export default function CreateExperimentPage() {
   const syntheticRunCount = syntheticPersonas.reduce((sum, persona) => sum + persona.runCount, 0)
   const syntheticUsers = participantMode === 'synthetic'
   const algorithmCount = algorithms.length + publishedAlgorithms.length + (customAlgorithmEnabled ? 1 : 0)
+  const projectArm = experimentPurpose === 'recommender' && customAlgorithmEnabled && customAlgorithmMode === 'project'
+  const { capabilities } = useResearchCapabilities(Boolean(user))
+  const projectAvailability = pythonProjectAvailability(capabilities)
+  const projectEnvironments = useProjectEnvironments(projectArm)
+  const selectedProjectEnvironment = customProjectEnvironmentId
+    ? projectEnvironments.environments?.find((environment) => environment.id === customProjectEnvironmentId) ?? null
+    : null
+  const customAlgorithmSummary = experimentPurpose === 'recommender' && customAlgorithmEnabled
+    ? `${customAlgorithmName.trim() || 'Unnamed'} — ${projectArm
+      ? `Python project (${Object.keys(customProjectFiles).length} file${Object.keys(customProjectFiles).length === 1 ? '' : 's'}, ${customProjectEnvironmentId ? `environment ${selectedProjectEnvironment?.name ?? customProjectEnvironmentId}` : `base ${DEFAULT_ENVIRONMENT_BASE_ID}`})`
+      : 'quick function'}`
+    : null
   const filterMethodCount = (preFilteringEnabled ? preFilterMethods.length + (customPreFilterEnabled ? 1 : 0) : 0)
     + (postFilteringEnabled ? postFilterMethods.length + (customPostFilterEnabled ? 1 : 0) : 0)
   const preFilterCount = preFilteringEnabled ? preFilterMethods.length + (customPreFilterEnabled ? 1 : 0) : 0
@@ -264,9 +283,12 @@ export default function CreateExperimentPage() {
         setAlgorithms(experiment.algorithms ?? [])
         setPublishedAlgorithms(experiment.publishedAlgorithms ?? [])
         setAlgorithmAssignmentMode(experiment.algorithmAssignmentMode === 'manual' ? 'manual' : 'roundRobin')
-        setCustomAlgorithmEnabled(Boolean(experiment.customAlgorithmName || experiment.customAlgorithmCode))
+        setCustomAlgorithmEnabled(Boolean(experiment.customAlgorithmName || experiment.customAlgorithmCode || experiment.customAlgorithmMode === 'project'))
         setCustomAlgorithmName(experiment.customAlgorithmName ?? '')
         setCustomAlgorithmCode(experiment.customAlgorithmCode || DEFAULT_ALGORITHM_PYTHON)
+        setCustomAlgorithmMode(experiment.customAlgorithmMode === 'project' ? 'project' : 'function')
+        setCustomProjectFiles(experiment.customProjectFiles ?? {})
+        setCustomProjectEnvironmentId(experiment.customProjectEnvironmentId ?? '')
         setPreFilteringEnabled(Boolean(experiment.preFilterMethods?.length || experiment.customPreFilterName))
         setPreFilterMethods(experiment.preFilterMethods ?? [])
         setCustomPreFilterEnabled(Boolean(experiment.customPreFilterName || experiment.customPreFilterCode))
@@ -512,7 +534,12 @@ export default function CreateExperimentPage() {
       publishedAlgorithms: experimentPurpose === 'recommender' ? publishedAlgorithms : [],
       algorithmAssignmentMode,
       customAlgorithmName: experimentPurpose === 'recommender' && customAlgorithmEnabled ? customAlgorithmName.trim() : '',
+      // In project mode the server ignores customAlgorithmCode (contract P5); it is
+      // kept so switching back to the quick function restores the researcher's draft.
       customAlgorithmCode: experimentPurpose === 'recommender' && customAlgorithmEnabled ? customAlgorithmCode : '',
+      customAlgorithmMode: projectArm ? 'project' : 'function',
+      customProjectFiles: projectArm ? customProjectFiles : {},
+      customProjectEnvironmentId: projectArm ? customProjectEnvironmentId : '',
       preFilterMethods: experimentPurpose === 'recommender' && preFilteringEnabled ? preFilterMethods : [],
       postFilterMethods: experimentPurpose === 'recommender' && postFilteringEnabled ? postFilterMethods : [],
       customPreFilterName: experimentPurpose === 'recommender' && preFilteringEnabled && customPreFilterEnabled ? customPreFilterName.trim() : '',
@@ -648,6 +675,11 @@ export default function CreateExperimentPage() {
       customAlgorithmEnabled,
       customAlgorithmName,
       customAlgorithmCode,
+      customAlgorithmMode,
+      customProjectFiles,
+      customProjectEnvironmentId,
+      projectEnvironments: projectEnvironments.environments?.map(({ id, status }) => ({ id, status })) ?? null,
+      pythonProjectsAvailable: capabilities ? capabilities.pythonProjects : null,
       preFilteringEnabled,
       customPreFilterEnabled,
       customPreFilterName,
@@ -843,6 +875,15 @@ export default function CreateExperimentPage() {
               setCustomAlgorithmName={setCustomAlgorithmName}
               customAlgorithmCode={customAlgorithmCode}
               setCustomAlgorithmCode={setCustomAlgorithmCode}
+              customAlgorithmMode={customAlgorithmMode}
+              setCustomAlgorithmMode={setCustomAlgorithmMode}
+              customProjectFiles={customProjectFiles}
+              setCustomProjectFiles={setCustomProjectFiles}
+              customProjectEnvironmentId={customProjectEnvironmentId}
+              setCustomProjectEnvironmentId={setCustomProjectEnvironmentId}
+              projectAvailability={projectAvailability}
+              projectEnvironments={projectEnvironments}
+              savedExperimentId={syncVersion > 0 ? experimentId : ''}
               algorithmCount={algorithmCount}
               participantMode={participantMode}
               algorithmAssignmentMode={algorithmAssignmentMode}
@@ -942,6 +983,7 @@ export default function CreateExperimentPage() {
               preFilterCount={preFilterCount}
               postFilterCount={postFilterCount}
               publishedAlgorithms={publishedAlgorithms}
+              customAlgorithmSummary={customAlgorithmSummary}
               participantMode={participantMode}
               participantEmails={participantEmails}
               syntheticPersonas={syntheticPersonas}

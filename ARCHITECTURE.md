@@ -12,10 +12,14 @@
                     └────────────┬────────────────┘
                                  │  edge network (fixed subnet, the only trusted proxy)
                     ┌────────────▼────────────┐
-                    │  Fastify API (stateless)│──▶ PostgreSQL (prod) / SQLite (dev)
+                    │  Fastify API (stateless)│──▶ PostgreSQL (every environment)
                     │  JWT auth, Zod, Prisma  │──▶ StorageAdapter (shared volume → S3)
                     │                         │──▶ Python recommender (internal network)
-                    └─────────────────────────┘
+                    │                         │──▶ Sandbox executor (optional, internal network)
+                    └─────────────────────────┘           │ Docker socket
+                                                          ▼
+                                     gVisor sandboxes, one per experiment (no network)
+                                     environment builds → egress proxy → PyPI only
 ```
 
 - **Frontend** is a static React SPA with two modes: researcher workspaces for
@@ -36,9 +40,12 @@
   their built-in/custom algorithms and all configured pre/post filters in one
   Python pipeline; every attempt is recorded as a ranking event so researchers
   can see which impressions were served by their algorithm and which by a
-  fallback. Custom functions may import a numpy-only allowlisted stack and run
-  in bounded child processes (3 s per custom stage, 8 s aggregate per request
-  by default); their source never reaches participant browsers.
+  fallback. Researchers write either **quick functions** (`pre_filter`,
+  `score_candidate`, `post_filter`) executed by the recommender's restricted
+  sandbox (numpy-only allowlist, 3 s per stage, 8 s per request), or **Python
+  projects** — several files, classes, pandas/scipy/scikit-learn and their own
+  pinned packages — executed by the optional sandbox executor in gVisor
+  containers. Their source never reaches participant browsers.
 - **Media scaling constraint (honest version):** with the local-disk
   `StorageAdapter`, *every* API replica MUST mount the same uploads volume —
   this works on a single host (`docker compose up --scale api=N` with a shared
@@ -53,8 +60,8 @@
 
 ```
 backend/
-  prisma/schema.prisma      # data model (SQLite dev; Postgres schema derived from it)
-  prisma/postgres/migrations/ # committed Postgres migration history (prisma migrate deploy)
+  prisma/schema.prisma      # data model (PostgreSQL)
+  prisma/migrations/        # committed migration history (prisma migrate deploy everywhere)
   prisma/seed.ts            # demo users/videos (ffmpeg-generated) for instant browsing
   src/
     app.ts                  # buildApp({ rateLimit? }): plugins & routes (reused by tests)
@@ -68,16 +75,22 @@ backend/
       research/             # routes.ts registers sync / participant / invitation / synthetic /
                             # shared-dataset routes; runner, lease, enrichment, invitations,
                             # ranking events, Python client, published algorithms
-  test/                     # vitest: unit tests + app.inject() integration tests, one SQLite copy per file
+  test/                     # vitest: unit + app.inject() integration tests, one PostgreSQL database per file
 frontend/
   src/ api/ components/ context/ lib/ pages/   # lib/experimentContract.ts mirrors backend limits
+executor/                   # sandbox executor (stdlib Python): Docker CLI driver, warm sandbox pool,
+                            # environment builds, validation — the only component that drives Docker
+sandbox/                    # base image scientific-cpu-1 (hash-pinned), in-sandbox agent, `yeh` SDK
+infra/egress-proxy/         # CONNECT-only proxy allowing pypi.org / files.pythonhosted.org for builds
 recommender/
   main.py                   # Python HTTP service (stdlib); loopback by default outside Docker
   research_pipeline.py      # validator, runtime guards, sandboxed child processes
   sandbox_surface*.py/json  # reviewed snapshot of the attribute surface reachable from allowlisted modules
 infra/nginx.conf, infra/templates/   # static + proxy + CSP + limit_req + optional trusted upstream (real IP)
 docker-compose.yml          # postgres + one-shot migrate + recommender + API + frontend
-scripts/                    # setup, dev, checks, e2e journeys, Postgres migrations, dependency pinning
+docker-compose.executor.yml # opt-in overlay: executor + egress proxy + API wiring
+docker-compose.dev.yml      # development PostgreSQL only (127.0.0.1:55432)
+scripts/                    # setup, dev, checks (incl. db-check.sh), e2e journeys, dependency pinning
 ```
 
 ## Key decisions & scalability rationale
@@ -87,42 +100,57 @@ scripts/                    # setup, dev, checks, e2e journeys, Postgres migrati
 | Identity | Access JWT (15 min, in browser memory only) + rotating refresh token (30 d, SHA-256-hashed at rest) carried in an **HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth`**; refresh/logout also require the `X-YEH-Session: 1` header (CSRF guard). Rotation is atomic (guarded update — concurrent refreshes can't both win). **Reuse of a rotated token = assumed theft → revoke all of the user's refresh tokens.** Logout and password changes *delete* tokens so a stale device is only a 401, never a theft signal. Password change bumps `authVersion`, invalidating access tokens and private-media tokens (`ver` claim), and starts a fresh session. Browser tabs serialize refreshes with a Web Lock and share tokens over `BroadcastChannel` — this single-flighting is load-bearing: two concurrent refreshes of the same cookie look like reuse and end the session everywhere | Stateless verification on every replica (one user lookup checks `authVersion`); rotation touches the DB only on refresh |
 | Researcher accounts | Researcher self-registration is `open` (dev default), `code` (`RESEARCHER_SIGNUP_CODE`, timing-safe compare) or `closed` (production default unless configured) | Only vetted accounts can author Python code, publish algorithms or start LLM runs |
 | Pagination | Opaque `cursor` param; keyset per sort — `(publishedAt,id)` for recency, `(viewCount,id)` / `(likeCount,id)` for popularity sorts (drift accepted), `(updatedAt,id)` for research lists; search uses capped offset (≤ 1000). Cursor values are validated (integers in range) → malformed cursors are `400`, never `500` | No deep OFFSET scans on hot feeds; composite indexes back each keyset |
-| Counters | Denormalized `viewCount/likeCount/…/subscriberCount` via **single-statement atomic increments** (`UPDATE … SET x = x + 1`) inside the same transaction as the event row; deleting a top-level comment recounts `commentCount` inside its transaction | Hot reads are single-row; increments don't read-modify-write |
+| Counters | Denormalized `viewCount/likeCount/…/subscriberCount` via **single-statement atomic increments** (`UPDATE … SET x = x + 1`) inside the same transaction as the event row. Where a transaction decides from what it read (reaction state → delta, top-level comment delete → `commentCount` recount, participant join → `participantCount` recount) it first locks the parent row (`SELECT … FOR UPDATE`), because PostgreSQL's READ COMMITTED would otherwise let two such transactions miss each other's writes | Hot reads are single-row; increments don't read-modify-write |
 | Views | Dedup per viewer per 6 h via unique `(videoId, viewerKey, bucket)` upsert. viewerKey = userId when authed, else server-derived `hash(IP+UA)` — **best-effort anti-replay, not adversarial-proof**. `POST /view` is per-IP rate-limited. A daily retention job deletes dedup rows > 24 h old (indexed on `createdAt`). Authenticated views also upsert watch history (single history write path) | One upsert per view; bounded table; eventual consistency tolerated |
 | Streaming | `Range` requests via `StorageAdapter.createReadStream(start,end)`; constant memory per connection. Private media uses a stateless 6 h `mediaToken` (`?t=`, JWT scoped to videoId + owner `authVersion`) valid for stream *and* thumb; player refetches metadata on 401 to re-mint. nginx: `proxy_buffering off` on `/media`, token query param never logged | Offloadable to nginx/S3/CDN later; no server-side token state |
-| Search & related | Search isolated behind `searchVideos()`: portable `lower() LIKE` scan; relevance = title > tag > description/channel, ties by recency. Related videos match tags **exactly** (comma-wrapped `LIKE … ESCAPE`, portable SQLite/Postgres). Prod upgrade path behind the same seam: Postgres `pg_trgm`/FTS | Contract stays stable when the engine is swapped |
+| Search & related | Search isolated behind `searchVideos()`: `lower() LIKE` scan; relevance = title > tag > description/channel, ties by recency. Related videos match tags **exactly** (comma-wrapped `LIKE … ESCAPE`). Upgrade path behind the same seam: PostgreSQL `pg_trgm`/FTS | Contract stays stable when the engine is swapped |
 | Recommendations | Optional for ordinary feeds (≤ 2000 candidates per call), required for recommender experiments. Bounded payloads contain already-visible candidates and interaction signals; responses contain ranked IDs, finite final scores, and bounded warnings. The API ignores unknown IDs and hydrates valid rows itself. Research ranking is capped per experiment and replica (`RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT`, default 2) so one heavy study cannot starve the shared recommender, and every attempt is stored as a ranking event (`python` / `fallback` + reason) | Researchers can replace ranking logic without handling auth, media, SQL visibility, or frontend contracts; fallbacks are measurable instead of silent |
 | Research background work | **Synthetic runs** hold a DB lease (`syntheticRunLeaseId` + heartbeat on every model attempt); a supervisor (boot + every 60 s, safe on N replicas) fails runs whose heartbeat is older than 5 min with `Interrupted: …`; graceful shutdown aborts local runs. **Invitation emails** are sent after the HTTP response with bounded concurrency; per-invitation delivery status is persisted. **Video enrichment** claims rows (`pending → enriching` with a claim id, stale claims recovered after 10 min) in bounded batches shared by the worker and the route | No duplicate execution across replicas, no run stuck in `queued`, no multi-minute HTTP request |
 | Uploads | Multipart **streamed to a temp file** (never buffered in memory) → size + extension + declared-MIME + **magic-byte** checks (MP4 `ftyp` brand allowlist, WebM EBML DocType) → renamed into storage under a random UUID key (copy only across filesystems); rejects are deleted. Per-user storage quota (env, default 2 GB) + 10/hour/user rate limit. ffmpeg/ffprobe run with `execFile` (no shell), `-threads 1` (ffmpeg also `-nostdin`), hard timeout, at most two at a time, on our own stored file only; probe failure degrades to `durationSec 0` / no thumb | Large files can't exhaust memory; disk exhaustion capped; no shell/arg injection surface |
+| Python projects | A researcher's project (≤ 20 files, `recommender.py` defining `class Recommender` with optional `fit(dataset)` and `rank(request) → {videoId: score}`) runs in a container started by the **executor** with fixed options: runtime `runsc` (gVisor), no network, read-only image, `/tmp` + `/work` as size-capped tmpfs, 1 CPU, 1 GB, 64 processes, no capabilities, non-root. Files and data travel as JSON lines over stdin/stdout. One **warm sandbox per experiment** (keyed by project hash, image and dataset version) keeps the fitted model for 10 min (≤ 6 in total, LRU); a cold start keeps warming even if the API stops waiting, and repeated start failures fall back immediately for 5 min. **Environments** are a shared read-only base (`scientific-cpu-1`: Python 3.12 + numpy, scipy, pandas, scikit-learn, CPU only) plus one small content-addressed layer per distinct requirement set, built from binary wheels only in a tmpfs capped at 500 MB, through a proxy that reaches only PyPI. Quotas: 3 environments / 1 GB of layers per researcher, 20 GB for the platform, 7 200 CPU-seconds per day per researcher for validations, fits, builds and synthetic runs | Researchers get real Python without the executor host growing without bound; disk use is the base once plus deltas; nothing persists from executions |
 | Rate limits | Two layers. (1) nginx `limit_req` on auth, invitation accept and mapped expensive research authoring/ranking/side-effect routes, so those bounds are global. (2) In-app limits keyed **per user** (Bearer JWT subject, verified statelessly) or per IP for anonymous traffic, per replica; `/media` has its own bucket. nginx overwrites `X-Forwarded-For` (after optional real-IP resolution from `NGINX_TRUSTED_PROXIES`); Fastify trusts forwarded headers only from `TRUST_PROXY` = loopback + nginx's fixed `edge` subnet — internal peers such as the recommender cannot forge client IPs | Brute-force and compute/external-side-effect bounds do not multiply with API replicas |
 
-## Database portability (dev SQLite → prod Postgres)
+## Database: PostgreSQL everywhere
 
-Prisma's datasource `provider` is a static literal — there is **no**
-env-based provider switch. The working pattern used here:
+Development, tests, CI and production all run PostgreSQL 16 with the same
+`backend/prisma/schema.prisma` and the same committed migration history in
+`backend/prisma/migrations/`, so behaviour seen in development (transaction
+isolation, locking, collation, case-sensitive `LIKE`, NUL rejection) is the
+production behaviour.
 
-- **Dev quick-start:** `schema.prisma` with `provider = "sqlite"` +
-  `prisma db push` (no migration files). Zero external services.
-- **Prod:** the Docker build derives `prisma/postgres/schema.prisma` from the
-  same file (provider swapped) and generates the Postgres client. A dedicated
-  one-shot `migrate` service runs **`prisma migrate deploy`** against the
-  committed history in `backend/prisma/postgres/migrations/`; every API
-  replica waits for it and never writes the schema. The entrypoint refuses to
+- **Schema changes** are always migrations: edit `schema.prisma` →
+  `npm run db:migrate -- --name <change>` (`prisma migrate dev` against the
+  development database) → review the SQL (renames are DROP + ADD unless
+  hand-edited) → commit it with the schema change
+  ([CONTRIBUTING.md](CONTRIBUTING.md#database-migrations)).
+  `npm run db:check` (`scripts/db-check.sh`: `prisma migrate diff
+  --from-migrations … --to-schema-datamodel … --exit-code` on a throwaway
+  shadow database) fails when the schema has changes no migration covers; CI
+  runs it.
+- **Every environment applies migrations the same way — `prisma migrate
+  deploy`**, which only ever runs reviewed SQL files in order: development via
+  `scripts/setup-dev.sh`/`scripts/dev.sh`, tests on a per-run template
+  database, production in the one-shot Compose `migrate` service. API replicas
+  wait for that service and never write the schema; the entrypoint refuses to
   start without a migration history.
-- **Adding a migration:** edit `schema.prisma` → `npm run db:push` (SQLite) →
-  `scripts/postgres-migration.sh <name>` (diffs the committed history against
-  the derived schema using a throwaway Postgres shadow database, writes
-  `<timestamp>_<name>/migration.sql`, replays the whole history) → review the
-  SQL (renames are DROP + ADD unless hand-edited) → commit. CI runs
-  `scripts/postgres-migration.sh --check` and fails when the schema is not
-  covered. An existing database created by the old `db push` gate is
-  baselined once with
-  `docker compose run --rm migrate prisma migrate resolve --applied <first_migration_dir>`.
-- Portability rules baked into the schema: no Prisma enums (SQLite lacks
-  them) — enum-like fields are strings validated by Zod at the boundary; no
-  arrays — tags are a normalized comma-separated string, experiment
-  configuration lists are JSON strings (a stored value that fails to parse is
-  logged with the experiment id).
+- **Transactions** run at READ COMMITTED. Read-then-write sequences either
+  write conditionally on what they read (`updateMany` + `count`: token
+  rotation, sync versions, run leases, enrichment claims) or first lock the row
+  every competing writer touches (`lockRowForUpdate()` in `src/lib/prisma.ts`).
+  List queries always end their `orderBy` with a unique key.
+- **Modelling today:** enum-like fields are strings validated by Zod at the
+  boundary, lists and structured configuration are JSON text (tags are a
+  normalized comma-separated string; a stored JSON value that fails to parse is
+  logged with the experiment id). This is inherited from the former
+  SQLite-compatible schema and is still correct on PostgreSQL. **Optional next
+  step:** native enums, `jsonb` columns and text arrays, each as an ordinary
+  migration (plus Zod/serializer changes) — not required for correctness.
+
+| | Development | Tests / CI | Production |
+|---|---|---|---|
+| Server | `docker-compose.dev.yml` (`yeh-dev-postgres`, `127.0.0.1:55432`, volume `yeh-dev-pgdata`) | `TEST_DATABASE_URL` (CI: a `postgres:16-alpine` service), else the disposable `yeh-test-postgres` container (`127.0.0.1:55433`, tmpfs) | `postgres` service of `docker-compose.yml` on an internal network |
+| Schema | `db:deploy` on setup and each `dev.sh` start; `db:migrate` to author | `migrate deploy` into one template per run, cloned per test file | one-shot `migrate` service (`migrate deploy`) |
+| Data | seed on request (`--seed`) | dropped after each file / run | persistent `pgdata` volume |
 
 ## Security model
 
@@ -131,7 +159,8 @@ env-based provider switch. The working pattern used here:
 - Refresh token only in an HttpOnly cookie, access token only in memory, CSRF
   header on cookie-authenticated routes (see Identity above).
 - Zod-validated bodies/params/queries; Prisma parameterized queries (the few
-  raw SQL statements are parameterized and portable).
+  raw SQL statements are parameterized). Input containing U+0000, which
+  PostgreSQL text cannot store, is rejected with `400` before any query.
 - Visibility convention (single source: API-CONTRACT.md): private = owner-only
   404-on-existence, enforced in *every* query that can reach a video —
   including comments, reactions, views, media streams, thumbs, and list joins.
@@ -153,6 +182,15 @@ env-based provider switch. The working pattern used here:
   media served with exact Content-Type.
 - CORS locked to the frontend origin (dev uses the Vite proxy — same origin, so
   the cookie session needs no CORS credentials).
+- **The sandbox executor is the most privileged component**: it mounts the
+  host's Docker socket (root-equivalent). It is reachable only from the API on
+  an internal network, authenticates every call with a bearer token, builds
+  every container option in code (request input never becomes a Docker
+  option), never runs researcher code itself, and parses sandbox output as
+  untrusted (size-capped, strict JSON). Researcher code runs only in gVisor
+  sandboxes; `runc` is refused unless explicitly allowed for development.
+  Phase 3 (Kata/Firecracker micro-VMs on dedicated execution hosts) is a
+  runtime switch plus infrastructure, see `executor/README.md`.
 
 ## Ops
 
@@ -205,6 +243,14 @@ env-based provider switch. The working pattern used here:
   pins the reachable attribute surface, so a dependency upgrade that widens it
   fails CI until reviewed. Custom stages fail open per candidate by design;
   those cases are surfaced as `stage_errors` ranking events.
+- **Python projects (executor tier):** the boundary is the gVisor sandbox
+  (user-space kernel; systrap platform, no `/dev/kvm` needed — the host must be
+  a real VM, not an OpenVZ/LXC container). `scripts/install-gvisor.sh`
+  installs and registers `runsc`. The executor removes orphaned sandboxes at
+  startup, (re)builds the base image when missing, and reports its runtime in
+  `/readyz`; the API's own readiness never depends on it (projects fall back,
+  the rest of the platform stays up). Failures in researcher code are
+  `project_error` ranking events.
 - **Retention:** daily job (in-process, idempotent, safe under N replicas)
   deletes `VideoView` dedup rows older than 24 h and expired refresh tokens.
 
@@ -212,11 +258,12 @@ env-based provider switch. The working pattern used here:
 
 | | Dev | Prod |
 |---|---|---|
-| DB | SQLite file (`db push`) | PostgreSQL (`prisma migrate deploy` of the committed history) |
+| DB | PostgreSQL container (`docker-compose.dev.yml`), `prisma migrate deploy` of the committed history | PostgreSQL (`prisma migrate deploy` of the same history by the one-shot `migrate` service) |
 | Media | `backend/uploads/` | one shared volume for ALL replicas (single host) → S3 adapter (multi-host) |
 | Frontend | Vite dev server proxying `/api` + `/media` | nginx static + proxy |
 | Secrets | `.env` development defaults | required JWT and generated Postgres password, fail-fast |
 | Researcher sign-up | open | closed unless `RESEARCHER_SIGNUP_CODE` or `ALLOW_OPEN_RESEARCHER_SIGNUP=true` |
 | Session cookie | `Secure` off (plain HTTP) | `Secure` on (`COOKIE_SECURE`) |
 | Recommender | loopback-only process, no container boundary | hardened container on an internal network |
+| Python projects | optional: `DEV_EXECUTOR=1 ./scripts/dev.sh` runs the executor with `runc` (explicitly insecure) | executor overlay with gVisor `runsc` |
 | Scale | 1 process | `--scale api=N` single host; multi-host after S3 adapter |

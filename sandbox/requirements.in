@@ -1,0 +1,9 @@
+# Top-level packages of the `scientific-cpu-1` sandbox base image (CPU-only).
+# Exact pins only. The dependency closure and the sha256 of EVERY published
+# file of each release are resolved into requirements.lock by
+#   scripts/pin-sandbox-requirements.sh
+# Never edit requirements.lock by hand.
+numpy==2.5.3
+scipy==1.18.1
+pandas==3.0.6
+scikit-learn==1.9.1

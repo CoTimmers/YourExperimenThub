@@ -11,7 +11,10 @@ import { parseJsonArray } from './shared.js';
 export const RANKING_OUTCOMES = ['python', 'fallback'] as const;
 export type RankingOutcome = typeof RANKING_OUTCOMES[number];
 
-export const RANKING_FALLBACK_REASONS = ['', 'unavailable', 'unusable_result', 'capacity', 'stage_errors'] as const;
+// `project_error` (contract P5): the researcher's Python project raised or
+// returned an invalid mapping; `python` stays the success outcome for both
+// function and project arms ("researcher code ran").
+export const RANKING_FALLBACK_REASONS = ['', 'unavailable', 'unusable_result', 'capacity', 'stage_errors', 'project_error'] as const;
 export type RankingFallbackReason = typeof RANKING_FALLBACK_REASONS[number];
 
 export const RANKING_EVENT_SOURCES = ['participant', 'synthetic'] as const;

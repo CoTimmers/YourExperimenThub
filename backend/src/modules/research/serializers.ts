@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { z } from 'zod';
 import type { PythonExperimentInteraction } from './python-filter-client.js';
+import { parseStoredProjectFiles } from './project-files.js';
 import { parsePublishedAlgorithmSnapshots } from './published-algorithms.js';
 import { MAX_RANKING_EVENTS_IN_PAYLOAD, toRankingEventPayload, type RankingEventRow } from './ranking-events.js';
 import { parseJsonArray } from './shared.js';
@@ -17,21 +18,26 @@ export function normalizeRecommendedVideoIds(value: string): string {
     .join('|');
 }
 
+// Explicit primary-key order for every table: PostgreSQL returns rows without
+// ORDER BY in no particular order (it changes as rows are updated), and the
+// payload feeds researcher exports. Each order is served by the primary key
+// index; toDatabase() re-sorts some tables by position/time on top of it.
 export const includeDatabase = {
-  videos: true,
-  users: true,
-  interactions: true,
-  algorithmRows: true,
-  feedbackQuestions: true,
-  questionnaireResponses: true,
-  syntheticLlmCalls: true,
-} as const;
+  videos: { orderBy: { videoId: 'asc' } },
+  users: { orderBy: { participantId: 'asc' } },
+  interactions: { orderBy: { interactionId: 'asc' } },
+  algorithmRows: { orderBy: { algorithmId: 'asc' } },
+  feedbackQuestions: { orderBy: { questionId: 'asc' } },
+  questionnaireResponses: { orderBy: [{ participantId: 'asc' }, { questionId: 'asc' }] },
+  syntheticLlmCalls: { orderBy: { callId: 'asc' } },
+} satisfies Prisma.ResearchExperimentInclude;
 
-// Owner payloads additionally carry the ranking audit (newest first, bounded).
+// Owner payloads additionally carry the ranking audit (newest first, bounded;
+// the id breaks createdAt ties so the bounded window is deterministic).
 export const includeOwnerDatabase = {
   ...includeDatabase,
-  rankingEvents: { orderBy: { createdAt: 'desc' }, take: MAX_RANKING_EVENTS_IN_PAYLOAD },
-} as const;
+  rankingEvents: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: MAX_RANKING_EVENTS_IN_PAYLOAD },
+} satisfies Prisma.ResearchExperimentInclude;
 
 export type ResearchExperimentRow = Prisma.ResearchExperimentGetPayload<{}>;
 export type ResearchExperimentWithDatabase = Prisma.ResearchExperimentGetPayload<{ include: typeof includeDatabase }>;
@@ -131,6 +137,9 @@ export function toDraft(row: ResearchExperimentRow) {
     algorithmAssignmentMode: row.algorithmAssignmentMode === 'manual' ? 'manual' : 'roundRobin',
     customAlgorithmName: row.customAlgorithmName,
     customAlgorithmCode: row.customAlgorithmCode,
+    customAlgorithmMode: row.customAlgorithmMode === 'project' ? 'project' : 'function',
+    customProjectFiles: parseStoredProjectFiles(row.customProjectFiles),
+    customProjectEnvironmentId: row.customProjectEnvironmentId,
     preFilterMethods: parseJsonArray(row.preFilterMethods, stored('preFilterMethods')),
     postFilterMethods: parseJsonArray(row.postFilterMethods, stored('postFilterMethods')),
     customPreFilterName: row.customPreFilterName,
@@ -320,6 +329,10 @@ export function toParticipantDraft(row: ResearchExperimentWithDatabase) {
     syntheticPromptVersion: 1,
     syntheticRunError: '',
     customAlgorithmCode: '',
+    // Project files and the environment id are owner-only (contract P5); the
+    // mode itself only tells the client how the arm is implemented.
+    customProjectFiles: {},
+    customProjectEnvironmentId: '',
     publishedAlgorithms: draft.publishedAlgorithms.map((algorithm) => ({
       ...algorithm,
       source: '',
@@ -376,13 +389,19 @@ export function toPublicSharedExperiment(row: ResearchExperimentWithDatabase) {
     algorithms: owner.algorithms,
     publishedAlgorithms: owner.publishedAlgorithms,
     customAlgorithmName: owner.customAlgorithmName,
-    customAlgorithmCode: owner.customAlgorithmCode,
+    // In project mode the quick-function source is a leftover the researcher
+    // believes is ignored; it is never published.
+    customAlgorithmCode: owner.customAlgorithmMode === 'project' ? '' : owner.customAlgorithmCode,
     preFilterMethods: owner.preFilterMethods,
     postFilterMethods: owner.postFilterMethods,
     customPreFilterName: owner.customPreFilterName,
     customPreFilterCode: owner.customPreFilterCode,
     customPostFilterName: owner.customPostFilterName,
     customPostFilterCode: owner.customPostFilterCode,
+    // Sharing an algorithm shares the quick-function source, never the
+    // sandbox project files or the environment id.
+    customProjectFiles: {},
+    customProjectEnvironmentId: '',
     shareAlgorithm: true,
     shareData: true,
   };

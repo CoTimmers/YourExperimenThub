@@ -2,6 +2,7 @@ import { buildApp } from './app.js';
 import { config, isTest } from './config.js';
 import { prisma } from './lib/prisma.js';
 import { startResearchVideoEnrichmentWorker } from './modules/research/enrichment.js';
+import { startEnvironmentRefreshWorker } from './modules/research/environments.js';
 import { waitForInvitationDeliveries } from './modules/research/invitations.js';
 import { abortActiveSyntheticRuns, startSyntheticRunSupervisor } from './modules/research/synthetic-lease.js';
 
@@ -14,6 +15,9 @@ const videoEnrichment = isTest ? null : startResearchVideoEnrichmentWorker(app.l
 // Marks synthetic runs whose heartbeat went stale (crashed process) as failed,
 // at boot and periodically; conditional writes keep live runs untouched.
 const syntheticRuns = isTest ? null : startSyntheticRunSupervisor(app.log);
+// Mirrors executor build states for environments nobody is polling (the
+// dashboard refreshes the ones it shows); a no-op without EXECUTOR_URL.
+const environmentRefresh = isTest ? null : startEnvironmentRefreshWorker(app.log);
 
 // Retention: view-dedup rows only matter within their 6 h bucket, and expired
 // refresh-token rows no longer contribute to rotation/reuse detection. Run at
@@ -46,6 +50,7 @@ const shutdown = async (signal: string) => {
   try {
     clearInterval(retention);
     syntheticRuns?.stop();
+    environmentRefresh?.stop();
     // Let an in-flight enrichment batch release or persist its claimed rows
     // before the database connection goes away.
     await videoEnrichment?.stop();

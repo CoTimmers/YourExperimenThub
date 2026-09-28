@@ -88,8 +88,68 @@ export type ParticipantInteractionEventType = (typeof PARTICIPANT_INTERACTION_EV
 /** Server-recorded outcome of every Python ranking attempt (contract C9). */
 export const RANKING_OUTCOMES = ['python', 'fallback'] as const
 export type RankingOutcome = (typeof RANKING_OUTCOMES)[number]
-export const RANKING_REASONS = ['', 'unavailable', 'unusable_result', 'capacity', 'stage_errors'] as const
+/**
+ * Why a ranking attempt fell back. `project_error` (contract P5) means the
+ * researcher's Python project raised or returned an invalid mapping.
+ */
+export const RANKING_REASONS = ['', 'unavailable', 'unusable_result', 'capacity', 'stage_errors', 'project_error'] as const
 export type RankingReason = (typeof RANKING_REASONS)[number]
+
+/* ---------- Python projects in sandboxes (contract P1, P3, P5) ---------- */
+
+/** How the researcher-defined algorithm arm is implemented. */
+export const CUSTOM_ALGORITHM_MODES = ['function', 'project'] as const
+export type CustomAlgorithmMode = (typeof CUSTOM_ALGORITHM_MODES)[number]
+
+/** Lifecycle of a researcher environment (`GET /research/environments`). */
+export const ENVIRONMENT_STATUSES = ['building', 'ready', 'failed'] as const
+export type EnvironmentStatus = (typeof ENVIRONMENT_STATUSES)[number]
+
+/** Stage at which `POST /research/projects/validate` stopped (contract P4). */
+export const PROJECT_VALIDATION_STAGES = ['load', 'init', 'fit', 'rank', 'output'] as const
+export type ProjectValidationStage = (typeof PROJECT_VALIDATION_STAGES)[number]
+
+/** The shared read-only base image every environment extends (contract P3). */
+export const DEFAULT_ENVIRONMENT_BASE_ID = 'scientific-cpu-1'
+
+/** Entry module and class every project must define (contract P1). */
+export const PROJECT_ENTRY_FILE = 'recommender.py'
+export const PROJECT_ENTRY_CLASS = 'Recommender'
+
+/**
+ * Project file paths: relative, no `..`, at most three directories plus the
+ * file name, text extensions only (contract P1).
+ */
+export const PROJECT_FILE_PATH_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*(\/[A-Za-z0-9_][A-Za-z0-9_-]*){0,3}\.(py|json|txt|csv|md)$/
+
+export const PROJECT_LIMITS = {
+  filesMax: 20,
+  fileMaxChars: 200_000,
+  totalMaxChars: 500_000,
+  /** Directories + file name in one path (`a/b/c/file.py`). */
+  pathSegmentsMax: 4,
+  /** Characters in one path. */
+  pathMaxLength: 200,
+  /** Captured print()/stderr output shown during validation. */
+  outputMaxBytes: 16_384,
+} as const
+
+/** `POST /research/environments` body rules (contract P3/P5). */
+export const ENVIRONMENT_LIMITS = {
+  nameMinLength: 1,
+  nameMaxLength: 80,
+  requirementLinesMax: 40,
+  requirementsMaxChars: 4_000,
+} as const
+
+/**
+ * Package names refused because they only ship GPU builds (contract P3).
+ * `jaxlib`/`jax` CUDA variants are matched by their `cuda` extras or version.
+ */
+export const GPU_PACKAGE_PREFIXES = ['nvidia-', 'cupy', 'tensorflow-gpu', 'jax-cuda'] as const
+
+/** CPU wheels that are far larger than the default per-environment size cap; allowed but warned about. */
+export const LARGE_PACKAGE_NAMES = ['torch', 'torchvision', 'torchaudio', 'tensorflow', 'tensorflow-cpu'] as const
 export const RANKING_EVENT_SOURCES = ['participant', 'synthetic'] as const
 export type RankingEventSource = (typeof RANKING_EVENT_SOURCES)[number]
 export const RANKING_EVENT_LIMITS = {
@@ -216,6 +276,12 @@ export const RESEARCH_ERROR_CODES = {
   syntheticResultsExist: 'SYNTHETIC_RESULTS_EXIST',
   validation: 'VALIDATION',
   notFound: 'NOT_FOUND',
+  /** 409 on `POST /research/environments`: per-researcher environment count or bytes exhausted (contract P5). */
+  environmentQuotaExceeded: 'ENVIRONMENT_QUOTA_EXCEEDED',
+  /** 409 on `DELETE /research/environments/:id`: a non-archived experiment still references it (contract P5). */
+  environmentInUse: 'ENVIRONMENT_IN_USE',
+  /** 409 on `POST /research/projects/validate`: the daily compute budget is spent (contract P5). */
+  computeQuotaExceeded: 'COMPUTE_QUOTA_EXCEEDED',
 } as const
 
 /* ---------- helpers ---------- */
@@ -230,4 +296,16 @@ export function isInvitationStatus(value: unknown): value is InvitationStatus {
 
 export function isSyntheticRunStatus(value: unknown): value is SyntheticRunStatus {
   return typeof value === 'string' && (SYNTHETIC_RUN_STATUSES as readonly string[]).includes(value)
+}
+
+export function isCustomAlgorithmMode(value: unknown): value is CustomAlgorithmMode {
+  return typeof value === 'string' && (CUSTOM_ALGORITHM_MODES as readonly string[]).includes(value)
+}
+
+export function isEnvironmentStatus(value: unknown): value is EnvironmentStatus {
+  return typeof value === 'string' && (ENVIRONMENT_STATUSES as readonly string[]).includes(value)
+}
+
+export function isProjectValidationStage(value: unknown): value is ProjectValidationStage {
+  return typeof value === 'string' && (PROJECT_VALIDATION_STAGES as readonly string[]).includes(value)
 }

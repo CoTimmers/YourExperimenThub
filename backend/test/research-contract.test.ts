@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import * as contract from '../../frontend/src/lib/experimentContract.ts';
 import { MAX_ENRICHMENT_BATCH_SIZE } from '../src/modules/research/enrichment.js';
+import {
+  ENVIRONMENT_LIMITS,
+  ENVIRONMENT_STATUSES,
+  GPU_PACKAGE_PREFIXES,
+  LARGE_PACKAGE_NAMES,
+} from '../src/modules/research/environment-requirements.js';
+import {
+  CUSTOM_ALGORITHM_MODES,
+  DEFAULT_ENVIRONMENT_BASE_ID,
+  PROJECT_ENTRY_CLASS,
+  PROJECT_ENTRY_FILE,
+  PROJECT_FILE_PATH_PATTERN,
+  PROJECT_LIMITS,
+  PROJECT_VALIDATION_STAGES,
+} from '../src/modules/research/project-files.js';
 import { INVITATION_STATUSES } from '../src/modules/research/invitations.js';
 import {
   MAX_EXPERIMENT_RANK_CANDIDATES,
@@ -11,10 +26,12 @@ import {
 import {
   AcceptInvitationSchema,
   BUILT_IN_EXPERIMENT_ALGORITHM_IDS,
+  CreateEnvironmentSchema,
   DatabaseSchema,
   EnrichVideosSchema,
   ExperimentDraftSchema,
   InteractionRowSchema,
+  MAX_ENVIRONMENT_ID_LENGTH,
   MAX_IMPORTED_INTERACTIONS_LENGTH,
   MAX_IMPORTED_METADATA_LENGTH,
   MAX_ROWS,
@@ -32,6 +49,7 @@ import {
   SyntheticActivityQuery,
   SyntheticLlmCallRowSchema,
   UserRowSchema,
+  ValidateProjectSchema,
   VideoRowSchema,
 } from '../src/modules/research/schemas.js';
 import {
@@ -290,6 +308,41 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
       warningMaxLength: MAX_RANKING_EVENT_WARNING_LENGTH,
       ownerPayloadMax: MAX_RANKING_EVENTS_IN_PAYLOAD,
     });
+  });
+
+  it('agrees on the Python project and environment contract (P1, P3, P5)', () => {
+    expect([...contract.CUSTOM_ALGORITHM_MODES]).toEqual([...CUSTOM_ALGORITHM_MODES]);
+    expect([...contract.CUSTOM_ALGORITHM_MODES]).toEqual(enumValues(draft('customAlgorithmMode')));
+    expect(defaultOf(draft('customAlgorithmMode'))).toBe('function');
+    expect(defaultOf(draft('customProjectFiles'))).toEqual({});
+    expect(defaultOf(draft('customProjectEnvironmentId'))).toBe('');
+    expect([...contract.ENVIRONMENT_STATUSES]).toEqual([...ENVIRONMENT_STATUSES]);
+    expect([...contract.PROJECT_VALIDATION_STAGES]).toEqual([...PROJECT_VALIDATION_STAGES]);
+    expect(contract.DEFAULT_ENVIRONMENT_BASE_ID).toBe(DEFAULT_ENVIRONMENT_BASE_ID);
+    expect(contract.PROJECT_ENTRY_FILE).toBe(PROJECT_ENTRY_FILE);
+    expect(contract.PROJECT_ENTRY_CLASS).toBe(PROJECT_ENTRY_CLASS);
+    expect(contract.PROJECT_FILE_PATH_PATTERN.source).toBe(PROJECT_FILE_PATH_PATTERN.source);
+    expect(contract.PROJECT_LIMITS).toEqual(PROJECT_LIMITS);
+    expect(contract.ENVIRONMENT_LIMITS).toEqual(ENVIRONMENT_LIMITS);
+    expect([...contract.GPU_PACKAGE_PREFIXES]).toEqual([...GPU_PACKAGE_PREFIXES]);
+    expect([...contract.LARGE_PACKAGE_NAMES]).toEqual([...LARGE_PACKAGE_NAMES]);
+
+    // The draft schema enforces the same file rules.
+    const files = unwrap(draft('customProjectFiles'));
+    expect(files).toBeInstanceOf(z.ZodRecord);
+    const record = files as z.ZodRecord<z.ZodString, z.ZodString>;
+    expect(regexOf(record.keySchema)!.source).toBe(PROJECT_FILE_PATH_PATTERN.source);
+    expect(max(record.valueSchema)).toBe(PROJECT_LIMITS.fileMaxChars);
+    expect(max(draft('customProjectEnvironmentId'))).toBe(MAX_ENVIRONMENT_ID_LENGTH);
+
+    expect(range(field(CreateEnvironmentSchema, 'name'))).toEqual({
+      min: ENVIRONMENT_LIMITS.nameMinLength,
+      max: ENVIRONMENT_LIMITS.nameMaxLength,
+    });
+    expect(max(field(CreateEnvironmentSchema, 'requirements'))).toBe(ENVIRONMENT_LIMITS.requirementsMaxChars);
+    expect(max(field(ValidateProjectSchema, 'environmentId'))).toBe(MAX_ENVIRONMENT_ID_LENGTH);
+    expect(regexOf((unwrap(field(ValidateProjectSchema, 'files')) as z.ZodRecord<z.ZodString, z.ZodString>).keySchema)!.source)
+      .toBe(PROJECT_FILE_PATH_PATTERN.source);
   });
 
   it('agrees on the error codes clients branch on', () => {

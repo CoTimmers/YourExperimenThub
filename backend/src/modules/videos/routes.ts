@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { prisma } from '../../lib/prisma.js';
+import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { newId } from '../../lib/ids.js';
 import { config } from '../../config.js';
 import { AppError, badRequest, forbidden, notFound, payloadTooLarge } from '../../lib/errors.js';
@@ -22,6 +22,7 @@ import { ALLOWED_EXTENSIONS, MAGIC_HEAD_BYTES, sniffVideoKind, VIDEO_MIME } from
 import { generateThumbnail, probeDurationSec } from '../../lib/ffmpeg.js';
 import { CARD_OWNER_SELECT, FULL_OWNER_SELECT, isVisibleTo, loadVisibleVideo } from '../../lib/videos.js';
 import { parseTags, toVideoCard, toVideoFull, toVideoStudio, type Reaction } from './serialize.js';
+import { containsNul, NUL_MESSAGE } from '../../plugins/nul-guard.js';
 import { escapeLike, MAX_SEARCH_OFFSET, searchVideos } from './search.js';
 import {
   loadRecommendationProfile,
@@ -177,8 +178,7 @@ async function loadPublicRecommendationCandidates(opts: { excludeId?: string; ta
 
 // Public videos sharing at least one *whole* tag with `tags`, most viewed
 // first. Tags are a normalized comma-separated string, so wrapping both sides
-// in commas gives an exact-token LIKE match that is portable across SQLite and
-// PostgreSQL (`art` must not match `smart`).
+// in commas gives an exact-token LIKE match (`art` must not match `smart`).
 async function loadVideosSharingTags(excludeId: string, tags: string[]) {
   if (tags.length === 0) return [];
   const patterns = tags.map((t) => `%,${escapeLike(t)},%`);
@@ -479,7 +479,9 @@ export default async function videoRoutes(app: FastifyInstance) {
           }
           fileMeta = { ext, kind, size };
         } else {
-          fields[part.fieldname] = String(part.value);
+          const value = String(part.value);
+          if (containsNul(value)) throw badRequest(NUL_MESSAGE);
+          fields[part.fieldname] = value;
         }
       }
 
@@ -659,7 +661,11 @@ export default async function videoRoutes(app: FastifyInstance) {
   // Set-to-desired-state reaction. The previous state is read inside the
   // transaction, the reaction row changes first, then the counters move via
   // atomic increments (never read-modify-write), and the response counts are
-  // read from the same transaction.
+  // read from the same transaction. The video row is locked before the read:
+  // under PostgreSQL's READ COMMITTED a concurrent request by the same user
+  // could otherwise change the reaction between our read and our write, and
+  // the counter delta would be applied twice. Every state change updates that
+  // row anyway, so the lock only moves the existing serialization point.
   app.put('/videos/:id/reaction', { ...mutationLimit, preHandler: [app.authenticate] }, async (req) => {
     const { id } = IdParam.parse(req.params);
     const { type: next } = ReactionSchema.parse(req.body);
@@ -669,6 +675,7 @@ export default async function videoRoutes(app: FastifyInstance) {
 
     const run = () =>
       prisma.$transaction(async (tx) => {
+        await lockRowForUpdate(tx, 'Video', id);
         const prevRow = await tx.videoReaction.findUnique({ where: key, select: { type: true } });
         const prev = asReaction(prevRow?.type);
         if (prev === next) {
@@ -700,8 +707,8 @@ export default async function videoRoutes(app: FastifyInstance) {
     try {
       counts = await run();
     } catch (err) {
-      // Two concurrent PUTs from the same user can race the findUnique
-      // (create → P2002, delete/update → P2025). State has settled; retry once.
+      // Defensive: a reaction row changed outside this route (create -> P2002,
+      // delete/update -> P2025). State has settled; retry once.
       if (
         err instanceof Prisma.PrismaClientKnownRequestError &&
         (err.code === 'P2002' || err.code === 'P2025')

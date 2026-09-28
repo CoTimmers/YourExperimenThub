@@ -29,6 +29,8 @@ interface ReviewStepProps {
   preFilterCount: number
   postFilterCount: number
   publishedAlgorithms: PublishedAlgorithmDetail[]
+  /** "name — quick function" or "name — Python project (…)"; null without a researcher-defined arm. */
+  customAlgorithmSummary: string | null
   participantMode: ParticipantMode
   participantEmails: string[]
   syntheticPersonas: SyntheticPersona[]
@@ -56,6 +58,7 @@ export default function ReviewStep({
   preFilterCount,
   postFilterCount,
   publishedAlgorithms,
+  customAlgorithmSummary,
   participantMode,
   participantEmails,
   syntheticPersonas,
@@ -100,6 +103,9 @@ export default function ReviewStep({
                   : 'Algorithm only'}
               </strong>
             </div>
+            {customAlgorithmSummary && (
+              <div className="builder-review__row"><span>Researcher-defined algorithm</span><strong>{customAlgorithmSummary}</strong></div>
+            )}
             {publishedAlgorithms.length > 0 && (
               <div className="builder-review__row">
                 <span>Pinned catalog algorithms</span>

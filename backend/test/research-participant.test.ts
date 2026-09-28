@@ -11,6 +11,8 @@ import {
 } from './helpers/research.js';
 
 const PYTHON_SOURCE = 'def score_candidate(candidate, context):\n    return 1.0';
+const PROJECT_SOURCE = 'class Recommender:\n    SECRET_PROJECT_TOKEN = "project-secret-0xdeadbeef"\n    def rank(self, request):\n        return {}';
+const PROJECT_ENVIRONMENT_ID = 'env-secret-environment-id';
 
 describe('research participant routes', () => {
   let app: FastifyInstance;
@@ -36,6 +38,10 @@ describe('research participant routes', () => {
         customAlgorithmCode: PYTHON_SOURCE,
         customPreFilterName: 'secret-pre',
         customPreFilterCode: PYTHON_SOURCE,
+        // Sandbox project files and the environment id are owner-only (contract P5).
+        customAlgorithmMode: 'project',
+        customProjectFiles: JSON.stringify({ 'recommender.py': PROJECT_SOURCE, 'helpers/util.py': 'X = 1' }),
+        customProjectEnvironmentId: PROJECT_ENVIRONMENT_ID,
         publishedAlgorithms: JSON.stringify([{
           publicationId: 'publication-1',
           name: 'Community baseline',
@@ -70,12 +76,18 @@ describe('research participant routes', () => {
       customAlgorithmCode: '',
       customPreFilterCode: '',
       customPostFilterCode: '',
+      customAlgorithmMode: 'project',
+      customProjectFiles: {},
+      customProjectEnvironmentId: '',
       publishedAlgorithms: [expect.objectContaining({ publicationId: 'publication-1', source: '' })],
       syntheticPersonas: [],
       interactions: '',
       userIds: '',
     });
     expect(JSON.stringify(body)).not.toContain(PYTHON_SOURCE);
+    expect(JSON.stringify(body)).not.toContain('SECRET_PROJECT_TOKEN');
+    expect(JSON.stringify(body)).not.toContain('helpers/util.py');
+    expect(JSON.stringify(body)).not.toContain(PROJECT_ENVIRONMENT_ID);
     expect(body.database).toMatchObject({ users: [], interactions: [], questionnaireResponses: [], syntheticLlmCalls: [] });
     expect((body.database.videos as unknown[]).length).toBe(2);
   });
@@ -92,6 +104,26 @@ describe('research participant routes', () => {
     expect(body.experiment).not.toHaveProperty('researcherId');
     expect(body.database.experiment).not.toHaveProperty('researcherId');
     expect(JSON.stringify(body)).not.toContain(PYTHON_SOURCE);
+    expect(body.experiment).toMatchObject({ customProjectFiles: {}, customProjectEnvironmentId: '' });
+    expect(JSON.stringify(body)).not.toContain('SECRET_PROJECT_TOKEN');
+    expect(JSON.stringify(body)).not.toContain(PROJECT_ENVIRONMENT_ID);
+
+    // Sharing the algorithm publishes the filters' source, never the project —
+    // nor, in project mode, the leftover quick-function code the arm ignores.
+    const { prisma } = await import('../src/lib/prisma.js');
+    await prisma.researchExperiment.update({ where: { id: draft.id }, data: { shareAlgorithm: true } });
+    const sharedAlgorithm = await app.inject({ method: 'GET', url: `/api/v1/research/shared-datasets/${draft.id}/database` });
+    expect(sharedAlgorithm.statusCode).toBe(200);
+    expect(sharedAlgorithm.json().experiment).toMatchObject({
+      shareAlgorithm: true,
+      customAlgorithmCode: '',
+      customPreFilterCode: PYTHON_SOURCE,
+      customProjectFiles: {},
+      customProjectEnvironmentId: '',
+    });
+    expect(sharedAlgorithm.body).not.toContain('SECRET_PROJECT_TOKEN');
+    expect(sharedAlgorithm.body).not.toContain(PROJECT_ENVIRONMENT_ID);
+    await prisma.researchExperiment.update({ where: { id: draft.id }, data: { shareAlgorithm: false } });
   });
 
   it('binds a participant, enforces video membership, and stamps interactions with server time', async () => {

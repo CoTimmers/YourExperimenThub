@@ -31,13 +31,15 @@ import type {
   Visibility,
 } from './types.ts'
 import type { ExperimentDatabase, ExperimentDraft, ExperimentInteractionRow, ExperimentUserRow } from '../lib/experiments.ts'
-import type { ResearchCapabilities } from '../lib/researchCapabilities.ts'
+import { normalizeResearchCapabilities, type ResearchCapabilities } from '../lib/researchCapabilities.ts'
 import {
   MY_EXPERIMENTS_PAGE_LIMIT,
   SYNTHETIC_LIMITS,
   type AlgorithmAssignmentSource,
+  type EnvironmentStatus,
   type ExperimentStatus,
   type InvitationStatus,
+  type ProjectValidationStage,
   type SyntheticRunStatus,
 } from '../lib/experimentContract.ts'
 
@@ -444,9 +446,135 @@ export interface ResearchSyntheticRunStart {
   estimatedCalls: number
 }
 
-/** `GET /research/capabilities` (researcher auth, contract C8). */
-export function getResearchCapabilities(options?: RequestOptions): Promise<ResearchCapabilities> {
-  return api.get<ResearchCapabilities>('/research/capabilities', options)
+/**
+ * `GET /research/capabilities` (researcher auth, contracts C8 and P5).
+ * Normalised so servers without the Python-project fields read as "unavailable".
+ */
+export async function getResearchCapabilities(options?: RequestOptions): Promise<ResearchCapabilities> {
+  return normalizeResearchCapabilities(await api.get<unknown>('/research/capabilities', options))
+}
+
+/* ---------- Python projects and environments (contract P5) ---------- */
+
+export interface ResearchEnvironmentPackage {
+  name: string
+  version: string
+}
+
+/** One entry of `GET /research/environment-bases`: a shared read-only image every environment extends. */
+export interface ResearchEnvironmentBase {
+  id: string
+  python: string
+  packages: ResearchEnvironmentPackage[]
+}
+
+export interface ResearchEnvironment {
+  id: string
+  name: string
+  baseId: string
+  /** The pinned requirements as submitted, one per line. */
+  requirements: string
+  status: EnvironmentStatus
+  sizeBytes: number
+  packages: ResearchEnvironmentPackage[]
+  /** Build failure message; empty otherwise. */
+  error: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ResearchEnvironmentUsage {
+  environments: number
+  totalBytes: number
+  computeSecondsToday: number
+}
+
+export interface ResearchEnvironmentList {
+  items: ResearchEnvironment[]
+  usage: ResearchEnvironmentUsage
+}
+
+/** `GET /research/environments/:id`: the record plus the (bounded) build log. */
+export interface ResearchEnvironmentDetail {
+  environment: ResearchEnvironment
+  log: string
+}
+
+export interface ResearchProjectRankedItem {
+  videoId: string
+  score: number
+}
+
+/** `POST /research/projects/validate` (contract P4 result shape). */
+export interface ResearchProjectValidation {
+  valid: boolean
+  /** Where the run stopped when `valid` is false. */
+  stage?: ProjectValidationStage
+  error?: string
+  /** Traceback limited to the project's own frames (failures only). */
+  traceback?: string
+  /** `file:line` of the failing project line (failures only). */
+  location?: string
+  ranking?: ResearchProjectRankedItem[]
+  /** Captured print()/stderr output, bounded by the executor. */
+  output: string
+  durationMs: number
+  cpuMs: number
+}
+
+export function getResearchEnvironmentBases(options?: RequestOptions): Promise<{ items: ResearchEnvironmentBase[] }> {
+  return api.get<{ items: ResearchEnvironmentBase[] }>('/research/environment-bases', options)
+}
+
+export function getResearchEnvironments(options?: RequestOptions): Promise<ResearchEnvironmentList> {
+  return api.get<ResearchEnvironmentList>('/research/environments', options)
+}
+
+/**
+ * `POST /research/environments` → 202 while the build runs. 400 VALIDATION
+ * names the offending requirement line; 409 ENVIRONMENT_QUOTA_EXCEEDED when
+ * the per-researcher count or bytes are exhausted.
+ */
+export async function createResearchEnvironment(input: {
+  name: string
+  baseId: string
+  requirements: string
+}): Promise<ResearchEnvironment> {
+  const response = await api.post<{ environment: ResearchEnvironment }>('/research/environments', input)
+  return response.environment
+}
+
+export function getResearchEnvironment(id: string, options?: RequestOptions): Promise<ResearchEnvironmentDetail> {
+  return api.get<ResearchEnvironmentDetail>(apiPath`/research/environments/${id}`, options)
+}
+
+/** `POST /research/environments/:id/rebuild` — failed builds only. */
+export async function rebuildResearchEnvironment(id: string): Promise<ResearchEnvironment> {
+  const response = await api.post<{ environment: ResearchEnvironment }>(apiPath`/research/environments/${id}/rebuild`)
+  return response.environment
+}
+
+/** `DELETE /research/environments/:id` — 409 ENVIRONMENT_IN_USE while a non-archived experiment references it. */
+export function deleteResearchEnvironment(id: string): Promise<void> {
+  return api.del(apiPath`/research/environments/${id}`)
+}
+
+/**
+ * `POST /research/projects/validate`: runs the project once in a sandbox on a
+ * sample built from the experiment's videos (when `experimentId` names a saved
+ * experiment) or a built-in sample. Rate limited (30/min) and charged to the
+ * daily compute budget (409 COMPUTE_QUOTA_EXCEEDED).
+ */
+export function validateResearchProject(
+  input: { files: Record<string, string>; environmentId: string; experimentId?: string },
+  options?: RequestOptions,
+): Promise<ResearchProjectValidation> {
+  const body: { files: Record<string, string>; environmentId: string; experimentId?: string } = {
+    files: input.files,
+    environmentId: input.environmentId,
+  }
+  if (input.experimentId) body.experimentId = input.experimentId
+  return api.post<ResearchProjectValidation>('/research/projects/validate', body, options)
 }
 
 export function getPublishedAlgorithms(): Promise<Page<PublishedAlgorithmSummary>> {

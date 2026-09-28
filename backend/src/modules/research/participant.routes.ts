@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { requireParticipantOrOwner } from '../../lib/authz.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
-import { isUniqueConstraintError, prisma } from '../../lib/prisma.js';
+import { isUniqueConstraintError, lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import {
   fallbackExperimentRanking,
   intersectExperimentCandidateIds,
@@ -12,6 +12,8 @@ import {
 import { invitationTokenHash, isInvitationExpired } from './invitations.js';
 import { parsePublishedAlgorithmSnapshots, publishedAlgorithmArmId } from './published-algorithms.js';
 import { PARTICIPANT_PYTHON_SLOT_WAIT_MS, acquirePythonRankingSlot } from './python-capacity.js';
+import { parseStoredProjectFiles } from './project-files.js';
+import { rankProjectArm, type ProjectRankFailureReason } from './project-ranking.js';
 import {
   MAX_EXPERIMENT_RANK_INTERACTIONS,
   isRecommenderBusyError,
@@ -53,6 +55,13 @@ import {
 
 // Participant-facing study access, assignment, ranking, interaction and
 // questionnaire submission, plus invitation acceptance.
+
+// Participant warnings stay generic: researcher error text is owner-only.
+const PROJECT_FALLBACK_WARNINGS: Record<ProjectRankFailureReason, string> = {
+  unavailable: 'Python ranking was unavailable; the dataset order was used.',
+  capacity: 'Python ranking is busy; the dataset order was used.',
+  project_error: 'Python ranking failed; the dataset order was used.',
+};
 
 export default async function participantRoutes(app: FastifyInstance) {
   app.get('/research/experiments/code/:code', { preHandler: [app.optionalAuth] }, async (req) => {
@@ -98,6 +107,10 @@ export default async function participantRoutes(app: FastifyInstance) {
       if (algorithmIds.length === 0) throw badRequest('This experiment has no configured algorithm arms');
 
       const assign = async () => prisma.$transaction(async (tx) => {
+        // Joins of one experiment serialize on its row: participantCount below
+        // is recounted from the bound rows, and under READ COMMITTED two
+        // concurrent joins would otherwise each miss the other's new row.
+        await lockRowForUpdate(tx, 'ResearchExperiment', id);
         const alreadyBound = await tx.researchExperimentUser.findUnique({
           where: {
             experimentId_accountId: {
@@ -242,6 +255,10 @@ export default async function participantRoutes(app: FastifyInstance) {
           publishedAlgorithms: true,
           customAlgorithmName: true,
           customAlgorithmCode: true,
+          customAlgorithmMode: true,
+          customProjectFiles: true,
+          customProjectEnvironmentId: true,
+          syncVersion: true,
           preFilterMethods: true,
           postFilterMethods: true,
           customPreFilterName: true,
@@ -338,6 +355,57 @@ export default async function participantRoutes(app: FastifyInstance) {
         };
       }
 
+      const interactions = interactionRows.reverse().map(toPythonExperimentInteraction);
+      // Project arms (contract P5) run in the sandbox executor: the project
+      // owns the whole pipeline, so the configured filters are not applied.
+      if (experiment.customAlgorithmMode === 'project' && body.algorithmId === experiment.customAlgorithmName.trim()) {
+        let outcome: Awaited<ReturnType<typeof rankProjectArm>>;
+        try {
+          outcome = await rankProjectArm({
+            experimentId: experiment.id,
+            ownerId: experiment.ownerId,
+            syncVersion: experiment.syncVersion,
+            files: parseStoredProjectFiles(experiment.customProjectFiles),
+            environmentId: experiment.customProjectEnvironmentId,
+          }, {
+            participantId: body.participantId,
+            algorithmId: body.algorithmId,
+            ...(body.sourceVideoId ? { sourceVideoId: body.sourceVideoId } : {}),
+            limit,
+            candidates,
+            interactions,
+          }, { logger: app.log });
+        } finally {
+          release();
+        }
+        if (outcome.kind === 'failed') {
+          await recordOutcome({
+            outcome: 'fallback',
+            reason: outcome.reason,
+            warnings: [outcome.detail],
+            returnedCount: fallbackItems.length,
+          });
+          return { items: fallbackItems, fallback: true, warnings: [PROJECT_FALLBACK_WARNINGS[outcome.reason]] };
+        }
+        if (outcome.returnedByProject > 0 && outcome.items.length === 0) {
+          app.log.warn({ experimentId: experiment.id }, 'project ranking returned no eligible candidate IDs');
+          await recordOutcome({ outcome: 'fallback', reason: 'unusable_result', returnedCount: fallbackItems.length });
+          return {
+            items: fallbackItems,
+            fallback: true,
+            warnings: ['Python ranking returned an unusable result; the dataset order was used.'],
+          };
+        }
+        await recordOutcome({ outcome: 'python', reason: '', returnedCount: outcome.items.length });
+        return {
+          items: outcome.items,
+          fallback: false,
+          warnings: outcome.returnedByProject > outcome.items.length
+            ? ['Unrecognized or duplicate recommendation IDs were removed.']
+            : [],
+        };
+      }
+
       let ranked: Awaited<ReturnType<typeof rankExperimentWithPython>>;
       try {
         ranked = await rankExperimentWithPython({
@@ -361,7 +429,7 @@ export default async function participantRoutes(app: FastifyInstance) {
             ? { name: experiment.customPostFilterName.trim(), source: experiment.customPostFilterCode }
             : null,
           candidates,
-          interactions: interactionRows.reverse().map(toPythonExperimentInteraction),
+          interactions,
         });
       } catch (error) {
         // The recommender's own global concurrency guard (503 RECOMMENDER_BUSY)

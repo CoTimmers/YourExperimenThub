@@ -33,6 +33,12 @@ describe('environment validation at boot', () => {
     expect(run.stderr).toContain('RESEARCHER_SIGNUP_CODE');
   });
 
+  it('rejects a non-PostgreSQL DATABASE_URL such as the former SQLite file URL', () => {
+    const run = bootConfig({ DATABASE_URL: 'file:./dev.db' });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('DATABASE_URL');
+  });
+
   it('treats empty values from a copied .env.example as unset', () => {
     const run = bootConfig({ ACCESS_TOKEN_TTL: '', COOKIE_SECURE: '', ALLOW_OPEN_RESEARCHER_SIGNUP: '', RESEARCHER_SIGNUP_CODE: '' });
     expect(run.status).toBe(0);

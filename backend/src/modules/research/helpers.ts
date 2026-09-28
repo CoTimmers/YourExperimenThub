@@ -44,10 +44,13 @@ export function pythonServiceUnavailable(error: unknown, action: string): AppErr
 }
 
 export async function validateExperimentPythonComponents(experiment: ExperimentDraftInput): Promise<void> {
+  // In project mode the custom arm runs in the sandbox executor and
+  // `customAlgorithmCode` is ignored (contract P5); the filters still apply to
+  // the other arms and are validated as before.
   const components = [
     ['pre', 'customPreFilterCode', experiment.customPreFilterCode],
     ['post', 'customPostFilterCode', experiment.customPostFilterCode],
-    ['algorithm', 'customAlgorithmCode', experiment.customAlgorithmCode],
+    ['algorithm', 'customAlgorithmCode', experiment.customAlgorithmMode === 'project' ? '' : experiment.customAlgorithmCode],
   ] as const;
   const configured = components.filter(([, , source]) => source.trim());
   if (configured.length === 0) return;

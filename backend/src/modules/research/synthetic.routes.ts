@@ -30,7 +30,7 @@ export default async function syntheticRoutes(app: FastifyInstance) {
           syntheticRunError: true,
           _count: { select: { syntheticLlmCalls: true } },
           syntheticLlmCalls: {
-            orderBy: { createdAt: 'desc' },
+            orderBy: [{ createdAt: 'desc' }, { callId: 'desc' }],
             take: limit,
           },
         },

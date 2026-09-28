@@ -5,13 +5,18 @@ import {
   POST_FILTER_METHODS,
   PRE_FILTER_METHODS,
   type AlgorithmAssignmentMode,
+  type CustomAlgorithmMode,
   type ParticipantMode,
   type PostFilterMethod,
   type PreFilterMethod,
 } from '../../lib/experiments.ts'
+import { createProjectStarterFiles, type ProjectFiles } from '../../lib/pythonProjects.ts'
+import type { PythonProjectAvailability } from '../../lib/researchCapabilities.ts'
+import type { ProjectEnvironmentsState } from '../../lib/useProjectEnvironments.ts'
 import CustomPythonMethodEditor from './CustomPythonMethodEditor.tsx'
 import PublishedAlgorithmCatalog from './PublishedAlgorithmCatalog.tsx'
 import PythonMethodOption from './PythonMethodOption.tsx'
+import PythonProjectEditor from './PythonProjectEditor.tsx'
 import ToggleOption from './ToggleOption.tsx'
 import type { PublishedAlgorithmCatalogState } from './usePublishedAlgorithmCatalog.ts'
 
@@ -37,6 +42,17 @@ interface RecommenderStepProps {
   setCustomAlgorithmName: Dispatch<SetStateAction<string>>
   customAlgorithmCode: string
   setCustomAlgorithmCode: Dispatch<SetStateAction<string>>
+  customAlgorithmMode: CustomAlgorithmMode
+  setCustomAlgorithmMode: Dispatch<SetStateAction<CustomAlgorithmMode>>
+  customProjectFiles: ProjectFiles
+  setCustomProjectFiles: Dispatch<SetStateAction<ProjectFiles>>
+  customProjectEnvironmentId: string
+  setCustomProjectEnvironmentId: Dispatch<SetStateAction<string>>
+  /** Whether the server can run Python projects (contract P5); pending while capabilities load. */
+  projectAvailability: PythonProjectAvailability
+  projectEnvironments: ProjectEnvironmentsState
+  /** Saved experiment id for sandbox validation samples; '' before the first save. */
+  savedExperimentId: string
   algorithmCount: number
   participantMode: ParticipantMode
   algorithmAssignmentMode: AlgorithmAssignmentMode
@@ -75,6 +91,15 @@ export default function RecommenderStep({
   setCustomAlgorithmName,
   customAlgorithmCode,
   setCustomAlgorithmCode,
+  customAlgorithmMode,
+  setCustomAlgorithmMode,
+  customProjectFiles,
+  setCustomProjectFiles,
+  customProjectEnvironmentId,
+  setCustomProjectEnvironmentId,
+  projectAvailability,
+  projectEnvironments,
+  savedExperimentId,
   algorithmCount,
   participantMode,
   algorithmAssignmentMode,
@@ -101,6 +126,15 @@ export default function RecommenderStep({
     publishingAlgorithm,
     publishCustomAlgorithmVersion,
   } = catalog
+  // A draft saved in project mode stays editable even when the executor is
+  // down, so only switching *into* project mode is blocked by availability.
+  const projectModeDisabled = !projectAvailability.available && customAlgorithmMode !== 'project'
+
+  function chooseProjectMode() {
+    setCustomAlgorithmMode('project')
+    setCustomProjectFiles((current) => (Object.keys(current).length > 0 ? current : createProjectStarterFiles()))
+  }
+
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 3 of 6</div>
@@ -180,9 +214,54 @@ export default function RecommenderStep({
               checked={customAlgorithmEnabled}
               onChange={setCustomAlgorithmEnabled}
               title="Researcher-defined algorithm"
-              hint={`Write a Python score_candidate(candidate, context) function as its own experimental arm${algorithms.length + publishedAlgorithms.length > 0 ? ` (#${algorithms.length + publishedAlgorithms.length + 1})` : ''}.`}
+              hint={`Write a Python score_candidate(candidate, context) function or a full Python project as its own experimental arm${algorithms.length + publishedAlgorithms.length > 0 ? ` (#${algorithms.length + publishedAlgorithms.length + 1})` : ''}.`}
             />
             {customAlgorithmEnabled && (
+              <div className="builder-mode-switch" role="radiogroup" aria-label="Researcher-defined algorithm implementation">
+                <label className="builder-option">
+                  <input
+                    type="radio"
+                    name="custom-algorithm-mode"
+                    checked={customAlgorithmMode === 'function'}
+                    onChange={() => setCustomAlgorithmMode('function')}
+                  />
+                  <span>
+                    <strong>Quick function</strong>
+                    <span>One score_candidate(candidate, context) function in the restricted runtime. The configured pre- and post-filters still apply.</span>
+                  </span>
+                </label>
+                <label className={`builder-option${projectModeDisabled ? ' disabled' : ''}`}>
+                  <input
+                    type="radio"
+                    name="custom-algorithm-mode"
+                    checked={customAlgorithmMode === 'project'}
+                    disabled={projectModeDisabled}
+                    onChange={chooseProjectMode}
+                  />
+                  <span>
+                    <strong>Python project</strong>
+                    <span>
+                      Several files, a Recommender class, numpy and scikit-learn, optionally your own pinned packages, run in an isolated sandbox. Replaces the configured filters for this arm.
+                      {projectAvailability.available ? '' : ` ${projectAvailability.reason}`}
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
+            {customAlgorithmEnabled && customAlgorithmMode === 'project' && (
+              <PythonProjectEditor
+                name={customAlgorithmName}
+                onNameChange={setCustomAlgorithmName}
+                files={customProjectFiles}
+                onFilesChange={setCustomProjectFiles}
+                environmentId={customProjectEnvironmentId}
+                onEnvironmentChange={setCustomProjectEnvironmentId}
+                environments={projectEnvironments}
+                availability={projectAvailability}
+                savedExperimentId={savedExperimentId}
+              />
+            )}
+            {customAlgorithmEnabled && customAlgorithmMode === 'function' && (
               <>
                 <CustomPythonMethodEditor
                   stage="algorithm"

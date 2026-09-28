@@ -50,7 +50,12 @@ at http://localhost:3001.
   mirrors every research enum and limit of the backend (a backend test compares
   them); `experimentDraftValidation.ts` holds the builder's save/publish rules;
   `experimentParticipant.ts` holds the participant state and the recorder hook
-  shared by the study pages and the watch page.
+  shared by the study pages and the watch page. `pythonProjects.ts` (project
+  file rules and starter template) and `environments.ts` (pinned-requirement
+  rules identical to the API's, quota formatting) back the Python-project
+  editor (`pages/create-experiment/PythonProjectEditor.tsx`) and the dashboard
+  Environments section (`pages/dashboard/Environment*.tsx`);
+  `researchCapabilities.ts` tells whether the server runs the executor.
 - `src/context/AuthContext.tsx` owns the current browser authentication state.
 - `src/index.css` contains the shared visual system.
 

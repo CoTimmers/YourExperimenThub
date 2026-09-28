@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { MAX_ENRICHMENT_BATCH_SIZE } from './enrichment.js';
 import { MAX_EXPERIMENT_RANK_CANDIDATES, MAX_PYTHON_FILTER_CODE_LENGTH } from './python-filter-client.js';
+import { ENVIRONMENT_LIMITS } from './environment-requirements.js';
+import { CUSTOM_ALGORITHM_MODES, PROJECT_ENTRY_FILE, ProjectFilesSchema, hasProjectEntry } from './project-files.js';
 import { PublishedAlgorithmSnapshotSchema, publishedAlgorithmArmId } from './published-algorithms.js';
 import {
   MAX_SYNTHETIC_PERSONAS,
@@ -47,7 +49,14 @@ export const RESEARCH_ERROR_CODES = {
   syntheticResultsExist: 'SYNTHETIC_RESULTS_EXIST',
   validation: 'VALIDATION',
   notFound: 'NOT_FOUND',
+  // Python projects (contract P5).
+  environmentQuotaExceeded: 'ENVIRONMENT_QUOTA_EXCEEDED',
+  environmentInUse: 'ENVIRONMENT_IN_USE',
+  computeQuotaExceeded: 'COMPUTE_QUOTA_EXCEEDED',
 } as const;
+
+/** `customProjectEnvironmentId` holds an environment row id ('' = shared base image). */
+export const MAX_ENVIRONMENT_ID_LENGTH = 120;
 
 export const IdParam = z.object({ id: z.string().min(1).max(120) });
 export const CanonicalCodeSchema = z.string()
@@ -110,6 +119,11 @@ export const ExperimentDraftSchema = z.object({
   algorithmAssignmentMode: z.enum(['roundRobin', 'manual']).default('roundRobin'),
   customAlgorithmName: z.string().max(160).default(''),
   customAlgorithmCode: z.string().max(MAX_PYTHON_FILTER_CODE_LENGTH).default(''),
+  // Python projects (contract P1/P5): in project mode the custom arm runs
+  // `customProjectFiles` in a sandbox and `customAlgorithmCode` is ignored.
+  customAlgorithmMode: z.enum(CUSTOM_ALGORITHM_MODES).default('function'),
+  customProjectFiles: ProjectFilesSchema.default({}),
+  customProjectEnvironmentId: z.string().max(MAX_ENVIRONMENT_ID_LENGTH).default(''),
   preFilterMethods: z.array(z.enum([
     'exclude-seen',
     'exclude-disliked',
@@ -195,13 +209,24 @@ export const ExperimentDraftSchema = z.object({
     }
   }
   const customAlgorithmName = experiment.customAlgorithmName.trim();
-  const customAlgorithmCode = experiment.customAlgorithmCode.trim();
-  if (Boolean(customAlgorithmName) !== Boolean(customAlgorithmCode)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: [customAlgorithmName ? 'customAlgorithmCode' : 'customAlgorithmName'],
-      message: 'A researcher-defined algorithm requires both a method name and implementation.',
-    });
+  if (experiment.customAlgorithmMode === 'project') {
+    const hasEntry = hasProjectEntry(experiment.customProjectFiles);
+    if (Boolean(customAlgorithmName) !== hasEntry) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [customAlgorithmName ? 'customProjectFiles' : 'customAlgorithmName'],
+        message: `A Python project algorithm requires both a method name and a ${PROJECT_ENTRY_FILE} file defining class Recommender.`,
+      });
+    }
+  } else {
+    const customAlgorithmCode = experiment.customAlgorithmCode.trim();
+    if (Boolean(customAlgorithmName) !== Boolean(customAlgorithmCode)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [customAlgorithmName ? 'customAlgorithmCode' : 'customAlgorithmName'],
+        message: 'A researcher-defined algorithm requires both a method name and implementation.',
+      });
+    }
   }
   if (customAlgorithmName && BUILT_IN_EXPERIMENT_ALGORITHM_ID_SET.has(customAlgorithmName.toLowerCase())) {
     ctx.addIssue({
@@ -472,4 +497,27 @@ export const SyntheticActivityQuery = z.object({
 export const PageQuery = z.object({
   limit: z.coerce.number().int().min(1).max(MINE_PAGE_LIMIT).default(MINE_PAGE_LIMIT),
   cursor: z.string().max(500).optional(),
+});
+
+// Python projects and environments (contract P5).
+export const CreateEnvironmentSchema = z.object({
+  name: z.string().trim().min(ENVIRONMENT_LIMITS.nameMinLength).max(ENVIRONMENT_LIMITS.nameMaxLength),
+  baseId: z.string().trim().min(1).max(120),
+  requirements: z.string().max(ENVIRONMENT_LIMITS.requirementsMaxChars),
+}).strict();
+
+export const ValidateProjectSchema = z.object({
+  files: ProjectFilesSchema,
+  // '' = the shared base image.
+  environmentId: z.string().max(MAX_ENVIRONMENT_ID_LENGTH).default(''),
+  // Owned experiment whose videos and imported interactions form the sample.
+  experimentId: z.string().min(1).max(120).optional(),
+}).strict().superRefine((body, ctx) => {
+  if (!hasProjectEntry(body.files)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['files'],
+      message: `A project needs a ${PROJECT_ENTRY_FILE} file defining class Recommender`,
+    });
+  }
 });

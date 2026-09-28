@@ -3,6 +3,8 @@ import { requireResearcher } from '../../lib/authz.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { isUniqueConstraintError, prisma } from '../../lib/prisma.js';
 import { enrichResearchExperimentVideos } from './enrichment.js';
+import { assertExperimentProjectConfiguration, environmentLimits, pythonProjectsAvailable } from './environments.js';
+import { deleteExecutorSandboxes } from './executor-client.js';
 import { invitationDeliveryConfigured } from './invitations.js';
 import { normalizeWarningsJson } from './ranking-events.js';
 import { publishedAlgorithmArmId, resolvePublishedAlgorithmSnapshots } from './published-algorithms.js';
@@ -51,6 +53,10 @@ export default async function syncRoutes(app: FastifyInstance) {
     requireResearcher(req);
     return {
       emailDelivery: invitationDeliveryConfigured(),
+      // Contract P5: executor configured and ready, plus the per-researcher
+      // environment quotas the dashboard renders.
+      pythonProjects: await pythonProjectsAvailable(),
+      environments: environmentLimits(),
     };
   });
 
@@ -129,6 +135,7 @@ export default async function syncRoutes(app: FastifyInstance) {
           syntheticRunCompleted: true,
           syntheticRunTotal: true,
           syntheticRunError: true,
+          customAlgorithmMode: true,
         },
       });
       // A foreign id is indistinguishable from a missing one (no existence oracle).
@@ -166,8 +173,18 @@ export default async function syncRoutes(app: FastifyInstance) {
         body.experiment.publishedAlgorithms,
         existing?.publishedAlgorithms,
       );
-      const experiment = { ...body.experiment, publishedAlgorithms };
+      const experiment = {
+        ...body.experiment,
+        publishedAlgorithms,
+        // An environment only means something for a project arm; outside
+        // project mode an arbitrary (possibly foreign) id must not be stored,
+        // or it would pin that environment as "in use".
+        customProjectEnvironmentId: body.experiment.customAlgorithmMode === 'project'
+          ? body.experiment.customProjectEnvironmentId
+          : '',
+      };
       await validateExperimentPythonComponents(experiment);
+      await assertExperimentProjectConfiguration(experiment, req.user!.id);
 
       const existingVideos = await prisma.researchExperimentVideo.findMany({ where: { experimentId: id } });
       const existingVideoById = new Map(existingVideos.map((video) => [video.videoId, video]));
@@ -208,6 +225,9 @@ export default async function syncRoutes(app: FastifyInstance) {
         algorithmAssignmentMode: experiment.algorithmAssignmentMode,
         customAlgorithmName: experiment.customAlgorithmName,
         customAlgorithmCode: experiment.customAlgorithmCode,
+        customAlgorithmMode: experiment.customAlgorithmMode,
+        customProjectFiles: stringify(experiment.customProjectFiles),
+        customProjectEnvironmentId: experiment.customProjectEnvironmentId,
         preFilterMethods: stringify(experiment.preFilterMethods),
         postFilterMethods: stringify(experiment.postFilterMethods),
         customPreFilterName: experiment.customPreFilterName,
@@ -391,6 +411,11 @@ export default async function syncRoutes(app: FastifyInstance) {
       void enrichResearchExperimentVideos(id, { force: false, logger: app.log }).catch((err) => {
         app.log.warn({ err, experimentId: id }, 'scheduled video enrichment failed');
       });
+      // A saved project arm (files, environment or dataset changed: every save
+      // bumps the dataset version) must not keep serving from a warm sandbox.
+      if (existing && (existing.customAlgorithmMode === 'project' || experiment.customAlgorithmMode === 'project')) {
+        void deleteExecutorSandboxes(id, app.log);
+      }
 
       return reply.status(200).send({ syncVersion: nextSyncVersion });
     },
@@ -434,13 +459,24 @@ export default async function syncRoutes(app: FastifyInstance) {
     const body = PatchExperimentSchema.parse(req.body);
     const existing = await prisma.researchExperiment.findFirst({
       where: { id, ownerId: req.user!.id },
-      select: { status: true, shareData: true },
+      select: {
+        status: true,
+        shareData: true,
+        customAlgorithmMode: true,
+        customAlgorithmName: true,
+        customProjectFiles: true,
+        customProjectEnvironmentId: true,
+      },
     });
     if (!existing) throw notFound('Experiment not found');
     const resultingStatus = body.status ?? existing.status;
     const resultingShareData = body.shareData ?? existing.shareData;
     if (resultingShareData && resultingStatus !== 'published') {
       throw badRequest('Only published experiments can share a public dataset');
+    }
+    if (resultingStatus === 'published' && existing.status !== 'published') {
+      // Publishing a project arm requires its environment to be ready.
+      await assertExperimentProjectConfiguration({ ...existing, status: 'published' }, req.user!.id);
     }
     const data = {
       ...(body.status !== undefined ? { status: body.status } : {}),
@@ -452,6 +488,9 @@ export default async function syncRoutes(app: FastifyInstance) {
     const result = await prisma.researchExperiment.updateMany({ where: { id, ownerId: req.user!.id }, data });
     if (result.count === 0) throw notFound('Experiment not found');
     const updated = await prisma.researchExperiment.findUniqueOrThrow({ where: { id } });
+    if (resultingStatus === 'archived' && existing.status !== 'archived' && existing.customAlgorithmMode === 'project') {
+      void deleteExecutorSandboxes(id, app.log);
+    }
     return { experiment: toDraft(updated) };
   });
   app.delete('/research/experiments/:id', { ...experimentDeleteLimit, preHandler: [app.authenticate] }, async (req, reply) => {
@@ -459,6 +498,7 @@ export default async function syncRoutes(app: FastifyInstance) {
     const { id } = IdParam.parse(req.params);
     const removed = await prisma.researchExperiment.deleteMany({ where: { id, ownerId: req.user!.id } });
     if (removed.count === 0) throw notFound('Experiment not found');
+    void deleteExecutorSandboxes(id, app.log);
     return reply.status(204).send();
   });
 }

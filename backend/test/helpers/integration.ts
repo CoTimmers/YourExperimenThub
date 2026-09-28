@@ -12,7 +12,7 @@ export interface TestUser {
   headers: { authorization: string };
 }
 
-/** Builds the real application against this test file's SQLite database. */
+/** Builds the real application against this test file's PostgreSQL database. */
 export async function buildTestApp(): Promise<FastifyInstance> {
   const { buildApp } = await import('../../src/app.js');
   const app = await buildApp();

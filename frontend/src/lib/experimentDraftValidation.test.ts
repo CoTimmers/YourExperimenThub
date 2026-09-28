@@ -8,7 +8,8 @@ import {
   validateExperimentDraft,
   type ExperimentDraftInput,
 } from './experimentDraftValidation'
-import { OPENROUTER_KEY_REQUIRED_MESSAGE } from './researchCapabilities'
+import { createProjectStarterFiles } from './pythonProjects'
+import { OPENROUTER_KEY_REQUIRED_MESSAGE, PYTHON_PROJECTS_UNAVAILABLE_MESSAGE } from './researchCapabilities'
 import { DEFAULT_SYNTHETIC_PROMPTS } from './syntheticPrompts'
 
 function draft(overrides: Partial<ExperimentDraftInput> = {}): ExperimentDraftInput {
@@ -38,6 +39,11 @@ function draft(overrides: Partial<ExperimentDraftInput> = {}): ExperimentDraftIn
     customAlgorithmEnabled: false,
     customAlgorithmName: '',
     customAlgorithmCode: '',
+    customAlgorithmMode: 'function',
+    customProjectFiles: {},
+    customProjectEnvironmentId: '',
+    projectEnvironments: null,
+    pythonProjectsAvailable: true,
     preFilteringEnabled: false,
     customPreFilterEnabled: false,
     customPreFilterName: '',
@@ -192,5 +198,65 @@ describe('validateExperimentDraft', () => {
     expect(validateExperimentDraft(draft({ warmupEnabled: true, warmupVideoIds: 'nope' }), publish)?.message)
       .toBe('Every warmup entry must be a valid YouTube ID, YouTube URL, or direct video URL.')
     expect(validateExperimentDraft(draft({ warmupEnabled: true, warmupVideoIds: 'dQw4w9WgXcQ' }), publish)).toBeNull()
+  })
+
+  describe('Python project arms (contract P5)', () => {
+    const project = (overrides: Partial<ExperimentDraftInput> = {}) => draft({
+      algorithms: [],
+      customAlgorithmEnabled: true,
+      customAlgorithmName: 'my-project',
+      customAlgorithmCode: '',
+      customAlgorithmMode: 'project',
+      customProjectFiles: createProjectStarterFiles(),
+      ...overrides,
+    })
+
+    it('publishes the starter project on the base environment without a quick-function body', () => {
+      expect(validateExperimentDraft(project(), publish)).toBeNull()
+      expect(validateExperimentDraft(project({ customAlgorithmName: ' ' }), publish)?.message)
+        .toBe('Give the researcher-defined algorithm a name, or disable it.')
+    })
+
+    it('needs recommender.py and valid paths/sizes even for drafts', () => {
+      const noEntry = project({ customProjectFiles: { 'helpers.py': 'x = 1' } })
+      expect(validateExperimentDraft(noEntry, { publish: false })).toEqual({ message: 'Python project: The project needs a recommender.py entry module.', step: 2 })
+      const badPath = project({ customProjectFiles: { ...createProjectStarterFiles(), '../evil.py': '' } })
+      expect(validateExperimentDraft(badPath, { publish: false })?.message).toMatch(/^Python project: \.\.\/evil\.py: /)
+      // Function mode ignores project files entirely.
+      const functionMode = project({ customAlgorithmMode: 'function', customAlgorithmCode: DEFAULT_ALGORITHM_PYTHON, customProjectFiles: {} })
+      expect(validateExperimentDraft(functionMode, { publish: false })).toBeNull()
+      expect(validateExperimentDraft(functionMode, publish)).toBeNull()
+    })
+
+    it('only requires class Recommender when publishing', () => {
+      const noClass = project({ customProjectFiles: { 'recommender.py': 'def rank(request):\n    return {}' } })
+      expect(validateExperimentDraft(noClass, { publish: false })).toBeNull()
+      expect(validateExperimentDraft(noClass, publish)?.message).toContain('class Recommender')
+    })
+
+    it('refuses publishing when the server cannot run projects, but not while capabilities load', () => {
+      expect(validateExperimentDraft(project({ pythonProjectsAvailable: false }), publish)).toEqual({ message: PYTHON_PROJECTS_UNAVAILABLE_MESSAGE, step: 2 })
+      expect(validateExperimentDraft(project({ pythonProjectsAvailable: false }), { publish: false })).toBeNull()
+      expect(validateExperimentDraft(project({ pythonProjectsAvailable: null }), publish)).toBeNull()
+    })
+
+    it('needs a ready environment or the base when publishing', () => {
+      const environments = [{ id: 'env-ready', status: 'ready' as const }, { id: 'env-building', status: 'building' as const }, { id: 'env-failed', status: 'failed' as const }]
+      expect(validateExperimentDraft(project({ customProjectEnvironmentId: 'env-ready', projectEnvironments: environments }), publish)).toBeNull()
+      expect(validateExperimentDraft(project({ customProjectEnvironmentId: 'env-building', projectEnvironments: environments }), publish)?.message).toContain('still building')
+      expect(validateExperimentDraft(project({ customProjectEnvironmentId: 'env-failed', projectEnvironments: environments }), publish)?.message).toContain('failed to build')
+      expect(validateExperimentDraft(project({ customProjectEnvironmentId: 'gone', projectEnvironments: environments }), publish)?.message).toContain('no longer exists')
+      // Unknown environment list (still loading or the endpoint failed): the server decides.
+      expect(validateExperimentDraft(project({ customProjectEnvironmentId: 'env-building', projectEnvironments: null }), publish)).toBeNull()
+      // Drafts save regardless of the environment state.
+      expect(validateExperimentDraft(project({ customProjectEnvironmentId: 'env-failed', projectEnvironments: environments }), { publish: false })).toBeNull()
+    })
+
+    it('still refuses built-in names and counts the project as an arm', () => {
+      expect(validateExperimentDraft(project({ customAlgorithmName: 'popularity' }), publish)?.message)
+        .toBe('Choose a researcher-defined algorithm name that does not match a built-in algorithm ID.')
+      expect(validateExperimentDraft(project({ customAlgorithmEnabled: false }), publish)?.message)
+        .toBe('Choose at least one baseline or define a custom algorithm.')
+    })
   })
 })

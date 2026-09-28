@@ -10,6 +10,7 @@ import {
   type FeedbackType,
   type ParticipantMode,
 } from '../experimentContract.ts'
+import { normalizeProjectFiles } from '../pythonProjects.ts'
 import { createSyntheticPromptDefaults } from '../syntheticPrompts.ts'
 import { POST_FILTER_METHODS, PRE_FILTER_METHODS } from './catalog.ts'
 import type { ExperimentDraft, FeedbackQuestion, VideoFormat } from './types.ts'
@@ -43,6 +44,12 @@ export function isExperimentDraft(value: unknown): value is ExperimentDraft {
   }
   for (const field of ['algorithms', 'feedbackTypes', 'questions', 'publishedAlgorithms', 'participantEmails', 'syntheticPersonas'] as const) {
     if (candidate[field] !== undefined && !Array.isArray(candidate[field])) return false
+  }
+  if (
+    candidate.customProjectFiles !== undefined
+    && (typeof candidate.customProjectFiles !== 'object' || candidate.customProjectFiles === null || Array.isArray(candidate.customProjectFiles))
+  ) {
+    return false
   }
   return true
 }
@@ -160,6 +167,10 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
     questions,
     customAlgorithmName: experiment.customAlgorithmName ?? '',
     customAlgorithmCode: experiment.customAlgorithmCode ?? '',
+    // Contract P5 defaults: older payloads and participant/public payloads omit these.
+    customAlgorithmMode: experiment.customAlgorithmMode === 'project' ? 'project' : 'function',
+    customProjectFiles: normalizeProjectFiles(experiment.customProjectFiles),
+    customProjectEnvironmentId: typeof experiment.customProjectEnvironmentId === 'string' ? experiment.customProjectEnvironmentId : '',
     preFilterMethods,
     postFilterMethods,
     customPreFilterName: experiment.customPreFilterName ?? '',

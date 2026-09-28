@@ -183,6 +183,9 @@ CREATE TABLE "ResearchExperiment" (
     "nextAssignmentIndex" INTEGER NOT NULL DEFAULT 0,
     "customAlgorithmName" TEXT NOT NULL DEFAULT '',
     "customAlgorithmCode" TEXT NOT NULL DEFAULT '',
+    "customAlgorithmMode" TEXT NOT NULL DEFAULT 'function',
+    "customProjectFiles" TEXT NOT NULL DEFAULT '{}',
+    "customProjectEnvironmentId" TEXT NOT NULL DEFAULT '',
     "preFilterMethods" TEXT NOT NULL DEFAULT '[]',
     "postFilterMethods" TEXT NOT NULL DEFAULT '[]',
     "customPreFilterName" TEXT NOT NULL DEFAULT '',
@@ -382,6 +385,39 @@ CREATE TABLE "ResearchExperimentRankingEvent" (
     CONSTRAINT "ResearchExperimentRankingEvent_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "ResearchEnvironment" (
+    "id" TEXT NOT NULL,
+    "ownerId" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "baseId" TEXT NOT NULL,
+    "requirements" TEXT NOT NULL,
+    "requirementsHash" TEXT NOT NULL,
+    "imageTag" TEXT NOT NULL DEFAULT '',
+    "buildId" TEXT NOT NULL DEFAULT '',
+    "status" TEXT NOT NULL DEFAULT 'building',
+    "sizeBytes" BIGINT NOT NULL DEFAULT 0,
+    "packages" TEXT NOT NULL DEFAULT '[]',
+    "error" TEXT NOT NULL DEFAULT '',
+    "log" TEXT NOT NULL DEFAULT '',
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    "lastUsedAt" TIMESTAMP(3),
+    "refreshedAt" TIMESTAMP(3),
+
+    CONSTRAINT "ResearchEnvironment_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ResearchComputeUsage" (
+    "ownerId" TEXT NOT NULL,
+    "day" TEXT NOT NULL,
+    "cpuMs" INTEGER NOT NULL DEFAULT 0,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "ResearchComputeUsage_pkey" PRIMARY KEY ("ownerId","day")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
 
@@ -523,6 +559,15 @@ CREATE INDEX "ResearchExperimentRankingEvent_experimentId_createdAt_idx" ON "Res
 -- CreateIndex
 CREATE INDEX "ResearchExperimentRankingEvent_experimentId_participantId_idx" ON "ResearchExperimentRankingEvent"("experimentId", "participantId");
 
+-- CreateIndex
+CREATE INDEX "ResearchEnvironment_ownerId_createdAt_idx" ON "ResearchEnvironment"("ownerId", "createdAt" DESC);
+
+-- CreateIndex
+CREATE INDEX "ResearchEnvironment_imageTag_idx" ON "ResearchEnvironment"("imageTag");
+
+-- CreateIndex
+CREATE INDEX "ResearchEnvironment_status_updatedAt_idx" ON "ResearchEnvironment"("status", "updatedAt");
+
 -- AddForeignKey
 ALTER TABLE "PublishedRecommenderAlgorithm" ADD CONSTRAINT "PublishedRecommenderAlgorithm_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -603,3 +648,10 @@ ALTER TABLE "ResearchExperimentSyntheticLlmCall" ADD CONSTRAINT "ResearchExperim
 
 -- AddForeignKey
 ALTER TABLE "ResearchExperimentRankingEvent" ADD CONSTRAINT "ResearchExperimentRankingEvent_experimentId_fkey" FOREIGN KEY ("experimentId") REFERENCES "ResearchExperiment"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ResearchEnvironment" ADD CONSTRAINT "ResearchEnvironment_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ResearchComputeUsage" ADD CONSTRAINT "ResearchComputeUsage_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
