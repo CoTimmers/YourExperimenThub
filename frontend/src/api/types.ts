@@ -142,10 +142,20 @@ export interface Comment {
   myLike: boolean
 }
 
+/**
+ * POST /auth/register, /auth/login, /auth/refresh, PATCH /auth/password.
+ * The refresh token travels in an HttpOnly cookie and never appears here.
+ */
 export interface AuthResponse {
   user: User
   accessToken: string
-  refreshToken: string
+}
+
+/** How researchers may self-register on this server (GET /auth/registration-options). */
+export type ResearcherSignupMode = 'open' | 'code' | 'closed'
+
+export interface RegistrationOptions {
+  researcherSignup: ResearcherSignupMode
 }
 
 /** PUT /videos/:id/reaction response. */

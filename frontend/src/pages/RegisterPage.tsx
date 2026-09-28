@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
+import { getRegistrationOptions } from '../api/endpoints.ts'
+import type { ResearcherSignupMode } from '../api/types.ts'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import type { AccountType } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
@@ -40,6 +42,7 @@ interface FieldErrors {
   participantId?: string
   displayName?: string
   password?: string
+  signupCode?: string
 }
 
 export default function RegisterPage() {
@@ -66,7 +69,12 @@ export default function RegisterPage() {
           ? 'participant'
           : 'researcher'
 
-  const [accountType, setAccountType] = useState<AccountType>(initialRole)
+  const [chosenType, setChosenType] = useState<AccountType>(initialRole)
+  /** null until GET /auth/registration-options answered (unreachable → 'open'; the server enforces the policy anyway). */
+  const [signupMode, setSignupMode] = useState<ResearcherSignupMode | null>(null)
+  const [signupCode, setSignupCode] = useState('')
+  const [codeRejected, setCodeRejected] = useState(false)
+  const codeInputRef = useRef<HTMLInputElement | null>(null)
   const [email, setEmail] = useState('')
   const [handle, setHandle] = useState('')
   const [participantId, setParticipantId] = useState('')
@@ -77,6 +85,21 @@ export default function RegisterPage() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [apiError, setApiError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getRegistrationOptions({ signal: controller.signal })
+      .then((options) => setSignupMode(options.researcherSignup))
+      .catch(() => {
+        if (!controller.signal.aborted) setSignupMode('open')
+      })
+    return () => controller.abort()
+  }, [])
+
+  const researcherClosed = signupMode === 'closed'
+  // A closed server cannot register researchers: a researcher preselection falls back to participant.
+  const accountType: AccountType = researcherClosed && chosenType === 'researcher' ? 'participant' : chosenType
+  const needsCode = accountType === 'researcher' && signupMode === 'code'
   const dest = cleanFrom !== '/'
     ? cleanFrom
     : accountType === 'participant'
@@ -96,6 +119,7 @@ export default function RegisterPage() {
     .slice(0, 30)
   const cleanHandle = accountType === 'participant' ? generatedHandle : handle.trim().replace(/^@/, '')
   const cleanDisplayName = accountType === 'participant' ? displayName.trim() || cleanParticipantId : displayName.trim()
+  const cleanSignupCode = signupCode.trim()
 
   function validate(): boolean {
     const errs: FieldErrors = {}
@@ -106,6 +130,7 @@ export default function RegisterPage() {
     if (!cleanDisplayName) errs.displayName = 'Enter a username or display name.'
     else if (cleanDisplayName.length > 50) errs.displayName = 'Display name must be 50 characters or fewer.'
     if (password.length < 8) errs.password = 'Password must be at least 8 characters.'
+    if (needsCode && !cleanSignupCode) errs.signupCode = 'Enter the researcher access code.'
     setFieldErrors(errs)
     return Object.keys(errs).length === 0
   }
@@ -113,6 +138,7 @@ export default function RegisterPage() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
     setApiError(null)
+    setCodeRejected(false)
     if (!validate()) return
     setSubmitting(true)
     try {
@@ -123,14 +149,19 @@ export default function RegisterPage() {
           handle: cleanHandle,
           displayName: cleanDisplayName,
           accountType,
+          researcherSignupCode: needsCode ? cleanSignupCode : undefined,
         },
         { accountType, participantId: cleanParticipantId || undefined, contactAgain },
       )
       // AuthContext now has the user — the <Navigate> above takes over.
     } catch (err) {
-      // e.g. 409 CONFLICT: "Email or handle already taken"
+      // e.g. 409 CONFLICT: "Email or handle already taken"; 403 FORBIDDEN: researcher signup closed / bad code
       setApiError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
       setSubmitting(false)
+      if (err instanceof ApiError && err.status === 403 && needsCode) {
+        setCodeRejected(true)
+        codeInputRef.current?.focus()
+      }
     }
   }
 
@@ -176,8 +207,9 @@ export default function RegisterPage() {
                 type="button"
                 className={accountType === 'researcher' ? 'chip active' : 'chip'}
                 aria-pressed={accountType === 'researcher'}
-                onClick={() => setAccountType('researcher')}
-                disabled={submitting}
+                aria-describedby={researcherClosed ? 'reg-researcher-closed' : undefined}
+                onClick={() => setChosenType('researcher')}
+                disabled={submitting || researcherClosed}
               >
                 Researcher
               </button>
@@ -185,12 +217,18 @@ export default function RegisterPage() {
                 type="button"
                 className={accountType === 'participant' ? 'chip active' : 'chip'}
                 aria-pressed={accountType === 'participant'}
-                onClick={() => setAccountType('participant')}
+                onClick={() => setChosenType('participant')}
                 disabled={submitting}
               >
                 Participant
               </button>
             </div>
+            {researcherClosed && (
+              <p id="reg-researcher-closed" className="muted" style={{ fontSize: 12 }}>
+                Researcher registration is disabled on this server. Ask an administrator to create your researcher
+                account; participants can still sign up.
+              </p>
+            )}
           </fieldset>
 
           <div className="field">
@@ -239,29 +277,59 @@ export default function RegisterPage() {
               </label>
             </>
           ) : (
-            <div className="field">
-              <label htmlFor="reg-handle">Researcher handle</label>
-              <div style={{ position: 'relative' }}>
-                <span
-                  aria-hidden="true"
-                  style={{ position: 'absolute', left: 12, top: 0, lineHeight: '40px', color: 'var(--text-2)' }}
-                >
-                  @
-                </span>
-                <input
-                  id="reg-handle"
-                  className="input"
-                  type="text"
-                  autoComplete="username"
-                  placeholder="your_lab"
-                  style={{ paddingLeft: 28 }}
-                  value={handle}
-                  onChange={(e) => setHandle(e.target.value)}
-                  disabled={submitting}
-                />
+            <>
+              <div className="field">
+                <label htmlFor="reg-handle">Researcher handle</label>
+                <div style={{ position: 'relative' }}>
+                  <span
+                    aria-hidden="true"
+                    style={{ position: 'absolute', left: 12, top: 0, lineHeight: '40px', color: 'var(--text-2)' }}
+                  >
+                    @
+                  </span>
+                  <input
+                    id="reg-handle"
+                    className="input"
+                    type="text"
+                    autoComplete="username"
+                    placeholder="your_lab"
+                    style={{ paddingLeft: 28 }}
+                    value={handle}
+                    onChange={(e) => setHandle(e.target.value)}
+                    disabled={submitting}
+                  />
+                </div>
+                {fieldErrors.handle && <div className="form-error">{fieldErrors.handle}</div>}
               </div>
-              {fieldErrors.handle && <div className="form-error">{fieldErrors.handle}</div>}
-            </div>
+              {needsCode && (
+                <div className="field">
+                  <label htmlFor="reg-code">Researcher access code</label>
+                  <input
+                    id="reg-code"
+                    ref={codeInputRef}
+                    className="input"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={signupCode}
+                    onChange={(e) => {
+                      setSignupCode(e.target.value)
+                      setCodeRejected(false)
+                    }}
+                    disabled={submitting}
+                    aria-invalid={Boolean(fieldErrors.signupCode) || codeRejected}
+                    aria-describedby={fieldErrors.signupCode ? 'reg-code-error' : 'reg-code-hint'}
+                  />
+                  {fieldErrors.signupCode ? (
+                    <div id="reg-code-error" className="form-error">{fieldErrors.signupCode}</div>
+                  ) : (
+                    <div id="reg-code-hint" className="muted" style={{ fontSize: 12 }}>
+                      Researcher accounts on this server require an access code from its administrator.
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           <div className="field">
@@ -308,7 +376,7 @@ export default function RegisterPage() {
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={submitting}
+            disabled={submitting || (accountType === 'researcher' && signupMode === null)}
             style={{ width: '100%', marginTop: 8 }}
           >
             {submitting ? 'Creating account…' : 'Create account'}

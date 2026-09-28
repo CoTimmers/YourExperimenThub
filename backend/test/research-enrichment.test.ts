@@ -1,0 +1,223 @@
+import type { FastifyInstance } from 'fastify';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
+import { experimentDraft, jsonResponse, type ExperimentDraft } from './helpers/research.js';
+
+type Summary = {
+  scanned: number;
+  enriched: number;
+  partial: number;
+  skipped: number;
+  failed: number;
+  remaining: number;
+};
+
+describe('research video enrichment', () => {
+  let app: FastifyInstance;
+  let owner: TestUser;
+  let prisma: typeof import('../src/lib/prisma.js')['prisma'];
+  let enrichment: typeof import('../src/modules/research/enrichment.js');
+
+  beforeAll(async () => {
+    app = await buildTestApp();
+    owner = await createTestUser({ accountType: 'researcher' });
+    ({ prisma } = await import('../src/lib/prisma.js'));
+    enrichment = await import('../src/modules/research/enrichment.js');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  function stubOembed() {
+    const fetchMock = vi.fn(async (url: string) => {
+      const videoId = new URL(new URL(url).searchParams.get('url')!).searchParams.get('v');
+      return jsonResponse({ title: `Title ${videoId}`, author_name: `Channel ${videoId}`, thumbnail_url: '' });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  /**
+   * Inserts the experiment and its pending YouTube rows directly: the PUT route
+   * starts a background enrichment batch after every save, which would race
+   * the batches these tests measure.
+   */
+  async function pendingExperiment(videoCount: number): Promise<ExperimentDraft> {
+    const draft = experimentDraft();
+    const now = new Date();
+    await prisma.researchExperiment.create({
+      data: {
+        id: draft.id,
+        ownerId: owner.id,
+        code: draft.code,
+        name: draft.name,
+        status: 'draft',
+        datasetMode: 'platform',
+        datasetName: 'Dataset',
+        videoFormat: 'long',
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    await prisma.researchExperimentVideo.createMany({
+      data: Array.from({ length: videoCount }, (_, index) => ({
+        experimentId: draft.id,
+        videoId: `youtube:vid${String(index).padStart(3, '0')}`,
+        source: 'youtube',
+        sourceId: `vid${String(index).padStart(3, '0')}`,
+        title: '',
+        url: `https://www.youtube.com/watch?v=vid${String(index).padStart(3, '0')}`,
+        thumbnailUrl: '',
+        datasetName: 'Dataset',
+        position: index,
+        playable: true,
+        enrichmentStatus: 'pending',
+      })),
+    });
+    return draft;
+  }
+
+  function enrich(id: string, body: Record<string, unknown>) {
+    return app.inject({
+      method: 'POST',
+      url: `/api/v1/research/experiments/${id}/videos/enrich`,
+      headers: owner.headers,
+      payload: body,
+    });
+  }
+
+  it('processes bounded batches, reports remaining, and force re-marks every video', async () => {
+    const fetchMock = stubOembed();
+    const draft = await pendingExperiment(30);
+
+    const first = await enrich(draft.id, { limit: 10 });
+    expect(first.statusCode).toBe(200);
+    const firstSummary = first.json().summary as Summary;
+    expect(firstSummary).toMatchObject({ scanned: 10, partial: 10, failed: 0, remaining: 20 });
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+    expect((first.json().database.videos as unknown[]).length).toBe(30);
+
+    const tooLarge = await enrich(draft.id, { limit: 26 });
+    expect(tooLarge.statusCode).toBe(400);
+
+    let remaining = firstSummary.remaining;
+    let rounds = 0;
+    while (remaining > 0 && rounds < 5) {
+      const response = await enrich(draft.id, { limit: 10 });
+      const summary = response.json().summary as Summary;
+      expect(summary.scanned).toBeGreaterThan(0);
+      remaining = summary.remaining;
+      rounds += 1;
+    }
+    expect(remaining).toBe(0);
+    expect(rounds).toBe(2);
+    const statuses = await prisma.researchExperimentVideo.groupBy({
+      by: ['enrichmentStatus'],
+      where: { experimentId: draft.id },
+      _count: true,
+    });
+    expect(statuses).toEqual([{ enrichmentStatus: 'partial', _count: 30 }]);
+    const enrichedRow = await prisma.researchExperimentVideo.findFirstOrThrow({ where: { experimentId: draft.id } });
+    expect(enrichedRow.title).toMatch(/^Title vid/);
+    expect(enrichedRow.enrichmentClaimId).toBe('');
+
+    const idle = await enrich(draft.id, {});
+    expect(idle.json().summary).toMatchObject({ scanned: 0, remaining: 0 });
+
+    const forced = await enrich(draft.id, { force: true, limit: 25 });
+    expect(forced.json().summary).toMatchObject({ scanned: 25, remaining: 5 });
+    const again = await enrich(draft.id, { limit: 25 });
+    expect(again.json().summary).toMatchObject({ scanned: 5, remaining: 0 });
+  });
+
+  it('claims rows so concurrent workers never enrich the same video, and recovers stale claims', async () => {
+    const fetchMock = stubOembed();
+    const draft = await pendingExperiment(6);
+    await prisma.researchExperimentVideo.update({
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid000' } },
+      data: { enrichmentStatus: 'enriching', enrichmentClaimId: 'other-replica', enrichmentClaimedAt: new Date() },
+    });
+    await prisma.researchExperimentVideo.update({
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid001' } },
+      data: {
+        enrichmentStatus: 'enriching',
+        enrichmentClaimId: 'dead-replica',
+        enrichmentClaimedAt: new Date(Date.now() - enrichment.ENRICHMENT_CLAIM_STALE_MS - 1_000),
+      },
+    });
+
+    const [a, b] = await Promise.all([
+      enrichment.enrichResearchExperimentVideos(draft.id, { limit: 25, inFlightWaitMs: 0 }),
+      enrichment.enrichResearchExperimentVideos(draft.id, { limit: 25, inFlightWaitMs: 0 }),
+    ]);
+    // Five claimable rows (four pending + one stale claim); the live claim is
+    // untouched and still counts as outstanding once both batches are done.
+    expect(a.scanned + b.scanned).toBe(5);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    const after = await enrichment.enrichResearchExperimentVideos(draft.id, { limit: 25, inFlightWaitMs: 0 });
+    expect(after).toMatchObject({ scanned: 0, remaining: 1 });
+    const live = await prisma.researchExperimentVideo.findUniqueOrThrow({
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid000' } },
+    });
+    expect(live).toMatchObject({ enrichmentStatus: 'enriching', enrichmentClaimId: 'other-replica' });
+    const recovered = await prisma.researchExperimentVideo.findUniqueOrThrow({
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid001' } },
+    });
+    expect(recovered).toMatchObject({ enrichmentStatus: 'partial', enrichmentClaimId: '' });
+  });
+
+  it('waits for batches held by another claimant instead of reporting nothing to do', async () => {
+    stubOembed();
+    const draft = await pendingExperiment(2);
+    await prisma.researchExperimentVideo.updateMany({
+      where: { experimentId: draft.id },
+      data: { enrichmentStatus: 'enriching', enrichmentClaimId: 'save-batch', enrichmentClaimedAt: new Date() },
+    });
+    // The other claimant (e.g. the batch started by a save) finishes shortly.
+    // (Prisma queries are lazy: the update only runs once it is then'ed.)
+    const finisher = setTimeout(() => {
+      prisma.researchExperimentVideo.updateMany({
+        where: { experimentId: draft.id, enrichmentClaimId: 'save-batch' },
+        data: { enrichmentStatus: 'partial', enrichmentClaimId: '', enrichmentClaimedAt: null, title: 'Done' },
+      }).then(() => undefined, () => undefined);
+    }, 1_200);
+
+    const response = await enrich(draft.id, {});
+    clearTimeout(finisher);
+    expect(response.statusCode).toBe(200);
+    expect(response.json().summary).toMatchObject({ scanned: 0, remaining: 0 });
+    const videos = response.json().database.videos as Array<{ enrichmentStatus: string }>;
+    expect(videos.map((video) => video.enrichmentStatus)).toEqual(['partial', 'partial']);
+  });
+
+  it('records failures per row and the global worker shares the claim logic', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ error: 'nope' }, 500));
+    vi.stubGlobal('fetch', fetchMock);
+    const draft = await pendingExperiment(3);
+
+    const summary = await enrichment.enrichPendingResearchVideos({ limit: 2 });
+    expect(summary.scanned).toBe(2);
+    expect(summary.failed).toBe(2);
+    expect(summary.remaining).toBeGreaterThanOrEqual(1);
+    const failedRows = await prisma.researchExperimentVideo.findMany({
+      where: { experimentId: draft.id, enrichmentStatus: 'error' },
+    });
+    expect(failedRows).toHaveLength(2);
+    expect(failedRows[0]!.enrichmentError).toMatch(/HTTP 500/);
+    expect(failedRows[0]!.enrichmentClaimId).toBe('');
+
+    const stranger = await createTestUser({ accountType: 'researcher' });
+    const hidden = await app.inject({
+      method: 'POST',
+      url: `/api/v1/research/experiments/${draft.id}/videos/enrich`,
+      headers: stranger.headers,
+      payload: {},
+    });
+    expect(hidden.statusCode).toBe(404);
+  });
+});

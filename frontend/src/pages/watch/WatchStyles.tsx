@@ -26,11 +26,13 @@ const css = `
 .watch-pill > button:hover{background:var(--bg-hover);}
 .watch-pill__sep{width:1px;background:var(--border);margin:6px 0;}
 
-.watch-desc{margin-top:16px;padding:12px;background:var(--bg-raised);border-radius:var(--radius);font-size:14px;}
+.watch-desc{position:relative;margin-top:16px;padding:12px;background:var(--bg-raised);border-radius:var(--radius);font-size:14px;}
 .watch-desc--collapsed{cursor:pointer;}
 .watch-desc--collapsed:hover{background:var(--bg-hover);}
+/* Collapsed: stretch the toggle's hit area over the whole box; tags stay clickable above it. */
+.watch-desc--collapsed .watch-desc__toggle::after{content:"";position:absolute;inset:0;}
 .watch-desc__meta{font-weight:500;margin-bottom:6px;}
-.watch-desc__tag{color:var(--link);margin-left:8px;}
+.watch-desc__tag{position:relative;z-index:1;color:var(--link);margin-left:8px;}
 .watch-desc__tag:hover{text-decoration:underline;}
 .watch-desc__text{white-space:pre-wrap;overflow-wrap:anywhere;}
 .watch-desc__text--clamped{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}

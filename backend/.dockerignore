@@ -12,3 +12,4 @@ prisma/schema.postgres.prisma
 !.env.example
 npm-debug.log*
 .DS_Store
+prisma/postgres/schema.prisma

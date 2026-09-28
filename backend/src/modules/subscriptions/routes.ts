@@ -2,22 +2,20 @@ import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
-import { isTest } from '../../config.js';
 import { badRequest, notFound } from '../../lib/errors.js';
-import { clampLimit, decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import { clampLimit, cursorDate, decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import { mutationLimit } from '../../lib/rate-limits.js';
+import { HandleParamsSchema, ListQuerySchema } from '../../lib/schemas.js';
+import { CARD_OWNER_SELECT } from '../../lib/videos.js';
 import { toVideoCard } from '../videos/serialize.js';
-import { cursorDate, HandleParamsSchema, ListQuerySchema, VIDEO_OWNER_SELECT } from '../channels/routes.js';
 
 const SubscribeSchema = z.object({ subscribed: z.boolean() });
-
-// Contract: mutations are limited to 60/min/user (per replica); off in tests.
-const writeLimit = isTest ? {} : { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } };
 
 export default async function subscriptionRoutes(app: FastifyInstance) {
   // PUT is idempotent set-to-desired-state; the counter moves only when the
   // subscription row actually changes, atomically in the same transaction
   // (event row first, counter update last — never read-modify-write).
-  app.put('/subscriptions/:handle', { ...writeLimit, preHandler: [app.authenticate] }, async (req) => {
+  app.put('/subscriptions/:handle', { ...mutationLimit, preHandler: [app.authenticate] }, async (req) => {
     const { handle } = HandleParamsSchema.parse(req.params);
     const { subscribed: wanted } = SubscribeSchema.parse(req.body);
     const me = req.user!.id;
@@ -111,6 +109,8 @@ export default async function subscriptionRoutes(app: FastifyInstance) {
     const query = ListQuerySchema.parse(req.query);
     const limit = clampLimit(query.limit);
     const cur = decodeCursor(query.cursor);
+    // Validate the cursor before the empty-subscriptions shortcut below.
+    const before = cur ? cursorDate(cur.v) : null;
 
     const subs = await prisma.subscription.findMany({
       where: { subscriberId: req.user!.id },
@@ -122,18 +122,18 @@ export default async function subscriptionRoutes(app: FastifyInstance) {
       where: {
         ownerId: { in: subs.map((s) => s.channelId) },
         visibility: 'public',
-        ...(cur
+        ...(cur && before
           ? {
               OR: [
-                { publishedAt: { lt: cursorDate(cur.v) } },
-                { publishedAt: cursorDate(cur.v), id: { lt: cur.id } },
+                { publishedAt: { lt: before } },
+                { publishedAt: before, id: { lt: cur.id } },
               ],
             }
           : {}),
       },
       orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
-      include: { owner: { select: VIDEO_OWNER_SELECT } },
+      include: { owner: { select: CARD_OWNER_SELECT } },
     });
 
     const page = rows.slice(0, limit);

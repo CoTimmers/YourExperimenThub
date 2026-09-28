@@ -685,6 +685,8 @@ _THREAD_CAP_ENV_VARS = (
     "NUMEXPR_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
 )
+# Public alias: main.py keeps exactly these when it scrubs the environment.
+THREAD_CAP_ENV_VARS = _THREAD_CAP_ENV_VARS
 
 
 def _imported_modules(tree: ast.Module) -> list[str]:
@@ -797,6 +799,9 @@ def _set_worker_limits(stage_wall_seconds: float) -> None:
         (getattr(resource, "RLIMIT_FSIZE", None), 1 * 1024 * 1024, 1 * 1024 * 1024),
         # 64 (was 16): lazy scipy/numpy submodule imports need file headroom.
         (getattr(resource, "RLIMIT_NOFILE", None), 64, 64),
+        # No core dumps: a crashing child must not write its memory (which
+        # holds the candidate/interaction rows) anywhere.
+        (getattr(resource, "RLIMIT_CORE", None), 0, 0),
     )
     for resource_id, soft, hard in limits:
         if resource_id is None:
@@ -807,9 +812,21 @@ def _set_worker_limits(stage_wall_seconds: float) -> None:
             pass
 
 
+MAX_WORKER_ERROR_CHARS = 2_000
+# Upper bound for one child->parent report.  500 rows x a 2,000-char error is
+# ~1 MB; anything near the cap is not a legitimate report.
+MAX_WORKER_MESSAGE_BYTES = 4 * 1024 * 1024
+
+
 def _short_error(error: BaseException) -> str:
     message = str(error).strip() or type(error).__name__
-    return f"{type(error).__name__}: {message}"[:2_000]
+    return f"{type(error).__name__}: {message}"[:MAX_WORKER_ERROR_CHARS]
+
+
+def _encode_worker_report(report: dict[str, Any]) -> bytes:
+    """Child side of the IPC: JSON, never pickle.  ensure_ascii (the default)
+    also keeps lone surrogates in error strings representable."""
+    return json.dumps(report, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def _is_numpy_bool(value: Any) -> bool:
@@ -920,10 +937,10 @@ def _sandbox_worker(
                     results.append({"value": numeric_value})
             except BaseException as error:  # child process must report per-item failures
                 results.append({"error": _short_error(error)})
-        connection.send({"results": results})
+        connection.send_bytes(_encode_worker_report({"results": results}))
     except BaseException as error:
         try:
-            connection.send({"error": _short_error(error)})
+            connection.send_bytes(_encode_worker_report({"error": _short_error(error)}))
         except BaseException:
             pass
     finally:
@@ -934,6 +951,69 @@ def _sandbox_worker(
 class FilterBatchResult:
     results: list[dict[str, Any]]
     error: str | None = None
+
+
+def _decode_worker_report(raw_report: bytes, stage: str, expected_rows: int) -> FilterBatchResult:
+    """Parent side of the IPC.  The bytes were produced by the process that ran
+    untrusted code, so a sandbox escape there must not become code execution
+    here: JSON only (a pickle is just malformed JSON), bounded size, and an
+    exact shape — ``{"error": str}`` or ``{"results": [{"value": bool|finite
+    number} | {"error": str}, ...]}`` with one entry per row.  Anything else is
+    reported as an invalid result and discarded."""
+    invalid = FilterBatchResult([], "The filter worker returned an invalid result.")
+    if len(raw_report) > MAX_WORKER_MESSAGE_BYTES:
+        return FilterBatchResult([], "The filter worker sent an oversized report.")
+    try:
+        report = json.loads(raw_report.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return invalid
+    if not isinstance(report, dict) or len(report) != 1:
+        return invalid
+    if "error" in report:
+        error = report["error"]
+        if not isinstance(error, str) or not error:
+            return invalid
+        return FilterBatchResult([], error[:MAX_WORKER_ERROR_CHARS])
+    results = report.get("results")
+    if not isinstance(results, list) or len(results) != expected_rows:
+        return invalid
+    validated: list[dict[str, Any]] = []
+    for row in results:
+        if not isinstance(row, dict) or len(row) != 1:
+            return invalid
+        if "error" in row:
+            if not isinstance(row["error"], str) or not row["error"]:
+                return invalid
+            validated.append({"error": row["error"][:MAX_WORKER_ERROR_CHARS]})
+            continue
+        if "value" not in row:
+            return invalid
+        value = row["value"]
+        if stage == "pre":
+            if not isinstance(value, bool):
+                return invalid
+            validated.append({"value": value})
+            continue
+        # json.loads accepts NaN/Infinity literals, hence the finiteness check.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return invalid
+        number = float(value)
+        if not math.isfinite(number):
+            return invalid
+        validated.append({"value": number})
+    return FilterBatchResult(validated)
+
+
+def _receive_worker_report(connection: Connection, stage: str, expected_rows: int) -> FilterBatchResult:
+    """Read one bounded report from the child.  ``recv_bytes(maxlength=...)``
+    rejects an oversized message from its length header without reading the
+    payload (and never unpickles anything).  EOFError — the child died without
+    reporting — propagates so the caller can inspect the exit code."""
+    try:
+        raw_report = connection.recv_bytes(maxlength=MAX_WORKER_MESSAGE_BYTES)
+    except OSError:
+        return FilterBatchResult([], "The filter worker sent an oversized report.")
+    return _decode_worker_report(raw_report, stage, expected_rows)
 
 
 def evaluate_filter_batch(
@@ -976,7 +1056,7 @@ def evaluate_filter_batch(
         child_connection.close()
         if parent_connection.poll(poll_timeout):
             try:
-                message = parent_connection.recv()
+                report = _receive_worker_report(parent_connection, stage, len(rows))
             except EOFError:
                 # The child exited without reporting: a kernel resource limit
                 # (SIGXCPU from the CPU cap, or the memory cap) killed it
@@ -992,12 +1072,7 @@ def evaluate_filter_batch(
                     f"The filter worker was stopped by its resource limits (exit code {exit_code}).",
                 )
             process.join(timeout=0.1)
-            if isinstance(message, dict) and isinstance(message.get("error"), str):
-                return FilterBatchResult([], message["error"])
-            results = message.get("results") if isinstance(message, dict) else None
-            if not isinstance(results, list) or len(results) != len(rows):
-                return FilterBatchResult([], "The filter worker returned an invalid result.")
-            return FilterBatchResult(results)
+            return report
         process.terminate()
         process.join(timeout=0.2)
         if process.is_alive() and hasattr(process, "kill"):

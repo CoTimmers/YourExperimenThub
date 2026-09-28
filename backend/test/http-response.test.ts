@@ -75,4 +75,37 @@ describe('bounded external HTTP response reader', () => {
   it('rejects invalid limits before consuming a response', async () => {
     await expect(readExternalResponseText(new Response('body'), 0)).rejects.toBeInstanceOf(RangeError);
   });
+
+  describe('Response-like objects without a stream body', () => {
+    const double = (text: string) => ({
+      headers: new Headers(),
+      text: async () => text,
+      json: async () => JSON.parse(text) as unknown,
+    }) as unknown as Response;
+
+    it('reads them through text()/json() and still enforces the limit', async () => {
+      await expect(readExternalResponseJson(double('{"ok":true}'), 64)).resolves.toEqual({ ok: true });
+      await expect(readExternalResponseText(double('hello'), 64)).resolves.toBe('hello');
+      await expect(readExternalResponseTextPrefix(double('abcdefgh'), 4)).resolves.toBe('abcd');
+      await expect(readExternalResponseText(double('x'.repeat(65)), 64)).rejects.toBeInstanceOf(
+        ExternalResponseTooLargeError,
+      );
+      await expect(readExternalResponseJson(double(JSON.stringify({ big: 'x'.repeat(65) })), 64)).rejects.toBeInstanceOf(
+        ExternalResponseTooLargeError,
+      );
+    });
+
+    it('treats them as empty when readNonStreamingBody is disabled', async () => {
+      const options = { readNonStreamingBody: false };
+      await expect(readExternalResponseText(double('hello'), 64, options)).resolves.toBe('');
+      await expect(readExternalResponseTextPrefix(double('hello'), 64, options)).resolves.toBe('');
+      await expect(readExternalResponseJson(double('{"ok":true}'), 64, options)).rejects.toBeInstanceOf(SyntaxError);
+    });
+
+    it('does not affect native responses, which always stream', async () => {
+      await expect(readExternalResponseText(new Response('native'), 64, { readNonStreamingBody: false })).resolves.toBe(
+        'native',
+      );
+    });
+  });
 });

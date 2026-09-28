@@ -1,5 +1,11 @@
-FROM python:3.12-slim
+# Pinned to a patch release on purpose: the sandbox's safety depends on the
+# exact stdlib/numpy attribute surface (see test_sandbox_surface.py). Bump the
+# tag deliberately, re-run the recommender tests, review any surface drift.
+FROM python:3.12.14-slim
 
+# HOST=0.0.0.0 is explicit here because main.py defaults to loopback: inside
+# this container the API reaches the service over the internal network, and the
+# container (non-root, read-only, no egress) is the boundary.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
@@ -17,9 +23,10 @@ ENV OPENBLAS_NUM_THREADS=1 \
 WORKDIR /app
 
 # Install the allowlisted scientific stack first so source-only edits reuse
-# the cached dependency layer.
+# the cached dependency layer. --require-hashes: only the exact, reviewed
+# artifacts listed in requirements.txt are accepted.
 COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
 
 COPY main.py /app/main.py
 COPY research_pipeline.py /app/research_pipeline.py

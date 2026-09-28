@@ -3,15 +3,28 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => {
   const storedInteractions: Array<Record<string, unknown>> = [];
   const storedLlmCalls: Array<Record<string, unknown>> = [];
+  // Lease-conditioned experiment writes; the run state they persist is
+  // captured so tests can assert the terminal status.
+  const experimentUpdateMany = vi.fn(async () => ({ count: 1 }));
   const tx = {
+    researchExperiment: { updateMany: experimentUpdateMany },
     researchExperimentUser: { upsert: vi.fn() },
     researchExperimentInteraction: {
-      create: vi.fn(({ data }: { data: Record<string, unknown> }) => {
-        storedInteractions.push(data);
-        return data;
+      deleteMany: vi.fn(async () => ({ count: 0 })),
+      createMany: vi.fn(({ data }: { data: Array<Record<string, unknown>> }) => {
+        storedInteractions.push(...data);
+        return { count: data.length };
       }),
     },
-    researchExperimentQuestionnaireResponse: { upsert: vi.fn() },
+    researchExperimentQuestionnaireResponse: {
+      deleteMany: vi.fn(async () => ({ count: 0 })),
+      upsert: vi.fn(),
+    },
+    researchExperimentSyntheticLlmCall: {
+      deleteMany: vi.fn(async () => ({ count: 0 })),
+      // Persona results mark their audit rows `persisted` inside the same transaction.
+      updateMany: vi.fn(async () => ({ count: 0 })),
+    },
   };
   return {
     experiment: null as Record<string, unknown> | null,
@@ -21,12 +34,16 @@ const mocks = vi.hoisted(() => {
     prisma: {
       researchExperiment: {
         findUnique: vi.fn(async () => mocks.experiment),
-        update: vi.fn(async () => ({})),
+        updateMany: experimentUpdateMany,
       },
       researchExperimentInteraction: { deleteMany: vi.fn(async () => ({ count: 0 })) },
       researchExperimentQuestionnaireResponse: { deleteMany: vi.fn(async () => ({ count: 0 })) },
+      researchExperimentRankingEvent: {
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => data),
+      },
       researchExperimentSyntheticLlmCall: {
         deleteMany: vi.fn(async () => ({ count: 0 })),
+        updateMany: vi.fn(async () => ({ count: 0 })),
         create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
           storedLlmCalls.push(data);
           return data;
@@ -50,7 +67,7 @@ const mocks = vi.hoisted(() => {
           : (input as (client: typeof tx) => Promise<unknown>)(tx)
       )),
     },
-    enrich: vi.fn(async () => ({ scanned: 0, enriched: 0, partial: 0, skipped: 0, failed: 0 })),
+    enrich: vi.fn(async () => undefined),
     rankExperimentWithPython: vi.fn(async (request: {
       limit: number;
       candidates: Array<{ videoId: string }>;
@@ -62,7 +79,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('../src/lib/prisma.js', () => ({ prisma: mocks.prisma }));
 vi.mock('../src/modules/research/enrichment.js', () => ({
-  enrichResearchExperimentVideos: mocks.enrich,
+  enrichAllResearchExperimentVideos: mocks.enrich,
 }));
 // Partial mock: published-algorithms.ts (in this import graph) needs the
 // module's real constants; only the network-bound ranker is stubbed.
@@ -73,6 +90,7 @@ vi.mock('../src/modules/research/python-filter-client.js', async (importOriginal
   rankExperimentWithPython: mocks.rankExperimentWithPython,
 }));
 
+import { PythonRecommenderClientError } from '../src/modules/research/python-filter-client.js';
 import { runSyntheticParticipants } from '../src/modules/research/synthetic-runner.js';
 
 const SYSTEM_PROMPT = `System role:
@@ -168,6 +186,7 @@ function experiment(overrides: Record<string, unknown>) {
     warmupVideoIds: '',
     warmupMinWatchSeconds: 5,
     endFormEnabled: false,
+    questions: '[]',
     videos: [researchVideo('video-1', 'First', 1), researchVideo('video-2', 'Second', 2)],
     interactions: [],
     algorithms: JSON.stringify(['popularity']),
@@ -222,18 +241,51 @@ describe('synthetic runner prompt integration', () => {
     mocks.rankExperimentWithPython.mockRejectedValueOnce(new Error('service offline'));
     const fetchMock = openRouterResponses([]);
 
-    await expect(runSyntheticParticipants('experiment-1', 'test-key', logger)).rejects.toThrow(
+    await expect(runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1')).rejects.toThrow(
       /Python ranking failed.*service offline.*algorithm and filters were not bypassed/i,
     );
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.rankExperimentWithPython).toHaveBeenCalledTimes(1);
-    expect(mocks.prisma.researchExperiment.update).toHaveBeenLastCalledWith(expect.objectContaining({
+    expect(mocks.prisma.researchExperimentRankingEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        source: 'synthetic',
+        outcome: 'fallback',
+        reason: 'unavailable',
+        participantId: 'synthetic-persona-1-run-1',
+        candidateCount: 2,
+        returnedCount: 0,
+      }),
+    }));
+    expect(mocks.prisma.researchExperiment.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ syntheticRunLeaseId: 'lease-1' }),
       data: expect.objectContaining({
         syntheticRunStatus: 'failed',
         syntheticRunError: expect.stringMatching(/algorithm and filters were not bypassed/i),
       }),
     }));
+  });
+
+  it('retries a busy recommender with backoff before ranking', async () => {
+    mocks.experiment = experiment({
+      experimentPurpose: 'recommender',
+      feedbackTypes: JSON.stringify(['clicks']),
+      interactionDepth: 1,
+    });
+    mocks.rankExperimentWithPython.mockRejectedValueOnce(
+      new PythonRecommenderClientError('busy', 'The Python recommender is busy', 'req-1', 10),
+    );
+    openRouterResponses([{ videoId: 'video-1', justification: 'After the retry.' }]);
+
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
+
+    expect(mocks.rankExperimentWithPython).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ attempts: 1 }),
+      'Python recommender busy; synthetic ranking will retry',
+    );
+    expect(mocks.prisma.researchExperimentRankingEvent.create).toHaveBeenCalledTimes(1);
+    expect(mocks.storedInteractions.map((row) => row.eventType)).toEqual(['impression', 'click']);
   });
 
   it('passes saved custom Python into synthetic ranking and uses only returned IDs', async () => {
@@ -255,8 +307,11 @@ describe('synthetic runner prompt integration', () => {
       { videoId: 'video-2', justification: 'Only eligible item.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
+    expect(mocks.prisma.researchExperimentRankingEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ source: 'synthetic', outcome: 'python', reason: '', returnedCount: 1 }),
+    }));
     expect(mocks.rankExperimentWithPython).toHaveBeenCalledWith(expect.objectContaining({
       experimentId: 'experiment-1',
       participantId: 'synthetic-persona-1-run-1',
@@ -288,7 +343,7 @@ describe('synthetic runner prompt integration', () => {
       { videoId: 'video-1', justification: 'Best Python score.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(mocks.rankExperimentWithPython).toHaveBeenCalledWith(expect.objectContaining({
       algorithmId: 'researcher-score',
@@ -317,7 +372,7 @@ describe('synthetic runner prompt integration', () => {
       { videoId: 'video-1', justification: 'Second arm choice.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(mocks.rankExperimentWithPython.mock.calls.map((call) => call[0].algorithmId))
       .toEqual(['recency', 'popularity']);
@@ -355,7 +410,7 @@ describe('synthetic runner prompt integration', () => {
       { videoId: 'video-3', justification: 'Best filtered option.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     const request = mocks.rankExperimentWithPython.mock.calls[0]![0] as unknown as {
       sourceVideoId?: string;
@@ -405,13 +460,13 @@ describe('synthetic runner prompt integration', () => {
     });
     const fetchMock = openRouterResponses([]);
 
-    await expect(runSyntheticParticipants('experiment-1', 'test-key', logger)).rejects.toThrow(
+    await expect(runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1')).rejects.toThrow(
       /supports at most 500 synthetic candidates.*has 501/i,
     );
 
     expect(mocks.rankExperimentWithPython).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(mocks.prisma.researchExperiment.update).toHaveBeenLastCalledWith(expect.objectContaining({
+    expect(mocks.prisma.researchExperiment.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         syntheticRunStatus: 'failed',
         syntheticRunError: expect.stringMatching(/at most 500 synthetic candidates/i),
@@ -441,7 +496,7 @@ describe('synthetic runner prompt integration', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(mocks.storedLlmCalls[0]).toMatchObject({ status: 'completed' });
   });
@@ -453,7 +508,7 @@ describe('synthetic runner prompt integration', () => {
       { rating: 2, rationale: 'Poor fit.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(mocks.enrich.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.prisma.researchExperiment.findUnique.mock.invocationCallOrder[0]!,
@@ -500,7 +555,7 @@ describe('synthetic runner prompt integration', () => {
       } as Response);
     vi.stubGlobal('fetch', fetchMock);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const requestBody = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body));
@@ -543,7 +598,7 @@ describe('synthetic runner prompt integration', () => {
       } as Response);
     vi.stubGlobal('fetch', fetchMock);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const excludedProviderRequest = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body));
@@ -552,6 +607,63 @@ describe('synthetic runner prompt integration', () => {
     expect(restoredProviderRequest.provider).toEqual({ allow_fallbacks: true, sort: 'throughput' });
     expect(mocks.storedLlmCalls).toHaveLength(1);
     expect(mocks.storedLlmCalls[0]).toMatchObject({ status: 'completed' });
+  });
+
+  it('retries connection-level failures within the same attempt budget', async () => {
+    mocks.experiment = experiment({
+      interactionDepth: 1,
+      videos: [researchVideo('video-1', 'First', 1)],
+    });
+    const networkError = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+    });
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(networkError)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ choices: [{ message: { content: JSON.stringify({ rating: 5, rationale: 'Recovered.' }) } }] }),
+        text: async () => '',
+      } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mocks.storedLlmCalls[0]).toMatchObject({ status: 'completed' });
+    expect(mocks.storedInteractions.map((row) => row.eventType)).toEqual(['rating']);
+  }, 15_000);
+
+  it('never sends more than eight requests, counting provider-selection retries', async () => {
+    mocks.experiment = experiment({
+      interactionDepth: 1,
+      videos: [researchVideo('video-1', 'First', 1)],
+    });
+    const overloaded = () => ({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'Retry-After': '0.001' }),
+      text: async () => '{"error":{"message":"engine_overloaded","metadata":{"provider_name":"DeepInfra"}}}',
+    } as Response);
+    const allIgnored = () => ({
+      ok: false,
+      status: 404,
+      headers: new Headers(),
+      text: async () => '{"error":{"message":"All providers have been ignored.","code":404}}',
+    } as Response);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(overloaded())
+      .mockResolvedValueOnce(allIgnored())
+      .mockResolvedValue(overloaded());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1')).rejects.toThrow(
+      /OpenRouter returned 429 after 8 attempts/,
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+    expect(mocks.storedLlmCalls[0]).toMatchObject({ status: 'failed' });
   });
 
   it('retries a provider request that times out', async () => {
@@ -570,7 +682,7 @@ describe('synthetic runner prompt integration', () => {
       } as Response);
     vi.stubGlobal('fetch', fetchMock);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(mocks.storedLlmCalls).toHaveLength(1);
@@ -589,7 +701,7 @@ describe('synthetic runner prompt integration', () => {
       { rating: 5, rationale: 'Strong match.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const choicePrompt = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).messages[1].content as string;
@@ -618,7 +730,7 @@ describe('synthetic runner prompt integration', () => {
       { videoId: 'video-1', justification: 'Best match.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(mocks.rankExperimentWithPython).toHaveBeenCalledTimes(1);
@@ -642,7 +754,7 @@ describe('synthetic runner prompt integration', () => {
       { videoId: 'video-2', justification: 'Best listed match.' },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const retryPrompt = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)).messages[1].content as string;
@@ -673,7 +785,7 @@ describe('synthetic runner prompt integration', () => {
       justification: 'No item matches.',
     })));
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(mocks.storedInteractions.filter((row) => row.eventType === 'no_interesting_video')).toHaveLength(3);
@@ -687,7 +799,7 @@ describe('synthetic runner prompt integration', () => {
     });
     openRouterResponses([{ rating: 9, rationale: 'Outside the configured scale.' }]);
 
-    await expect(runSyntheticParticipants('experiment-1', 'test-key', logger)).rejects.toThrow();
+    await expect(runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1')).rejects.toThrow();
 
     expect(mocks.storedLlmCalls).toHaveLength(1);
     expect(mocks.storedLlmCalls[0]).toMatchObject({
@@ -711,7 +823,7 @@ describe('synthetic runner prompt integration', () => {
       "rationale": "Relevant.",
     }`]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(mocks.storedInteractions.map((row) => row.eventType)).toEqual(['rating', 'text_feedback']);
     expect(mocks.storedLlmCalls[0]).toMatchObject({ status: 'repaired' });
@@ -742,7 +854,7 @@ describe('synthetic runner prompt integration', () => {
       { answers: [{ questionId: 'q-1', answerText: '', answerValue: 4 }] },
     ]);
 
-    await runSyntheticParticipants('experiment-1', 'test-key', logger);
+    await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
     expect(mocks.storedLlmCalls.map((row) => row.callType)).toEqual(['video_feedback', 'questionnaire']);
     const questionnaireCall = mocks.storedLlmCalls[1]!;

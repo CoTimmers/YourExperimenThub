@@ -305,8 +305,8 @@ export default function UploadPage() {
               {tagError && <div className="form-error">{tagError}</div>}
             </div>
 
-            <div className="field">
-              <label>Visibility</label>
+            <fieldset className="field" style={{ border: 0, padding: 0 }}>
+              <legend>Visibility</legend>
               <div className="up-vis">
                 {VISIBILITY_OPTIONS.map((opt) => (
                   <label
@@ -328,7 +328,7 @@ export default function UploadPage() {
                   </label>
                 ))}
               </div>
-            </div>
+            </fieldset>
 
             {submitError && (
               <div className="up-error" role="alert">

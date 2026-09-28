@@ -2,18 +2,28 @@
 // YourExperimenThub end-to-end smoke test — plain Node (>= 20), zero deps.
 //
 // Exercises the REAL stack over HTTP through the nginx ingress:
-//   register -> login -> upload mp4 -> fetch video -> Range-stream (206)
-//   -> comment -> like -> subscribe (from a 2nd user) -> search.
+//   registration-options -> register -> login -> upload mp4 -> fetch video
+//   -> Range-stream (206) -> comment -> like -> subscribe (from a 2nd user)
+//   -> search -> refresh (HttpOnly cookie + CSRF header) -> logout.
 //
 // Usage:
 //   docker compose up -d --build          # or any running deployment
 //   node scripts/e2e-smoke.mjs            # default BASE_URL http://localhost:8080
 //   BASE_URL=https://example.com node scripts/e2e-smoke.mjs
 //   node scripts/e2e-smoke.mjs http://localhost:8080
+//   RESEARCHER_SIGNUP_CODE=...            # required when the server runs in
+//                                         # "code" sign-up mode (compose default
+//                                         # in production is "closed" unless a
+//                                         # code or open sign-up is configured)
 //
 // Prints PASS/FAIL per step and exits non-zero on any failure.
-// Note: nginx rate-limits /api/v1/auth/ globally (10 req/min/IP); this script
-// makes 3 auth calls per run, so back-to-back runs within a minute can 429.
+// Note: nginx rate-limits /api/v1/auth/ globally (10 req/min/IP, burst 5); this
+// script makes 7 auth calls per run, so authApi() waits out a 429 and retries
+// instead of failing a legitimate run.
+//
+// Session contract exercised here (API-CONTRACT.md "Auth"): the refresh token
+// is an HttpOnly cookie `yeh_refresh` scoped to Path=/api/v1/auth and never
+// appears in JSON; /auth/refresh and /auth/logout require `X-YEH-Session: 1`.
 
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -21,6 +31,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
+const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
+const REFRESH_COOKIE = 'yeh_refresh';
+const SESSION_HEADERS = { 'x-yeh-session': '1' };
 
 // Fallback upload: a real 2.5 KB H.264 mp4 (64x64, 0.5 s, generated once with
 // ffmpeg's testsrc) so the smoke test works even where ffmpeg is not installed
@@ -54,9 +67,10 @@ function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 
-async function api(method, path, { token, body } = {}) {
-  const headers = {};
+async function api(method, path, { token, body, cookie, headers: extraHeaders } = {}) {
+  const headers = { ...(extraHeaders ?? {}) };
   if (token) headers.authorization = `Bearer ${token}`;
+  if (cookie) headers.cookie = cookie;
   let payload;
   if (body instanceof FormData) {
     payload = body; // fetch sets the multipart boundary itself
@@ -64,12 +78,26 @@ async function api(method, path, { token, body } = {}) {
     headers['content-type'] = 'application/json';
     payload = JSON.stringify(body);
   }
-  const res = await fetch(`${BASE_URL}${path}`, { method, headers, body: payload });
+  const res = await fetch(`${BASE_URL}${path}`, { method, headers, body: payload, redirect: 'manual' });
   let json = null;
   const contentType = res.headers.get('content-type') ?? '';
   if (contentType.includes('application/json')) json = await res.json().catch(() => null);
   else await res.arrayBuffer(); // drain
-  return { res, json };
+  // Node's fetch never stores cookies; the session cookie is handled by hand.
+  const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  return { res, json, setCookies };
+}
+
+// /api/v1/auth/* is globally rate-limited at the ingress (10r/m/IP + burst).
+// A 429 there is back-pressure, not a defect: wait it out (bounded) and retry.
+async function authApi(method, path, options) {
+  for (let attempt = 0; ; attempt++) {
+    const result = await api(method, path, options);
+    if (result.res.status !== 429 || attempt >= 12) return result;
+    const retryAfter = Math.min(30, Number(result.res.headers.get('retry-after')) || 6);
+    console.log(dim(`      429 on ${method} ${path}; waiting ${retryAfter}s for the auth rate limit`));
+    await new Promise((r) => setTimeout(r, retryAfter * 1000));
+  }
 }
 
 function expectStatus(res, json, expected, what) {
@@ -80,19 +108,41 @@ function expectStatus(res, json, expected, what) {
   );
 }
 
-async function registerUser(label) {
+// Parse the refresh cookie out of Set-Cookie and check the contract attributes.
+function sessionCookieFrom(setCookies, what) {
+  const raw = setCookies.find((c) => c.startsWith(`${REFRESH_COOKIE}=`));
+  assert(raw, `${what}: missing Set-Cookie ${REFRESH_COOKIE}`);
+  const [pair, ...attrs] = raw.split(';').map((s) => s.trim());
+  const value = pair.slice(REFRESH_COOKIE.length + 1);
+  const lower = attrs.map((a) => a.toLowerCase());
+  assert(value.length > 0, `${what}: refresh cookie has an empty value`);
+  assert(lower.includes('httponly'), `${what}: refresh cookie must be HttpOnly (${attrs.join('; ')})`);
+  assert(lower.includes('path=/api/v1/auth'), `${what}: refresh cookie must be scoped to Path=/api/v1/auth (${attrs.join('; ')})`);
+  assert(lower.includes('samesite=strict'), `${what}: refresh cookie must be SameSite=Strict (${attrs.join('; ')})`);
+  return { value, header: `${REFRESH_COOKIE}=${value}`, secure: lower.includes('secure') };
+}
+
+function assertNoRefreshTokenInBody(json, what) {
+  assert(!(json && 'refreshToken' in json), `${what}: refreshToken must never appear in a JSON body`);
+}
+
+async function registerUser(label, accountType = 'researcher') {
   const rand = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const user = {
     email: `smoke_${label}_${rand}@example.com`,
     password: 'password123!',
     handle: `smoke${label}${rand}`.toLowerCase(),
     displayName: `Smoke ${label} ${rand}`,
-    accountType: 'researcher',
+    accountType,
   };
-  const { res, json } = await api('POST', '/api/v1/auth/register', { body: user });
+  const body = { ...user };
+  if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
+  const { res, json, setCookies } = await authApi('POST', '/api/v1/auth/register', { body });
   expectStatus(res, json, 201, 'register');
   assert(json?.accessToken && json?.user?.id, 'register: missing accessToken/user in response');
-  return { ...user, id: json.user.id, token: json.accessToken };
+  assertNoRefreshTokenInBody(json, 'register');
+  const cookie = sessionCookieFrom(setCookies, 'register');
+  return { ...user, id: json.user.id, token: json.accessToken, cookie };
 }
 
 // Prefer a locally ffmpeg-generated mp4; fall back to the embedded one.
@@ -126,15 +176,33 @@ async function main() {
   const uniq = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const title = `Smoke test video ${uniq}`;
 
-  const alice = await step('register user 1 (uploader)', () => registerUser('a'));
+  await step('GET /auth/registration-options reports the researcher sign-up mode', async () => {
+    const { res, json } = await api('GET', '/api/v1/auth/registration-options');
+    expectStatus(res, json, 200, 'registration-options');
+    const mode = json?.researcherSignup;
+    assert(['open', 'code', 'closed'].includes(mode), `unexpected researcherSignup mode ${JSON.stringify(mode)}`);
+    if (RESEARCHER_SIGNUP_CODE) assert(mode === 'code', `RESEARCHER_SIGNUP_CODE is set but the server reports mode "${mode}"`);
+    assert(
+      mode !== 'closed',
+      'researcher sign-up is closed on this server: set RESEARCHER_SIGNUP_CODE (server + this script) or ALLOW_OPEN_RESEARCHER_SIGNUP=true',
+    );
+    assert(
+      mode !== 'code' || RESEARCHER_SIGNUP_CODE,
+      'server requires a researcher access code: export RESEARCHER_SIGNUP_CODE for this script',
+    );
+  });
+
+  const alice = await step('register user 1 (uploader) — session cookie set, no refreshToken in JSON', () => registerUser('a'));
 
   await step('login user 1', async () => {
-    const { res, json } = await api('POST', '/api/v1/auth/login', {
+    const { res, json, setCookies } = await authApi('POST', '/api/v1/auth/login', {
       body: { email: alice.email, password: alice.password },
     });
     expectStatus(res, json, 200, 'login');
     assert(json?.accessToken, 'login: missing accessToken');
+    assertNoRefreshTokenInBody(json, 'login');
     alice.token = json.accessToken; // use the freshest token from here on
+    alice.cookie = sessionCookieFrom(setCookies, 'login');
   });
 
   const mp4 = await makeTinyMp4();
@@ -213,6 +281,45 @@ async function main() {
     assert(Array.isArray(json?.items), 'search: missing items array');
     assert(json.items.some((v) => v.id === video.id),
       `search: uploaded video ${video.id} not in ${json.items.length} result(s)`);
+  });
+
+  // --- Session lifecycle (contract C1) -------------------------------------
+  await step('refresh without X-YEH-Session header is refused (403, CSRF guard)', async () => {
+    const { res, json } = await authApi('POST', '/api/v1/auth/refresh', { cookie: alice.cookie.header });
+    expectStatus(res, json, 403, 'refresh without CSRF header');
+    assert(json?.error?.code === 'FORBIDDEN', `expected FORBIDDEN, got ${json?.error?.code}`);
+  });
+
+  await step('refresh rotates the HttpOnly cookie and returns a fresh access token', async () => {
+    const { res, json, setCookies } = await authApi('POST', '/api/v1/auth/refresh', {
+      cookie: alice.cookie.header,
+      headers: SESSION_HEADERS,
+    });
+    expectStatus(res, json, 200, 'refresh');
+    assert(json?.accessToken, 'refresh: missing accessToken');
+    assert(json?.user?.id === alice.id, 'refresh: user in response is not the session owner');
+    assertNoRefreshTokenInBody(json, 'refresh');
+    const rotated = sessionCookieFrom(setCookies, 'refresh');
+    assert(rotated.value !== alice.cookie.value, 'refresh must rotate the cookie value');
+    alice.cookie = rotated;
+    alice.token = json.accessToken;
+    const me = await api('GET', '/api/v1/auth/me', { token: alice.token });
+    expectStatus(me.res, me.json, 200, 'me with refreshed access token');
+  });
+
+  await step('logout clears the cookie (204) and the logged-out session cannot refresh (401)', async () => {
+    const { res, json, setCookies } = await authApi('POST', '/api/v1/auth/logout', {
+      cookie: alice.cookie.header,
+      headers: SESSION_HEADERS,
+    });
+    expectStatus(res, json, 204, 'logout');
+    const cleared = setCookies.find((c) => c.startsWith(`${REFRESH_COOKIE}=`));
+    assert(cleared && /max-age=0|expires=/i.test(cleared), `logout must clear the refresh cookie (got ${cleared ?? 'no Set-Cookie'})`);
+    const again = await authApi('POST', '/api/v1/auth/refresh', {
+      cookie: alice.cookie.header,
+      headers: SESSION_HEADERS,
+    });
+    expectStatus(again.res, again.json, 401, 'refresh after logout');
   });
 }
 

@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => {
     create: vi.fn(),
     findUnique: vi.fn(),
     updateMany: vi.fn(),
+    deleteMany: vi.fn(),
   };
   const prisma = {
     refreshToken,
@@ -18,7 +19,7 @@ vi.mock('../src/plugins/auth.js', () => ({
   signAccessToken: mocks.signAccessToken,
 }));
 
-import { issueTokenPair, rotateRefreshToken } from '../src/modules/auth/tokens.js';
+import { deleteRefreshToken, issueTokenPair, rotateRefreshToken } from '../src/modules/auth/tokens.js';
 
 const user = {
   id: 'user-1',
@@ -47,6 +48,27 @@ describe('refresh-token lifecycle', () => {
       }),
     });
     expect(mocks.refreshToken.create.mock.calls[0]?.[0]?.data.tokenHash).not.toBe(pair.refreshToken);
+  });
+
+  it('writes the refresh row through the transaction client it is given', async () => {
+    const tx = { refreshToken: { create: vi.fn().mockResolvedValue({}) } };
+
+    const pair = await issueTokenPair(user, tx as never);
+
+    expect(pair.accessToken).toBe('access-v4');
+    expect(tx.refreshToken.create).toHaveBeenCalledOnce();
+    expect(mocks.refreshToken.create).not.toHaveBeenCalled();
+  });
+
+  it('deletes (never merely revokes) the token presented at logout', async () => {
+    mocks.refreshToken.deleteMany.mockResolvedValue({ count: 1 });
+
+    await deleteRefreshToken('logged-out-refresh-token');
+
+    expect(mocks.refreshToken.deleteMany).toHaveBeenCalledWith({
+      where: { tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    });
+    expect(mocks.refreshToken.updateMany).not.toHaveBeenCalled();
   });
 
   it('claims the old token and creates its successor in one transaction', async () => {

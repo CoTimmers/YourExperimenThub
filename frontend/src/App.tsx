@@ -1,10 +1,11 @@
-import { lazy } from 'react'
+import { lazy, useLayoutEffect } from 'react'
 import type { ReactNode } from 'react'
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import Layout from './components/Layout.tsx'
 import EmptyState from './components/EmptyState.tsx'
 import Spinner from './components/Spinner.tsx'
 import { useAuth } from './context/useAuth.ts'
+import { extractInvitationToken, storePendingInvitationToken } from './lib/invitations.ts'
 
 // Page components are provided by page agents; each default-exports its component.
 const HomePage = lazy(() => import('./pages/HomePage.tsx'))
@@ -80,6 +81,34 @@ function RoleGate({
   )
 }
 
+/**
+ * Invitation links carry their token in the URL fragment (`/participant/invite#<token>`);
+ * the legacy `/participant/invite/:token` path still works. The token is captured
+ * before any auth gate runs (so it survives the sign-in redirect), stashed in
+ * sessionStorage, and stripped from the address bar with a replace navigation.
+ */
+function InvitationTokenCapture({ children }: { children: ReactNode }) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const { token: pathToken } = useParams<{ token: string }>()
+  const token = extractInvitationToken({ hash: location.hash, pathToken })
+
+  useLayoutEffect(() => {
+    if (!token) return
+    storePendingInvitationToken(token)
+    navigate({ pathname: '/participant/invite', search: location.search, hash: '' }, { replace: true })
+  }, [location.search, navigate, token])
+
+  if (token) {
+    return (
+      <div className="page-fallback">
+        <Spinner size={40} />
+      </div>
+    )
+  }
+  return children
+}
+
 function NotFound() {
   return (
     <EmptyState
@@ -136,11 +165,23 @@ export default function App() {
             }
           />
           <Route
+            path="/participant/invite"
+            element={
+              <InvitationTokenCapture>
+                <RoleGate role="participant">
+                  <ParticipantInvitationPage />
+                </RoleGate>
+              </InvitationTokenCapture>
+            }
+          />
+          <Route
             path="/participant/invite/:token"
             element={
-              <RoleGate role="participant">
-                <ParticipantInvitationPage />
-              </RoleGate>
+              <InvitationTokenCapture>
+                <RoleGate role="participant">
+                  <ParticipantInvitationPage />
+                </RoleGate>
+              </InvitationTokenCapture>
             }
           />
           <Route path="/watch/:id" element={<WatchPage />} />

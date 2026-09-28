@@ -18,6 +18,7 @@ npm --prefix "$repo_root/backend" run build
 
 echo "Checking frontend…"
 npm --prefix "$repo_root/frontend" run lint
+npm --prefix "$repo_root/frontend" test
 npm --prefix "$repo_root/frontend" run build
 
 echo "Checking recommender…"

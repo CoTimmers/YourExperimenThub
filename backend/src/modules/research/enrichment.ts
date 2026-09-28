@@ -1,10 +1,27 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
 import { readExternalResponseJson } from '../../lib/http-response.js';
 import { prisma } from '../../lib/prisma.js';
+import { mapWithConcurrency } from './shared.js';
 
 const FETCH_TIMEOUT_MS = 3500;
+/** Largest batch one request or worker tick processes. */
+export const MAX_ENRICHMENT_BATCH_SIZE = 25;
+/** Rows enriched in parallel within a batch. */
+const ROW_CONCURRENCY = 5;
+/** No new row starts after this; unstarted claims are released. Keeps one batch well under 30 s. */
+const BATCH_START_DEADLINE_MS = 20_000;
+/** A row claimed longer ago than this belongs to a dead worker and is claimable again. */
+export const ENRICHMENT_CLAIM_STALE_MS = 10 * 60 * 1000;
+/**
+ * How long an experiment call that found nothing to claim waits for batches
+ * other claimants hold (the batch started by a save, the worker, another
+ * replica), so a client loop sees their results instead of stopping early.
+ */
+export const ENRICHMENT_IN_FLIGHT_WAIT_MS = 20_000;
+const ENRICHMENT_IN_FLIGHT_POLL_MS = 500;
 
 type ResearchVideoRow = Prisma.ResearchExperimentVideoGetPayload<{}>;
 type EnrichmentStatus = 'complete' | 'partial' | 'skipped' | 'error';
@@ -15,6 +32,8 @@ export interface VideoEnrichmentSummary {
   partial: number;
   skipped: number;
   failed: number;
+  /** Rows still waiting for enrichment after this batch (in the same scope). */
+  remaining: number;
 }
 
 interface EnrichmentOptions {
@@ -22,6 +41,10 @@ interface EnrichmentOptions {
   limit?: number;
   logger?: FastifyBaseLogger;
   youtubeApiKey?: string;
+  /** Aborts in-flight metadata fetches (server shutdown / interrupted run). */
+  signal?: AbortSignal;
+  /** Experiment calls only: wait for other claimants' batches (default ENRICHMENT_IN_FLIGHT_WAIT_MS). */
+  inFlightWaitMs?: number;
 }
 
 interface VideoMetadata {
@@ -76,7 +99,7 @@ interface YouTubeOembedResponse {
 }
 
 function emptySummary(): VideoEnrichmentSummary {
-  return { scanned: 0, enriched: 0, partial: 0, skipped: 0, failed: 0 };
+  return { scanned: 0, enriched: 0, partial: 0, skipped: 0, failed: 0, remaining: 0 };
 }
 
 function summarizeStatus(summary: VideoEnrichmentSummary, status: EnrichmentStatus): void {
@@ -119,23 +142,18 @@ function parseIsoDuration(value: string | undefined): number {
   return days * 86400 + hours * 3600 + minutes * 60 + seconds;
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { accept: 'application/json', 'user-agent': 'YourExperimentHub/1.0' },
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await readExternalResponseJson<T>(response);
-  } finally {
-    clearTimeout(timeout);
-  }
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const response = await fetch(url, {
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    headers: { accept: 'application/json', 'user-agent': 'YourExperimentHub/1.0' },
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return await readExternalResponseJson<T>(response);
 }
 
 function activeYouTubeApiKey(options: EnrichmentOptions): string {
-  return options.youtubeApiKey?.trim() || config.YOUTUBE_API_KEY;
+  return options.youtubeApiKey?.trim() ?? '';
 }
 
 async function enrichYouTubeWithApi(videoId: string, options: EnrichmentOptions): Promise<VideoMetadata | null> {
@@ -145,7 +163,7 @@ async function enrichYouTubeWithApi(videoId: string, options: EnrichmentOptions)
   url.searchParams.set('part', 'snippet,statistics,contentDetails,status');
   url.searchParams.set('id', videoId);
   url.searchParams.set('key', apiKey);
-  const data = await fetchJson<YouTubeVideosResponse>(url.toString());
+  const data = await fetchJson<YouTubeVideosResponse>(url.toString(), options.signal);
   const item = data.items?.[0];
   if (!item) {
     return {
@@ -188,12 +206,16 @@ async function enrichYouTubeWithApi(videoId: string, options: EnrichmentOptions)
   };
 }
 
-async function enrichYouTubeWithOembed(videoId: string, hasApiKey: boolean): Promise<VideoMetadata> {
+async function enrichYouTubeWithOembed(
+  videoId: string,
+  hasApiKey: boolean,
+  signal?: AbortSignal,
+): Promise<VideoMetadata> {
   const providerUrl = youtubeWatchUrl(videoId);
   const url = new URL('https://www.youtube.com/oembed');
   url.searchParams.set('url', providerUrl);
   url.searchParams.set('format', 'json');
-  const data = await fetchJson<YouTubeOembedResponse>(url.toString());
+  const data = await fetchJson<YouTubeOembedResponse>(url.toString(), signal);
   return {
     title: data.title,
     providerUrl,
@@ -235,7 +257,7 @@ async function enrichVideo(row: ResearchVideoRow, options: EnrichmentOptions): P
     }
 
     try {
-      const oembedMetadata = await enrichYouTubeWithOembed(youtubeId, hasApiKey);
+      const oembedMetadata = await enrichYouTubeWithOembed(youtubeId, hasApiKey, options.signal);
       return {
         ...oembedMetadata,
         error: apiError ? `YouTube API failed: ${apiError}` : oembedMetadata.error,
@@ -257,7 +279,10 @@ async function enrichVideo(row: ResearchVideoRow, options: EnrichmentOptions): P
   };
 }
 
-function enrichmentUpdate(row: ResearchVideoRow, metadata: VideoMetadata): Prisma.ResearchExperimentVideoUpdateInput {
+function enrichmentUpdate(
+  row: ResearchVideoRow,
+  metadata: VideoMetadata,
+): Prisma.ResearchExperimentVideoUpdateManyMutationInput {
   return {
     title: clipped(metadata.title, 1000) || row.title,
     providerUrl: clipped(metadata.providerUrl, 2000) || row.providerUrl || row.url,
@@ -278,87 +303,249 @@ function enrichmentUpdate(row: ResearchVideoRow, metadata: VideoMetadata): Prism
   };
 }
 
-async function enrichRows(rows: ResearchVideoRow[], options: EnrichmentOptions): Promise<VideoEnrichmentSummary> {
-  const summary = emptySummary();
-  summary.scanned = rows.length;
+const RELEASED_CLAIM = { enrichmentClaimId: '', enrichmentClaimedAt: null } as const;
 
-  for (const row of rows) {
+/** Rows that may be claimed: never enriched, re-marked, or abandoned by a dead claimant. */
+function claimableWhere(now: Date): Prisma.ResearchExperimentVideoWhereInput {
+  return {
+    OR: [
+      { enrichmentStatus: '' },
+      { enrichmentStatus: 'pending' },
+      {
+        enrichmentStatus: 'enriching',
+        OR: [
+          { enrichmentClaimedAt: null },
+          { enrichmentClaimedAt: { lt: new Date(now.getTime() - ENRICHMENT_CLAIM_STALE_MS) } },
+        ],
+      },
+    ],
+  };
+}
+
+/** Rows another claimant is enriching right now (fresh claim). */
+function inFlightWhere(now: Date): Prisma.ResearchExperimentVideoWhereInput {
+  return {
+    enrichmentStatus: 'enriching',
+    enrichmentClaimedAt: { gte: new Date(now.getTime() - ENRICHMENT_CLAIM_STALE_MS) },
+  };
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+async function waitForInFlightClaims(experimentId: string, waitMs: number, signal?: AbortSignal): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  while (!signal?.aborted && Date.now() < deadline) {
+    const inFlight = await prisma.researchExperimentVideo.count({
+      where: { AND: [{ experimentId }, inFlightWhere(new Date())] },
+    });
+    if (inFlight === 0) return;
+    await pause(Math.min(ENRICHMENT_IN_FLIGHT_POLL_MS, Math.max(0, deadline - Date.now())), signal);
+  }
+}
+
+function batchSize(limit: number | undefined): number {
+  const requested = limit ?? config.VIDEO_ENRICHMENT_BATCH_SIZE;
+  return Math.max(1, Math.min(MAX_ENRICHMENT_BATCH_SIZE, requested));
+}
+
+/**
+ * Atomically moves up to `limit` claimable rows to `enriching` under a fresh
+ * claim id and returns exactly the rows this caller won. Replicas racing on
+ * the same rows each keep only the rows their conditional update matched.
+ */
+async function claimRows(
+  scope: Prisma.ResearchExperimentVideoWhereInput,
+  orderBy: Prisma.ResearchExperimentVideoOrderByWithRelationInput[],
+  limit: number,
+): Promise<{ claimId: string; rows: ResearchVideoRow[] }> {
+  const now = new Date();
+  const candidates = await prisma.researchExperimentVideo.findMany({
+    where: { AND: [scope, claimableWhere(now)] },
+    orderBy,
+    take: limit,
+    select: { experimentId: true, videoId: true },
+  });
+  const claimId = randomUUID();
+  if (candidates.length === 0) return { claimId, rows: [] };
+  await prisma.researchExperimentVideo.updateMany({
+    where: {
+      AND: [
+        claimableWhere(now),
+        { OR: candidates.map((row) => ({ experimentId: row.experimentId, videoId: row.videoId })) },
+      ],
+    },
+    data: { enrichmentStatus: 'enriching', enrichmentClaimId: claimId, enrichmentClaimedAt: now },
+  });
+  const rows = await prisma.researchExperimentVideo.findMany({ where: { enrichmentClaimId: claimId }, orderBy });
+  return { claimId, rows };
+}
+
+async function persistClaimedRow(
+  row: ResearchVideoRow,
+  claimId: string,
+  data: Prisma.ResearchExperimentVideoUpdateManyMutationInput,
+): Promise<void> {
+  // Conditional on the claim so a re-synced or re-claimed row is never
+  // overwritten by a slow worker holding stale metadata.
+  await prisma.researchExperimentVideo.updateMany({
+    where: { experimentId: row.experimentId, videoId: row.videoId, enrichmentClaimId: claimId },
+    data: { ...data, ...RELEASED_CLAIM },
+  });
+}
+
+async function releaseRows(rows: ResearchVideoRow[], claimId: string): Promise<void> {
+  if (rows.length === 0) return;
+  await prisma.researchExperimentVideo.updateMany({
+    where: {
+      enrichmentClaimId: claimId,
+      OR: rows.map((row) => ({ experimentId: row.experimentId, videoId: row.videoId })),
+    },
+    data: { enrichmentStatus: 'pending', ...RELEASED_CLAIM },
+  });
+}
+
+async function enrichClaimedRows(
+  claim: { claimId: string; rows: ResearchVideoRow[] },
+  options: EnrichmentOptions,
+): Promise<VideoEnrichmentSummary> {
+  const summary = emptySummary();
+  const startedAt = Date.now();
+  const unstarted: ResearchVideoRow[] = [];
+
+  await mapWithConcurrency(claim.rows, ROW_CONCURRENCY, async (row) => {
+    if (options.signal?.aborted || Date.now() - startedAt > BATCH_START_DEADLINE_MS) {
+      unstarted.push(row);
+      return;
+    }
+    summary.scanned += 1;
     try {
       const metadata = await enrichVideo(row, options);
-      await prisma.researchExperimentVideo.update({
-        where: { experimentId_videoId: { experimentId: row.experimentId, videoId: row.videoId } },
-        data: enrichmentUpdate(row, metadata),
-      });
+      await persistClaimedRow(row, claim.claimId, enrichmentUpdate(row, metadata));
       summarizeStatus(summary, metadata.status);
     } catch (err) {
+      if (options.signal?.aborted) {
+        summary.scanned -= 1;
+        unstarted.push(row);
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Unknown enrichment error';
       options.logger?.warn({ err, experimentId: row.experimentId, videoId: row.videoId }, 'video enrichment failed');
-      await prisma.researchExperimentVideo.update({
-        where: { experimentId_videoId: { experimentId: row.experimentId, videoId: row.videoId } },
-        data: {
-          enrichmentStatus: 'error',
-          enrichedAt: new Date().toISOString(),
-          enrichmentError: clipped(message, 2000),
-        },
+      await persistClaimedRow(row, claim.claimId, {
+        enrichmentStatus: 'error',
+        enrichedAt: new Date().toISOString(),
+        enrichmentError: clipped(message, 2000),
       });
       summarizeStatus(summary, 'error');
     }
-  }
+  });
 
+  await releaseRows(unstarted, claim.claimId);
   return summary;
 }
 
+export async function countPendingResearchVideos(experimentId?: string): Promise<number> {
+  return prisma.researchExperimentVideo.count({
+    where: { AND: [experimentId ? { experimentId } : {}, claimableWhere(new Date())] },
+  });
+}
+
+/** Videos of an experiment not enriched yet: claimable or being enriched by someone. */
+async function countOutstandingResearchVideos(experimentId: string): Promise<number> {
+  const now = new Date();
+  return prisma.researchExperimentVideo.count({
+    where: { AND: [{ experimentId }, { OR: [claimableWhere(now), inFlightWhere(now)] }] },
+  });
+}
+
+/**
+ * Enriches one bounded batch of an experiment's videos. `force` first marks
+ * every video of the experiment for re-enrichment (also revoking any claim in
+ * flight) and then processes a single batch like a normal call. When nothing
+ * was claimable because other claimants hold the rows, the call waits for them
+ * (bounded) so the returned database reflects their results. `remaining`
+ * counts every video not enriched yet, including rows still in flight.
+ */
 export async function enrichResearchExperimentVideos(
   experimentId: string,
   options: EnrichmentOptions = {},
 ): Promise<VideoEnrichmentSummary> {
-  const rows = await prisma.researchExperimentVideo.findMany({
-    where: {
-      experimentId,
-      ...(options.force
-        ? {}
-        : {
-            OR: [
-              { enrichmentStatus: '' },
-              { enrichmentStatus: 'pending' },
-            ],
-          }),
-    },
-    orderBy: options.force
+  if (options.force) {
+    await prisma.researchExperimentVideo.updateMany({
+      where: { experimentId },
+      data: { enrichmentStatus: 'pending', ...RELEASED_CLAIM },
+    });
+  }
+  const claim = await claimRows(
+    { experimentId },
+    options.force
       ? [{ enrichedAt: 'asc' }, { position: 'asc' }, { videoId: 'asc' }]
       : [{ position: 'asc' }, { videoId: 'asc' }],
-    take: options.limit ?? config.VIDEO_ENRICHMENT_BATCH_SIZE,
-  });
-  return enrichRows(rows, options);
+    batchSize(options.limit),
+  );
+  const summary = await enrichClaimedRows(claim, options);
+  if (summary.scanned === 0) {
+    await waitForInFlightClaims(experimentId, options.inFlightWaitMs ?? ENRICHMENT_IN_FLIGHT_WAIT_MS, options.signal);
+  }
+  summary.remaining = await countOutstandingResearchVideos(experimentId);
+  return summary;
+}
+
+/**
+ * Drains an experiment's pending videos batch by batch (used before a
+ * synthetic run snapshot). `onBatch` runs between batches so the caller can
+ * heartbeat; the loop stops when nothing is left, no progress is made, or
+ * the cap of batches is reached.
+ */
+export async function enrichAllResearchExperimentVideos(
+  experimentId: string,
+  options: EnrichmentOptions & { maxBatches?: number; onBatch?: () => Promise<void> } = {},
+): Promise<void> {
+  const maxBatches = options.maxBatches ?? 40;
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    if (options.signal?.aborted) return;
+    const summary = await enrichResearchExperimentVideos(experimentId, { ...options, force: false });
+    await options.onBatch?.();
+    if (summary.remaining === 0 || summary.scanned === 0) return;
+  }
 }
 
 export async function enrichPendingResearchVideos(options: EnrichmentOptions = {}): Promise<VideoEnrichmentSummary> {
-  const rows = await prisma.researchExperimentVideo.findMany({
-    where: {
-      OR: [
-        { enrichmentStatus: '' },
-        { enrichmentStatus: 'pending' },
-      ],
-    },
-    orderBy: [{ experimentId: 'asc' }, { position: 'asc' }, { videoId: 'asc' }],
-    take: options.limit ?? config.VIDEO_ENRICHMENT_BATCH_SIZE,
-  });
-  return enrichRows(rows, options);
+  const claim = await claimRows(
+    {},
+    [{ experimentId: 'asc' }, { position: 'asc' }, { videoId: 'asc' }],
+    batchSize(options.limit),
+  );
+  const summary = await enrichClaimedRows(claim, options);
+  summary.remaining = await countPendingResearchVideos();
+  return summary;
 }
 
 export function startResearchVideoEnrichmentWorker(logger: FastifyBaseLogger) {
-  let running = false;
-  const run = async () => {
-    if (running) return;
-    running = true;
-    try {
-      const summary = await enrichPendingResearchVideos({ logger });
-      if (summary.scanned > 0) logger.info({ summary }, 'video enrichment worker completed');
-    } catch (err) {
-      logger.warn({ err }, 'video enrichment worker failed');
-    } finally {
-      running = false;
-    }
+  const controller = new AbortController();
+  let current: Promise<void> | null = null;
+  const run = (): Promise<void> => {
+    if (current || controller.signal.aborted) return current ?? Promise.resolve();
+    current = (async () => {
+      try {
+        const summary = await enrichPendingResearchVideos({ logger, signal: controller.signal });
+        if (summary.scanned > 0) logger.info({ summary }, 'video enrichment worker completed');
+      } catch (err) {
+        logger.warn({ err }, 'video enrichment worker failed');
+      } finally {
+        current = null;
+      }
+    })();
+    return current;
   };
 
   const interval = setInterval(() => {
@@ -368,7 +555,12 @@ export function startResearchVideoEnrichmentWorker(logger: FastifyBaseLogger) {
   void run();
 
   return {
-    stop: () => clearInterval(interval),
+    /** Stops scheduling, aborts fetches and waits (bounded) for the batch to release or persist its rows. */
+    stop: async (waitMs = 5_000): Promise<void> => {
+      clearInterval(interval);
+      controller.abort();
+      if (current) await Promise.race([current, pause(waitMs)]);
+    },
     run,
   };
 }

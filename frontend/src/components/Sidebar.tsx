@@ -55,6 +55,15 @@ const STATIC_ITEMS: SidebarItem[] = [
   },
 ]
 
+/** Last experiment the participant opened; storage may be unavailable (private mode). */
+function readStoredExperimentCode(): string {
+  try {
+    return localStorage.getItem('yeh.activeExperimentCode') ?? ''
+  } catch {
+    return ''
+  }
+}
+
 /**
  * Left navigation. Collapses to an icon rail at <=1100px and hides at <=640px
  * (pure CSS — see .sidebar rules in index.css).
@@ -65,9 +74,7 @@ export default function Sidebar() {
   const pathExperimentCode = /^\/experiment\/([^/?#]+)/.exec(location.pathname)?.[1]
   const queryExperimentCode = searchParams.get('experiment') ?? ''
   const preservePreview = searchParams.get('preview') === '1'
-  const storedExperimentCode = typeof window === 'undefined'
-    ? ''
-    : localStorage.getItem('yeh.activeExperimentCode') ?? ''
+  const storedExperimentCode = readStoredExperimentCode()
   const activeExperimentCode = pathExperimentCode
     ? decodeURIComponent(pathExperimentCode)
     : queryExperimentCode || storedExperimentCode

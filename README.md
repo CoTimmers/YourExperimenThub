@@ -22,8 +22,10 @@ deploys to a Docker stack in production.
 ## Features
 
 - **Accounts & channels** — email/password auth (bcrypt 12), short-lived JWT
-  access tokens + rotating, revocable refresh tokens; every user owns a
-  channel (@handle, display name, description, avatar, subscriber count).
+  access tokens kept in browser memory + rotating, revocable refresh tokens in
+  an HttpOnly cookie (sessions synchronized across tabs); researcher sign-up
+  can be open, gated by an access code, or closed; every user owns a channel
+  (@handle, display name, description, avatar, subscriber count).
 - **Videos** — mp4/webm uploads (streamed, size + magic-byte checked,
   per-user quota), ffmpeg thumbnail + duration extraction, HTTP Range
   streaming, deduplicated view counting, like/dislike, public / unlisted /
@@ -85,10 +87,12 @@ From a fresh clone:
 ```
 
 The setup script installs locked Node dependencies, creates
-`recommender/.venv`, copies the safe local backend environment template, builds
-the SQLite schema, and optionally seeds demo data. The development script then
-starts the recommender on port 7010, API on port 3001, and web app on port 5173;
-press Ctrl+C once to stop all three.
+`recommender/.venv` (hash-pinned numpy), copies the safe local backend
+environment template, builds the SQLite schema, and optionally seeds demo
+data. The development script then starts the recommender on port 7010 (bound
+to `127.0.0.1` — it executes researcher Python and has no container around it
+in development), API on port 3001, and web app on port 5173; press Ctrl+C once
+to stop all three.
 
 Open http://localhost:5173. The first screen asks whether you are a researcher
 or a participant. With `--seed`, log in using
@@ -100,8 +104,11 @@ common change paths, and troubleshooting.
 
 The researcher workspace keeps a local working copy for responsive editing and
 synchronizes experiment definitions, datasets, assignments, interactions, and
-owned exports through authenticated backend APIs. Published participant studies
-always load the server-owned snapshot rather than trusting browser storage.
+owned exports through authenticated backend APIs. The server copy is
+authoritative: every save carries the experiment's `syncVersion`, a concurrent
+change elsewhere is reported instead of overwritten, and experiments deleted on
+another device disappear locally. Published participant studies always load the
+server-owned snapshot rather than trusting browser storage.
 
 Researcher-defined filters and algorithms are Python functions executed by the
 isolated recommender service, never in a participant's browser. The builder
@@ -116,6 +123,17 @@ methods.
 
 Account roles and experiment ownership are enforced by the backend on every
 research mutation; the frontend role gates are only the corresponding UX layer.
+Researcher self-registration is open in development; in production it is
+closed unless `RESEARCHER_SIGNUP_CODE` (≥ 12 characters, then required at
+registration) or `ALLOW_OPEN_RESEARCHER_SIGNUP=true` is set, because
+researcher accounts can run Python code and start paid LLM runs.
+
+Every research ranking attempt is recorded as a ranking event (`python` or
+`fallback`, with the reason: recommender unavailable, unusable result,
+capacity, or custom-stage errors). The dashboard's **Ranking outcomes** panel
+and the exports show them, so impressions that were not produced by the
+configured algorithm can be identified. Participants never see ranking
+diagnostics; researchers see them in preview.
 
 Set `RECOMMENDER_URL=http://127.0.0.1:7010` in `backend/.env` to have the
 backend use it for `Recommended`, related videos, and research-experiment
@@ -129,22 +147,36 @@ bypassing a researcher's configured method.
 **Optional participant integrations**
 
 - Email invitation delivery uses Resend. Set `PUBLIC_APP_URL`,
-  `RESEND_API_KEY`, and a verified `EMAIL_FROM`. Without these values, the
-  researcher receives unique invitation links that can be distributed
-  manually.
-- Synthetic participant runs use OpenRouter. Researchers can provide an API
-  key transiently in the experiment builder, or operators can set
-  `OPENROUTER_API_KEY` on the API service. Keys entered in the builder are sent
-  to the API for the queued run and are not stored.
+  `RESEND_API_KEY`, and a verified `EMAIL_FROM`. Emails are sent in the
+  background after the request returns; the dashboard shows each invitation's
+  delivery status and can re-send pending ones. Every newly issued link is also
+  returned to the researcher once, so it can be distributed manually (and it is
+  the only option without Resend). Links carry the token in the URL fragment
+  and expire after `INVITATION_TTL_DAYS` (default 30); re-sending never touches
+  invitations that participants already accepted.
+- Synthetic participant runs use OpenRouter with **the researcher's own API
+  key**, entered when starting a run, sent to the API for that run only, and
+  never stored. The platform has no OpenRouter key of its own, so LLM usage is
+  always billed to the researcher who starts the run.
+- Video metadata enrichment resolves public oEmbed fields (title, channel,
+  thumbnail) without any key. Full YouTube metadata (views, duration, publish
+  date, likes, comments) uses the researcher's own YouTube Data API key,
+  entered in the dashboard for that enrichment; the platform has no key.
 - Synthetic training runs use one LLM request per selected video and collect
   only the configured ratings or other feedback signals. Synthetic recommender
   runs first ask the persona to choose one video from each algorithm-ranked
   recommendation slate (or reject the slate), record the justification, and
   then collect the configured feedback for the chosen video.
 - Synthetic studies use **Run experiment** rather than a participant-facing
-  publish action. Completed and failed runs can be started again from the
-  researcher dashboard; a replacement run clears the preceding synthetic
-  result rows before execution.
+  publish action. Every precondition (key, personas, playable videos, feedback
+  signals, call budget) is checked before the run is queued. Completed and
+  failed runs can be started again from the researcher dashboard; because a
+  replacement run clears the preceding synthetic result rows, the dashboard
+  asks for an explicit confirmation first.
+- Runs survive infrastructure trouble visibly: each run holds a lease with a
+  heartbeat, a run whose API process crashed is marked failed with an
+  `Interrupted:` message within about five minutes, and a graceful shutdown
+  marks it immediately, so it can be restarted instead of staying queued.
 - Synthetic prompts use configuration-aware templates with the same `Task`,
   `Input`, `Instructions`, and `Output` sections. The builder exposes validated
   `{{runtime_variables}}` that researchers can insert at the cursor (for
@@ -156,8 +188,9 @@ bypassing a researcher's configured method.
   model hallucinates an out-of-slate ID, the invalid call remains in the audit
   table and the application makes one corrective retry against the same slate.
 - OpenRouter calls explicitly allow provider fallback routing and retry
-  transient `408`, `429`, `502`, `503`, and `504` responses up to eight total
-  attempts, honoring `Retry-After` when supplied. When an upstream provider is
+  transient `408`, `429`, `502`, `503`, and `504` responses as well as
+  connection-level failures, with at most eight requests in total, honoring
+  `Retry-After` when supplied. When an upstream provider is
   identified as overloaded, the next request excludes it so another endpoint
   serving the same configured model can be tried. If researcher privacy
   settings leave no alternative provider, that exclusion is removed and the
@@ -173,34 +206,57 @@ bypassing a researcher's configured method.
   the model finishes. Each row contains the fully rendered system
   and user prompts, raw and validated answers, model, context, latency, status,
   and validation/provider error. Narrow repairs of comments or trailing commas
-  are marked `repaired` while preserving the untouched model answer. These
-  rows are visible and exportable by the experiment owner but excluded from
-  participant and public-dataset responses.
+  are marked `repaired` while preserving the untouched model answer. Each row
+  also says whether its persona run's results were `persisted` or `discarded`
+  (failed or interrupted persona runs), so audit rows and result rows can be
+  reconciled. These rows are visible and exportable by the experiment owner but
+  excluded from participant and public-dataset responses.
 
 ## Production deployment (Docker Compose)
 
 The stack is nginx (static SPA + reverse proxy, the single ingress) + N API
-replicas + PostgreSQL.
+replicas + PostgreSQL + the sandboxed Python recommender.
 
 ```bash
-# 1. Secrets — both are required; Compose has no shared-password fallback.
-printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\n' \
-  "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" > .env
+# 1. Secrets — JWT and Postgres secrets are required (no insecure fallback).
+#    Researcher sign-up is closed in production unless you set an access code
+#    (>= 12 characters) or ALLOW_OPEN_RESEARCHER_SIGNUP=true.
+printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGNUP_CODE=%s\n' \
+  "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" > .env
 
-# 2. Build and start. A one-shot migration service runs before API replicas.
+# 2. Build and start. A one-shot migration service applies the committed
+#    Postgres migrations before any API replica starts.
 docker compose up -d --build
 
-# 3. Open http://localhost:8080 — then verify the full user journey:
+# 3. Open http://localhost:8080 — then verify the user and research journeys
+#    (the scripts register a researcher, so export the same access code):
+export RESEARCHER_SIGNUP_CODE="$(sed -n 's/^RESEARCHER_SIGNUP_CODE=//p' .env)"
 node scripts/e2e-smoke.mjs
+node scripts/e2e-research-algorithm.mjs http://localhost:8080
 ```
+
+Every knob (cookie security, invitation TTL, trusted upstream proxies,
+platform-key fallback, recommender budgets, container memory) is documented in
+[.env.example](.env.example).
 
 Operational notes:
 
-- **Schema sync** — one `migrate` service runs `prisma db push` against a
-  generated Postgres schema before API replicas start. It never passes
-  `--accept-data-loss`, so a potentially destructive change stops deployment.
-  Author Postgres migrations and switch this gate to `prisma migrate deploy`
-  before using the stack for long-lived production data.
+- **Schema migrations** — the `migrate` service runs `prisma migrate deploy`
+  against `backend/prisma/postgres/migrations/` and refuses to start without a
+  migration history. Add a migration with `scripts/postgres-migration.sh <name>`
+  after changing `backend/prisma/schema.prisma`; CI fails when the schema is
+  not covered (`scripts/postgres-migration.sh --check`). A database created by
+  the former `db push` gate is baselined once with
+  `docker compose run --rm migrate prisma migrate resolve --applied <first_migration_dir>`.
+- **Sessions over HTTPS** — the refresh cookie is `Secure` by default
+  (`COOKIE_SECURE=true`). Browsers accept it on `http://localhost`; any other
+  plain-HTTP deployment must terminate TLS in front of nginx (recommended) or
+  explicitly set `COOKIE_SECURE=false`.
+- **Behind a load balancer / TLS terminator** — set `NGINX_TRUSTED_PROXIES`
+  (comma-separated IPs/CIDRs of the upstream proxy) so nginx resolves the real
+  client address; otherwise every visitor shares the proxy's rate limits. The
+  API itself trusts forwarded headers only from nginx's fixed `edge` subnet
+  (`EDGE_SUBNET`, default `10.213.0.0/24`).
 - **Scaling (single host)** — `docker compose up -d --scale api=3`. The api
   service publishes no host ports; nginx re-resolves the `api` DNS name every
   10 s, so new replicas are picked up without a reload. All replicas mount
@@ -208,26 +264,40 @@ Operational notes:
   storage adapter this **shared-volume, single-host constraint is mandatory**.
   Scaling across hosts requires implementing the S3-compatible
   `StorageAdapter` first (the designed-for upgrade path; media routes encode
-  IDs, never paths, so no route code changes).
+  IDs, never paths, so no route code changes). Background research work
+  (synthetic runs, enrichment, invitation delivery) coordinates through the
+  database and is safe with several replicas; keep
+  `RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT` × replicas within the
+  recommender's `MAX_CONCURRENT_REQUESTS`.
 - **Health** — liveness `GET /api/v1/healthz`, readiness `GET /api/v1/readyz`
   (DB + writable media + ffmpeg + the configured recommender's `/readyz`).
   Compose gates frontend on API health, API on the one-shot migration and
-  recommender health, and migration on `pg_isready`.
+  recommender health, and migration on `pg_isready`. Long-running services
+  restart unless stopped; the API is memory- and process-capped.
 - **Isolation** — database and recommender use separate internal-only networks;
   the recommender is non-root, read-only, capability-free, process/memory
-  bounded, and exposes at most a configured number of concurrent requests.
+  bounded (with a startup self-check of its memory budget), and exposes at most
+  a configured number of concurrent requests. Its Python image and numpy are
+  pinned; upgrading them follows the review procedure in
+  [recommender/README.md](recommender/README.md#supply-chain-and-surface-drift).
 
 ## Testing
 
 ```bash
-# Tests, typechecks, production builds, and Compose validation
+# Unit and integration tests, typechecks, lint, production builds, recommender
+# tests and Compose validation
 ./scripts/check.sh
 
-# End-to-end smoke against a RUNNING stack (default http://localhost:8080):
-# register -> login -> upload -> stream (Range/206) -> comment -> like
-# -> subscribe -> search
+# End-to-end journeys against a RUNNING stack (default http://localhost:8080):
+# registration options -> register -> login -> cookie refresh/logout -> upload
+# -> stream (Range/206) -> comment -> like -> subscribe -> search, then a
+# researcher publishing and ranking a custom Python algorithm
 node scripts/e2e-smoke.mjs                 # or: BASE_URL=... node scripts/e2e-smoke.mjs
+node scripts/e2e-research-algorithm.mjs http://localhost:8080
 ```
+
+CI runs the same checks plus an `e2e` job that builds the Compose stack and
+runs both journeys.
 
 ## API overview
 
@@ -236,15 +306,17 @@ Base path `/api/v1` — full contract with shapes and conventions in
 
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` |
+| Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` |
 | Channels | `GET /channels/:handle` · `GET /channels/:handle/videos` · `PATCH /channels/me` |
 | Videos | `GET /videos` (feed: `recommended` / `latest` / `popular`) · `GET /videos/search` · `GET /videos/liked` · `GET /videos/mine` · `GET /videos/:id` · `GET /videos/:id/related` · `POST /videos` (upload) · `PATCH /videos/:id` · `DELETE /videos/:id` · `POST /videos/:id/view` · `PUT /videos/:id/reaction` |
 | Media | `GET /media/videos/:id/stream` (Range/206) · `GET /media/videos/:id/thumb` |
 | Comments | `GET /videos/:id/comments` · `GET /comments/:id/replies` · `POST /videos/:id/comments` · `PATCH /comments/:id` · `DELETE /comments/:id` · `PUT /comments/:id/like` |
 | Subscriptions & library | `PUT /subscriptions/:handle` · `GET /subscriptions` · `GET /subscriptions/feed` · `GET /history` · `DELETE /history` |
+| Research | `GET /research/capabilities` · experiments (`mine`, `database` GET/PUT, PATCH, DELETE, `videos/enrich`) · participants (`code/:code`, `assignment`, `rank`, `interactions`, `questionnaire-responses`) · invitations (`send`, list, `accept`) · synthetic runs and activity · published algorithms · shared datasets |
 | Health | `GET /healthz` · `GET /readyz` |
 
 Conventions: JSON error envelope `{ error: { code, message } }`; cursor
 pagination (`limit`, opaque `cursor` → `{ items, nextCursor }`); visibility
 (`public` / `unlisted` / `private` — private is owner-only and 404s for
-everyone else); rate limits with `429` + `Retry-After`.
+everyone else); rate limits per user (or per IP when anonymous) with `429` +
+`Retry-After`.

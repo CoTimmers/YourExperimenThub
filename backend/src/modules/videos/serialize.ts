@@ -2,9 +2,13 @@ import type { User, Video } from '@prisma/client';
 import { toPublicChannel } from '../../lib/serialize.js';
 import { signMediaToken } from '../auth/tokens.js';
 
+export { isVisibleTo } from '../../lib/videos.js';
+
 export type Reaction = 'like' | 'dislike' | 'none';
 
-export type CardChannel = Pick<User, 'id' | 'handle' | 'displayName' | 'avatarColor'>;
+// `authVersion` is only consumed by the media-token mint below; the public
+// channel shape never exposes it.
+export type CardChannel = Pick<User, 'id' | 'handle' | 'displayName' | 'avatarColor' | 'authVersion'>;
 export type FullChannel = CardChannel & Pick<User, 'subscriberCount'>;
 
 /** Tags are stored as a normalized comma-separated string; expose as string[]. */
@@ -12,23 +16,14 @@ export function parseTags(tags: string): string[] {
   return tags ? tags.split(',').filter((t) => t.length > 0) : [];
 }
 
-/**
- * The single visibility rule (API-CONTRACT.md): public and unlisted are
- * reachable by anyone holding the id; private is owner-only and must look
- * like a 404 to everyone else.
- */
-export function isVisibleTo(video: Pick<Video, 'visibility' | 'ownerId'>, userId?: string): boolean {
-  return video.visibility !== 'private' || video.ownerId === userId;
-}
-
 // Media URLs are server-minted paths, never storage paths. Private videos get
 // a ?t= media token on BOTH urls because <video>/<img> cannot send
-// Authorization headers; the token is scoped to this video and its owner.
-function mediaUrls(v: Pick<Video, 'id' | 'ownerId' | 'visibility' | 'thumbPath'>): {
-  streamUrl: string;
-  thumbnailUrl: string | null;
-} {
-  const qs = v.visibility === 'private' ? `?t=${signMediaToken(v.ownerId, v.id)}` : '';
+// Authorization headers; the token is scoped to this video, its owner and the
+// owner's current authVersion.
+function mediaUrls(
+  v: Pick<Video, 'id' | 'ownerId' | 'visibility' | 'thumbPath'> & { owner: Pick<User, 'authVersion'> },
+): { streamUrl: string; thumbnailUrl: string | null } {
+  const qs = v.visibility === 'private' ? `?t=${signMediaToken(v.ownerId, v.owner.authVersion, v.id)}` : '';
   return {
     streamUrl: `/media/videos/${v.id}/stream${qs}`,
     thumbnailUrl: v.thumbPath ? `/media/videos/${v.id}/thumb${qs}` : null,
@@ -71,7 +66,7 @@ export function toVideoFull(
 }
 
 /** Studio shape: card fields + moderation counters, channel omitted (it's yours). */
-export function toVideoStudio(v: Video) {
+export function toVideoStudio(v: Video & { owner: Pick<User, 'authVersion'> }) {
   return {
     id: v.id,
     title: v.title,

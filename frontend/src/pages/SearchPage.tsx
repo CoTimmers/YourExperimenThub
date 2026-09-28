@@ -133,20 +133,20 @@ export default function SearchPage() {
   const seqRef = useRef(0)
 
   const loadPage = useCallback(
-    async (cursor: string | null) => {
+    async (cursor: string | null, signal?: AbortSignal) => {
       if (!q) return
       const seq = ++seqRef.current
       const key = `${q}|${sort}`
       setLoading(true)
       setError(null)
       try {
-        const page = await search({ q, sort, cursor: cursor ?? undefined })
+        const page = await search({ q, sort, cursor: cursor ?? undefined }, { signal })
         if (seq !== seqRef.current) return
         setVideos((prev) => (cursor ? prev.concat(page.items) : page.items))
         setNextCursor(page.nextCursor)
         setSettledKey(key)
       } catch (err) {
-        if (seq !== seqRef.current) return
+        if (signal?.aborted || seq !== seqRef.current) return
         setError(err instanceof ApiError ? err.message : 'Could not reach the server. Check your connection and try again.')
         setSettledKey(key)
       } finally {
@@ -157,12 +157,14 @@ export default function SearchPage() {
   )
 
   useEffect(() => {
+    const controller = new AbortController()
     seqRef.current++ // invalidate in-flight requests even when q became empty
     setVideos([])
     setNextCursor(null)
     setLoading(false)
     setError(null)
-    if (q) void loadPage(null)
+    if (q) void loadPage(null, controller.signal)
+    return () => controller.abort() // typing fast / back-forward: drop the superseded query
   }, [q, loadPage])
 
   // Infinite scroll sentinel (list layout — VideoGrid is not used here).

@@ -1,8 +1,11 @@
 import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import { config, isTest } from './config.js';
+import { GLOBAL_RATE_LIMIT } from './lib/rate-limits.js';
+import { storage } from './lib/storage.js';
 import authPlugin from './plugins/auth.js';
 import errorPlugin from './plugins/errors.js';
 import authRoutes from './modules/auth/routes.js';
@@ -15,7 +18,16 @@ import historyRoutes from './modules/history/routes.js';
 import researchRoutes from './modules/research/routes.js';
 import publishedAlgorithmRoutes from './modules/research/published-algorithms.js';
 
-export async function buildApp() {
+export interface BuildAppOptions {
+  /**
+   * Register @fastify/rate-limit. Defaults to on, except under NODE_ENV=test
+   * where suites opt in explicitly so ordinary integration tests never trip
+   * the per-user/IP budgets.
+   */
+  rateLimit?: boolean;
+}
+
+export async function buildApp(options: BuildAppOptions = {}) {
   const app = Fastify({
     logger: isTest ? false : { level: 'info' },
     bodyLimit: 1024 * 1024, // JSON bodies; large uploads go through multipart limits
@@ -30,13 +42,14 @@ export async function buildApp() {
     credentials: false,
   });
 
-  if (!isTest) {
-    await app.register(rateLimit, {
-      global: true,
-      max: 300,
-      timeWindow: '1 minute',
-      keyGenerator: (req) => req.user?.id ?? req.ip,
-    });
+  // Session cookie carrier for /auth/*; the refresh token inside is random and
+  // hashed at rest, so the cookie itself is not signed.
+  await app.register(cookie);
+
+  if (options.rateLimit ?? !isTest) {
+    // Plugin-level policy applies to every route; per-route blocks (see
+    // lib/rate-limits.ts) override max/window but inherit the per-user key.
+    await app.register(rateLimit, { global: true, ...GLOBAL_RATE_LIMIT });
   }
 
   await app.register(multipart, {
@@ -55,7 +68,6 @@ export async function buildApp() {
 
   app.get('/api/v1/readyz', async (_req, reply) => {
     const { prisma } = await import('./lib/prisma.js');
-    const { access, constants } = await import('node:fs/promises');
     const { ffmpegAvailable } = await import('./lib/ffmpeg.js');
     const recommenderConfigured = Boolean(config.RECOMMENDER_URL);
     const checks = {
@@ -69,7 +81,7 @@ export async function buildApp() {
       checks.db = true;
     } catch { /* not ready */ }
     try {
-      await access(config.UPLOAD_DIR, constants.W_OK);
+      await storage.checkWritable();
       checks.media = true;
     } catch { /* not ready */ }
     if (recommenderConfigured) {

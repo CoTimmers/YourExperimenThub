@@ -34,15 +34,27 @@ function responseBody(response: Response): ReadableStream<Uint8Array> | null {
   return body && typeof body.getReader === 'function' ? body : null;
 }
 
-function isNonStreamingTestDouble(response: Response): boolean {
-  return process.env.NODE_ENV === 'test'
-    && typeof Response !== 'undefined'
-    && !(response instanceof Response)
-    && responseBody(response) === null;
+export interface ExternalResponseReadOptions {
+  /**
+   * Response-like objects without a Web stream body (custom `fetch`
+   * implementations, test doubles) cannot be read incrementally; by default
+   * they are read through text()/json() and the limit is enforced after the
+   * fact. Native fetch responses always stream. Set to `false` to treat such
+   * objects as empty instead.
+   */
+  readNonStreamingBody?: boolean;
 }
 
-async function readTestDoubleText(response: Response, maxBytes: number): Promise<string | null> {
-  if (!isNonStreamingTestDouble(response)) return null;
+function isNonStreamingBody(response: Response, options: ExternalResponseReadOptions): boolean {
+  return options.readNonStreamingBody !== false && responseBody(response) === null;
+}
+
+async function readNonStreamingText(
+  response: Response,
+  maxBytes: number,
+  options: ExternalResponseReadOptions,
+): Promise<string | null> {
+  if (!isNonStreamingBody(response, options)) return null;
   const readText = (response as Partial<Response>).text;
   if (typeof readText !== 'function') return null;
   const text = await readText.call(response);
@@ -70,6 +82,7 @@ function combineChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
 export async function readExternalResponseBytes(
   response: Response,
   maxBytes = DEFAULT_EXTERNAL_RESPONSE_BODY_BYTES,
+  options: ExternalResponseReadOptions = {},
 ): Promise<Uint8Array> {
   const limit = checkedLimit(maxBytes);
   const declaredBytes = declaredContentLength(response);
@@ -79,11 +92,8 @@ export async function readExternalResponseBytes(
   }
   const body = responseBody(response);
   if (!body) {
-    // Vitest clients inject small Response-like doubles without Web streams.
-    // Native fetch responses never enter this branch, so production reads
-    // remain bounded before the complete body is allocated.
-    const testDoubleText = await readTestDoubleText(response, limit);
-    return testDoubleText === null ? new Uint8Array() : new TextEncoder().encode(testDoubleText);
+    const text = await readNonStreamingText(response, limit, options);
+    return text === null ? new Uint8Array() : new TextEncoder().encode(text);
   }
 
   const reader = body.getReader();
@@ -111,16 +121,18 @@ export async function readExternalResponseBytes(
 export async function readExternalResponseText(
   response: Response,
   maxBytes = DEFAULT_EXTERNAL_RESPONSE_BODY_BYTES,
+  options: ExternalResponseReadOptions = {},
 ): Promise<string> {
-  return new TextDecoder().decode(await readExternalResponseBytes(response, maxBytes));
+  return new TextDecoder().decode(await readExternalResponseBytes(response, maxBytes, options));
 }
 
 export async function readExternalResponseJson<T>(
   response: Response,
   maxBytes = DEFAULT_EXTERNAL_RESPONSE_BODY_BYTES,
+  options: ExternalResponseReadOptions = {},
 ): Promise<T> {
   const limit = checkedLimit(maxBytes);
-  if (isNonStreamingTestDouble(response)) {
+  if (isNonStreamingBody(response, options)) {
     const readJson = (response as Partial<Response>).json;
     if (typeof readJson === 'function') {
       const value = await readJson.call(response) as T;
@@ -131,7 +143,7 @@ export async function readExternalResponseJson<T>(
       return value;
     }
   }
-  return JSON.parse(await readExternalResponseText(response, limit)) as T;
+  return JSON.parse(await readExternalResponseText(response, limit, options)) as T;
 }
 
 /**
@@ -142,12 +154,14 @@ export async function readExternalResponseJson<T>(
 export async function readExternalResponseTextPrefix(
   response: Response,
   maxBytes = DEFAULT_EXTERNAL_ERROR_BODY_BYTES,
+  options: ExternalResponseReadOptions = {},
 ): Promise<string> {
   const limit = checkedLimit(maxBytes);
   const body = responseBody(response);
   if (!body) {
-    const testDoubleText = await readTestDoubleText(response, limit);
-    return testDoubleText ?? '';
+    // A non-streaming body cannot be truncated while reading; keep the prefix.
+    const text = await readNonStreamingText(response, Number.MAX_SAFE_INTEGER, options);
+    return text === null ? '' : new TextDecoder().decode(new TextEncoder().encode(text).subarray(0, limit));
   }
 
   const reader = body.getReader();

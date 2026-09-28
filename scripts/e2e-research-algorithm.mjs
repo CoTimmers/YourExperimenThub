@@ -12,8 +12,14 @@
 // Usage:
 //   node scripts/e2e-research-algorithm.mjs            # BASE_URL http://localhost:3001
 //   BASE_URL=http://localhost:8080 node scripts/e2e-research-algorithm.mjs
+//   RESEARCHER_SIGNUP_CODE=...   # sent with the researcher registration when
+//                                # the server runs in "code" sign-up mode
+//
+// Session contract: refresh tokens are HttpOnly cookies and never appear in
+// JSON; this script only needs the Bearer access tokens it receives.
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:3001').replace(/\/+$/, '');
+const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
 
 const green = (s) => `\x1b[32m${s}\x1b[0m`;
 const red = (s) => `\x1b[31m${s}\x1b[0m`;
@@ -64,6 +70,18 @@ function expectStatus(res, json, expected, what) {
   );
 }
 
+// /api/v1/auth/* is globally rate-limited at the nginx ingress (10r/m/IP +
+// burst); a 429 is back-pressure, so wait it out (bounded) and retry.
+async function authApi(method, path, options) {
+  for (let attempt = 0; ; attempt++) {
+    const result = await api(method, path, options);
+    if (result.res.status !== 429 || attempt >= 12) return result;
+    const retryAfter = Math.min(30, Number(result.res.headers.get('retry-after')) || 6);
+    console.log(dim(`      429 on ${method} ${path}; waiting ${retryAfter}s for the auth rate limit`));
+    await new Promise((r) => setTimeout(r, retryAfter * 1000));
+  }
+}
+
 async function registerUser(label, accountType) {
   const uniq = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const user = {
@@ -73,9 +91,17 @@ async function registerUser(label, accountType) {
     displayName: `E2E ${label}`,
     accountType,
   };
-  const { res, json } = await api('POST', '/api/v1/auth/register', { body: user });
+  const body = { ...user };
+  if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
+  const { res, json } = await authApi('POST', '/api/v1/auth/register', { body });
+  if (res.status === 403 && accountType === 'researcher') {
+    throw new Error(
+      `register: ${json?.error?.message ?? 'forbidden'} — set RESEARCHER_SIGNUP_CODE (server + this script) or ALLOW_OPEN_RESEARCHER_SIGNUP=true`,
+    );
+  }
   expectStatus(res, json, 201, 'register');
   assert(json?.accessToken, 'register: missing accessToken');
+  assert(!('refreshToken' in json), 'register: refreshToken must never appear in a JSON body');
   return { ...user, token: json.accessToken, id: json.user.id };
 }
 
@@ -224,6 +250,9 @@ async function main() {
       body: syncBody(),
     });
     expectStatus(res, json, 200, 'save experiment');
+    // Contract C2: the server answers with the new optimistic-lock version.
+    assert(Number.isInteger(json?.syncVersion) && json.syncVersion >= 1,
+      `save experiment: expected { syncVersion >= 1 }, got ${JSON.stringify(json)}`);
   });
 
   const participant = await step('register participant', () => registerUser('part', 'participant'));

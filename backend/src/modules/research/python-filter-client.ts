@@ -168,13 +168,20 @@ export type PythonRankedItem = z.infer<typeof PythonRankedItemSchema>;
 
 export class PythonRecommenderClientError extends Error {
   constructor(
-    public readonly kind: 'not-configured' | 'unavailable' | 'invalid-request' | 'invalid-response',
+    public readonly kind: 'not-configured' | 'unavailable' | 'busy' | 'invalid-request' | 'invalid-response',
     message: string,
     public readonly requestId?: string,
+    /** Suggested wait before retrying (from Retry-After), only for `busy`. */
+    public readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'PythonRecommenderClientError';
   }
+}
+
+/** The recommender refused the call because its global concurrency slots were taken (503 RECOMMENDER_BUSY). */
+export function isRecommenderBusyError(error: unknown): error is PythonRecommenderClientError {
+  return error instanceof PythonRecommenderClientError && error.kind === 'busy';
 }
 
 export interface PythonClientOptions {
@@ -273,10 +280,23 @@ async function postToPython<TRequest, TResponse>(input: {
     const responseText = await readBoundedResponseText(response, responseRequestId);
     if (!response.ok) {
       let detail = '';
+      let code = '';
       try {
-        const raw = JSON.parse(responseText) as { error?: { message?: unknown } };
+        const raw = JSON.parse(responseText) as { error?: { message?: unknown; code?: unknown } };
         if (typeof raw.error?.message === 'string') detail = `: ${raw.error.message.slice(0, 500)}`;
+        if (typeof raw.error?.code === 'string') code = raw.error.code;
       } catch { /* preserve the status-only diagnostic */ }
+      if (response.status === 503 && code === 'RECOMMENDER_BUSY') {
+        const retryAfterSeconds = Number(response.headers.get('retry-after'));
+        throw new PythonRecommenderClientError(
+          'busy',
+          `The Python recommender is busy${detail} (request ${responseRequestId})`,
+          responseRequestId,
+          Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+            ? Math.min(60_000, Math.ceil(retryAfterSeconds * 1_000))
+            : undefined,
+        );
+      }
       throw new PythonRecommenderClientError(
         'unavailable',
         `The Python recommender returned HTTP ${response.status}${detail} (request ${responseRequestId})`,

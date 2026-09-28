@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getSharedResearchDatasetDatabase, getSharedResearchDatasets } from '../api/endpoints.ts'
 import type { SharedResearchDatasetSummary } from '../api/types.ts'
-import DatabasePagination from '../components/DatabasePagination.tsx'
+import DatabaseViewer from '../components/DatabaseViewer.tsx'
 import { DATABASE_PAGE_SIZE, paginateDatabaseRows } from '../lib/databasePagination.ts'
+import { DATABASE_TABLES, DATABASE_TABLE_COLUMNS, databaseTableCounts, scrollDatabaseTableIntoView } from '../lib/databaseTables.ts'
 import { downloadText } from '../lib/download.ts'
 import {
   experimentDatabaseJson,
   experimentTableRows,
   isExperimentDatabase,
+  normalizeExperimentDatabase,
   recordsToCsv,
   type ExperimentDatabase,
   type ExperimentTableName,
@@ -35,104 +37,15 @@ const PAGE_CSS = `
 .datasets-count { padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); }
 .datasets-count span { display: block; color: var(--text-2); font-size: 12px; }
 .datasets-count strong { display: block; margin-top: 3px; font-size: 18px; }
-.datasets-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
-.datasets-tab { display: inline-flex; align-items: center; gap: 7px; }
-.datasets-tab.active { background: var(--text); color: var(--bg); }
-.datasets-tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--chip); color: var(--text-2); font-size: 11px; }
-.datasets-tab.active .datasets-tab-count { background: color-mix(in srgb, var(--bg) 18%, transparent); color: inherit; }
-.datasets-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
-.datasets-table { width: max-content; min-width: 1500px; border-collapse: collapse; background: var(--bg-input); }
-.datasets-table th, .datasets-table td { min-width: 180px; max-width: 360px; padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
-.datasets-table th { color: var(--text-2); font-size: 12px; font-weight: 500; background: var(--chip); }
-.datasets-table tr:last-child td { border-bottom: none; }
-.datasets-table code { display: block; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
-.datasets-table-section > .database-pagination:first-child { margin: 0 0 12px; }
 .datasets-empty { padding: 28px; color: var(--text-2); border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); text-align: center; }
 @media (max-width: 720px) {
   .datasets-head, .datasets-row { grid-template-columns: 1fr; align-items: start; }
 }
 `
 
-const TABLE_META: Array<{ id: ExperimentTableName; label: string }> = [
-  { id: 'videos', label: 'Videos' },
-  { id: 'users', label: 'Users' },
-  { id: 'interactions', label: 'Interactions' },
-  { id: 'algorithms', label: 'Algorithms' },
-  { id: 'feedbackQuestions', label: 'Feedback questions' },
-  { id: 'questionnaireResponses', label: 'Questionnaire responses' },
-]
-
-const TABLE_COLUMNS: Record<ExperimentTableName, string[]> = {
-  videos: [
-    'experimentId',
-    'videoId',
-    'source',
-    'sourceId',
-    'title',
-    'providerUrl',
-    'url',
-    'thumbnailUrl',
-    'description',
-    'channelTitle',
-    'publishedAt',
-    'durationSeconds',
-    'viewCount',
-    'likeCount',
-    'commentCount',
-    'tags',
-    'enrichmentStatus',
-    'enrichedAt',
-    'enrichmentError',
-    'datasetName',
-    'position',
-    'playable',
-  ],
-  users: ['experimentId', 'userId', 'source', 'profile', 'contactAgain', 'algorithmId', 'assignmentSource', 'joinedAt'],
-  interactions: [
-    'experimentId',
-    'interactionId',
-    'userId',
-    'videoId',
-    'eventType',
-    'rating',
-    'liked',
-    'watchTimeMs',
-    'algorithmId',
-    'rank',
-    'recommendationSetId',
-    'recommendedVideoIds',
-    'recommendationLatencyMs',
-    'textFeedback',
-    'createdAt',
-    'source',
-    'metadata',
-  ],
-  algorithms: ['experimentId', 'algorithmId', 'label', 'source', 'shared', 'trainBeforeStart', 'warmupInteractions'],
-  feedbackQuestions: ['experimentId', 'questionId', 'text', 'type', 'position'],
-  questionnaireResponses: [
-    'experimentId',
-    'participantId',
-    'questionId',
-    'questionText',
-    'questionType',
-    'answerText',
-    'answerValue',
-    'submissionId',
-    'submittedAt',
-  ],
-  // Synthetic LLM audit rows are intentionally owner-only and therefore do
-  // not appear in the public table selector.
-  syntheticLlmCalls: [],
-}
-
-function valueLabel(value: unknown, column?: string): string {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'boolean') return value ? 'true' : 'false'
-  const text = String(value)
-  const limit = column === 'description' ? 180 : column === 'metadataJson' || column === 'metadata' ? 240 : 0
-  if (limit > 0 && text.length > limit) return `${text.slice(0, limit).trimEnd()}...`
-  return text
-}
+// Synthetic LLM audit rows and ranking events are intentionally owner-only
+// and therefore do not appear in the public table selector.
+const PUBLIC_TABLES = DATABASE_TABLES.filter((table) => table.id !== 'syntheticLlmCalls' && table.id !== 'rankingEvents')
 
 function formatDate(value: string): string {
   const date = new Date(value)
@@ -143,7 +56,7 @@ function formatDate(value: string): string {
 async function loadPublicDatabase(id: string): Promise<ExperimentDatabase> {
   const payload = await getSharedResearchDatasetDatabase(id)
   if (!isExperimentDatabase(payload.database)) throw new Error('The public dataset response is invalid.')
-  return payload.database
+  return normalizeExperimentDatabase(payload.database)
 }
 
 export default function PublicDatasetsPage() {
@@ -224,17 +137,18 @@ export default function PublicDatasetsPage() {
     if (!selectedDatabase) return
     downloadText(
       `${selectedDatabase.experiment.code.toLowerCase()}-${selectedTable}.csv`,
-      recordsToCsv(rows, TABLE_COLUMNS[selectedTable]),
+      recordsToCsv(rows, DATABASE_TABLE_COLUMNS[selectedTable]),
       'text/csv;charset=utf-8',
     )
   }
 
   const rows = selectedDatabase ? experimentTableRows(selectedDatabase, selectedTable) : []
   const pagination = paginateDatabaseRows(rows, selectedPage, selectedPageSize)
+  const tableCounts = useMemo(() => databaseTableCounts(selectedDatabase), [selectedDatabase])
 
   function moveToPage(page: number) {
     setSelectedPage(page)
-    window.requestAnimationFrame(() => tableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+    scrollDatabaseTableIntoView(tableRef.current)
   }
 
   function changePageSize(pageSize: number) {
@@ -317,62 +231,23 @@ export default function PublicDatasetsPage() {
             <div className="datasets-count"><span>feedback questions</span><strong>{selectedDatabase.feedbackQuestions.length}</strong></div>
             <div className="datasets-count"><span>questionnaire responses</span><strong>{selectedDatabase.questionnaireResponses.length}</strong></div>
           </div>
-          <div className="datasets-tabs" role="tablist" aria-label="Dataset tables">
-            {TABLE_META.map((table) => (
-              <button
-                key={table.id}
-                type="button"
-                role="tab"
-                aria-selected={selectedTable === table.id}
-                className={selectedTable === table.id ? 'btn datasets-tab active' : 'btn datasets-tab'}
-                onClick={() => {
-                  setSelectedTable(table.id)
-                  setSelectedPage(1)
-                }}
-              >
-                {table.label}
-                <span className="datasets-tab-count">
-                  {experimentTableRows(selectedDatabase, table.id).length}
-                </span>
-              </button>
-            ))}
-          </div>
-          {rows.length === 0 ? (
-            <div className="datasets-empty">No rows in <code>{selectedTable}</code> for this dataset.</div>
-          ) : (
-            <div ref={tableRef} className="datasets-table-section">
-              <DatabasePagination
-                pagination={pagination}
-                onPageChange={moveToPage}
-                onPageSizeChange={changePageSize}
-                label={`${selectedTable} public dataset top pagination`}
-              />
-              <div className="datasets-table-wrap">
-                <table className="datasets-table">
-                  <thead>
-                    <tr>
-                      {TABLE_COLUMNS[selectedTable].map((column) => <th key={column}>{column}</th>)}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagination.rows.map((row, index) => (
-                      <tr key={pagination.start + index}>
-                        {TABLE_COLUMNS[selectedTable].map((column) => (
-                          <td key={column}><code>{valueLabel(row[column], column)}</code></td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <DatabasePagination
-                pagination={pagination}
-                onPageChange={moveToPage}
-                onPageSizeChange={changePageSize}
-                label={`${selectedTable} public dataset bottom pagination`}
-              />
-            </div>
-          )}
+          <DatabaseViewer
+            tables={PUBLIC_TABLES}
+            counts={tableCounts}
+            selectedTable={selectedTable}
+            onSelectTable={(table) => {
+              setSelectedTable(table)
+              setSelectedPage(1)
+            }}
+            tabsLabel="Dataset tables"
+            rows={rows}
+            pagination={pagination}
+            onPageChange={moveToPage}
+            onPageSizeChange={changePageSize}
+            paginationLabel={`${selectedTable} public dataset`}
+            emptyState={<div className="datasets-empty">No rows in <code>{selectedTable}</code> for this dataset.</div>}
+            sectionRef={tableRef}
+          />
         </section>
       )}
     </div>

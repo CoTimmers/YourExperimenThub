@@ -2,12 +2,17 @@
 # replicas + nginx frontend (static SPA + reverse proxy, the single ingress).
 #
 # Quick start (from the repo root):
-#   1. Create ./.env with a strong secret (the api service refuses to start
-#      without one — there is deliberately NO insecure default):
-#        printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\n' \
-#          "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" > .env
+#   1. Create ./.env with strong secrets (the api service refuses to start
+#      without them — there is deliberately NO insecure default). Researcher
+#      sign-up is CLOSED in production unless you set an access code (>= 12
+#      chars) or ALLOW_OPEN_RESEARCHER_SIGNUP=true:
+#        printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGNUP_CODE=%s\n' \
+#          "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" > .env
 #   2. docker compose up -d --build
-#   3. Open http://localhost:8080  (smoke test: node scripts/e2e-smoke.mjs)
+#   3. Open http://localhost:8080  (smoke test: node scripts/e2e-smoke.mjs,
+#      with RESEARCHER_SIGNUP_CODE exported from the same .env)
+#   See .env.example for every knob (cookie security, invitation TTL, trusted
+#   upstream proxies, recommender budgets).
 #
 # SCALING (single host):
 #   docker compose up -d --scale api=3
@@ -19,8 +24,12 @@
 #     /app/uploads — this is the horizontal-scaling contract for the local-disk
 #     storage adapter and it only holds on a single host. Scaling across hosts
 #     requires the S3-compatible storage adapter first (see ARCHITECTURE.md).
-#   - A one-shot `migrate` service completes schema sync before any API replica
-#     starts, so first boot and `--scale api=N` use a single schema writer.
+#   - A one-shot `migrate` service applies the committed Postgres migration
+#     history (`prisma migrate deploy`) before any API replica starts, so first
+#     boot and `--scale api=N` use a single schema writer.
+#
+# RESILIENCE: every long-running service restarts unless stopped explicitly
+# (host reboot, OOM kill, crash); the one-shot migrate service does not.
 
 services:
   recommender:
@@ -28,8 +37,19 @@ services:
     environment:
       PORT: "7010"
       LOG_REQUESTS: ${RECOMMENDER_LOG_REQUESTS:-1}
-      MAX_CONCURRENT_REQUESTS: ${RECOMMENDER_MAX_CONCURRENT_REQUESTS:-4}
+      # Memory contract, self-checked at startup (recommender/README.md
+      # "Memory budget"): MAX_CONCURRENT_REQUESTS x SANDBOX_MEMORY_MB +
+      # PARENT_MEMORY_HEADROOM_MB must fit mem_limit below.
+      # Defaults: 3 x 512 + 256 = 1792 MB <= 2048 MB. When it does not fit the
+      # service lowers its concurrency (logged warning); when not even one
+      # sandbox child fits it refuses to start instead of letting the OOM
+      # killer take the HTTP parent.
+      MAX_CONCURRENT_REQUESTS: ${RECOMMENDER_MAX_CONCURRENT_REQUESTS:-3}
       REQUEST_QUEUE_TIMEOUT_SECONDS: ${RECOMMENDER_QUEUE_TIMEOUT_SECONDS:-0.05}
+      # Socket timeout + total deadline for reading one request body; bodies
+      # are read before a concurrency slot is taken.
+      REQUEST_SOCKET_TIMEOUT_SECONDS: ${RECOMMENDER_SOCKET_TIMEOUT_SECONDS:-10}
+      PARENT_MEMORY_HEADROOM_MB: ${RECOMMENDER_PARENT_MEMORY_HEADROOM_MB:-256}
       # Optional researcher-sandbox budget overrides (see recommender/README.md).
       SANDBOX_STAGE_WALL_SECONDS: ${SANDBOX_STAGE_WALL_SECONDS:-3.0}
       SANDBOX_PIPELINE_WALL_SECONDS: ${SANDBOX_PIPELINE_WALL_SECONDS:-8.0}
@@ -43,7 +63,9 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 64
-    mem_limit: 1g
+    # Sized for the defaults above (tmpfs /tmp is charged to this cgroup too).
+    mem_limit: ${RECOMMENDER_MEM_LIMIT:-2g}
+    restart: unless-stopped
     networks:
       - recommender_internal
     healthcheck:
@@ -64,12 +86,18 @@ services:
       - pgdata:/var/lib/postgresql/data
     networks:
       - database_internal
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U yeh -d yourexperimenthub"]
       interval: 5s
       timeout: 3s
       retries: 12
 
+  # One-shot schema gate: `prisma migrate deploy` of the committed history in
+  # backend/prisma/postgres/migrations (authored with scripts/postgres-migration.sh;
+  # `docker compose run --rm migrate prisma migrate status` inspects a database,
+  # `... prisma migrate resolve --applied <dir>` baselines one created by the
+  # former `db push` flow). No restart policy: it must run exactly once per up.
   migrate:
     build: ./backend
     environment:
@@ -104,9 +132,13 @@ services:
       # Same-origin in production (nginx proxies /api), so CORS barely matters;
       # set it to the public origin anyway for correctness.
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
-      # nginx reaches the API over Docker's private edge network and overwrites
-      # forwarded client headers. Avoid hop-count trust, which is path-sensitive.
-      TRUST_PROXY: ${TRUST_PROXY:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+      # nginx reaches the API over the `edge` network (fixed subnet below) and
+      # overwrites forwarded client headers. Trust X-Forwarded-* from loopback
+      # and that subnet ONLY: the recommender (which runs researcher code) and
+      # postgres share other networks with the API and must never be able to
+      # forge a client address by calling :3001 directly. Avoid hop-count
+      # trust, which is path-sensitive. Change EDGE_SUBNET and this together.
+      TRUST_PROXY: ${TRUST_PROXY:-127.0.0.1,::1,${EDGE_SUBNET:-10.213.0.0/24}}
       # Optional Python recommender service. The API falls back to its local
       # heuristic if this URL is blank or unavailable.
       RECOMMENDER_URL: ${RECOMMENDER_URL:-http://recommender:7010}
@@ -116,7 +148,20 @@ services:
       PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:8080}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: "${EMAIL_FROM:-YourExperimentHub <studies@example.com>}"
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # There is no platform OpenRouter or YouTube key: researchers send their
+      # own key with each synthetic run or enrichment request (never stored).
+      # Concurrent recommender (Python) calls per experiment, per API replica.
+      RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT: ${RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT:-2}
+      # Sessions: the refresh token is an HttpOnly cookie. Secure by default;
+      # browsers accept Secure cookies on http://localhost but not on other
+      # plain-HTTP hosts — set COOKIE_SECURE=false only for such test setups.
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      # Researcher self-registration: unset + production => closed. Either set
+      # an access code (>= 12 chars) or explicitly allow open sign-up.
+      RESEARCHER_SIGNUP_CODE: ${RESEARCHER_SIGNUP_CODE:-}
+      ALLOW_OPEN_RESEARCHER_SIGNUP: ${ALLOW_OPEN_RESEARCHER_SIGNUP:-false}
+      # Participant invitations expire this many days after being (re)issued.
+      INVITATION_TTL_DAYS: ${INVITATION_TTL_DAYS:-30}
       # Schema sync is owned by the one-shot migrate service above.
       RUN_MIGRATIONS: "false"
     volumes:
@@ -125,11 +170,23 @@ services:
     init: true
     read_only: true
     tmpfs:
-      - /tmp:rw,nosuid,nodev,size=1g
+      # Uploads spool under /app/uploads/tmp (the volume), not here; /tmp only
+      # needs room for runtime scratch files. tmpfs is charged to mem_limit.
+      - /tmp:rw,nosuid,nodev,size=128m
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # ffmpeg/ffprobe parse attacker-supplied files (at most 2 at a time, see
+    # backend/src/lib/ffmpeg.ts): cap the blast radius. 2g = Node (~400 MB with
+    # a 500 MB upload streaming through) + 2 x ffmpeg on a 4K source (<= 500 MB
+    # each) + tmpfs. 256 pids = Node's thread pool + 2 x ffmpeg auto-threading.
+    mem_limit: ${API_MEM_LIMIT:-2g}
+    pids_limit: 256
+    # The API drains in-flight requests on SIGTERM and force-exits after ~25 s;
+    # give it that long before Docker sends SIGKILL (default is 10 s).
+    stop_grace_period: 40s
+    restart: unless-stopped
     networks:
       - edge
       - database_internal
@@ -157,12 +214,19 @@ services:
       # build as a named context (COPY --from=infra in frontend/Dockerfile).
       additional_contexts:
         infra: ./infra
+    environment:
+      # Behind a TLS terminator / load balancer: comma-separated IPs or CIDRs
+      # of that upstream. nginx then takes the client address from its
+      # X-Forwarded-For (rate-limit keys + the address passed to the API).
+      # Empty (default) = clients connect to nginx directly; nothing changes.
+      NGINX_TRUSTED_PROXIES: ${NGINX_TRUSTED_PROXIES:-}
     ports:
       - "8080:80"
     networks:
       - edge
     security_opt:
       - no-new-privileges:true
+    restart: unless-stopped
     depends_on:
       api:
         condition: service_healthy
@@ -172,7 +236,14 @@ volumes:
   media:
 
 networks:
+  # Fixed subnet so the API's TRUST_PROXY can name exactly the ingress network
+  # (nginx -> api) and nothing else. Outside Docker's default pools
+  # (172.16.0.0/12, 192.168.0.0/16) to avoid collisions with other projects;
+  # override with EDGE_SUBNET if it clashes with your LAN/VPN.
   edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:-10.213.0.0/24}
   database_internal:
     internal: true
   recommender_internal:

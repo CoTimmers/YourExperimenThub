@@ -1,0 +1,232 @@
+import type { Dispatch, SetStateAction } from 'react'
+import { EXPERIMENT_LIMITS, SYNTHETIC_LIMITS } from '../../lib/experimentContract.ts'
+import {
+  FEEDBACK_OPTIONS,
+  createId,
+  type DatasetMode,
+  type ExperimentPurpose,
+  type FeedbackQuestion,
+  type FeedbackType,
+  type ParticipantMode,
+  type QuestionType,
+  type TrainingVideoSelection,
+} from '../../lib/experiments.ts'
+import ToggleOption from './ToggleOption.tsx'
+import { QUESTION_TYPES } from './options.ts'
+
+interface ParticipantFlowStepProps {
+  experimentPurpose: ExperimentPurpose
+  datasetMode: DatasetMode
+  participantMode: ParticipantMode
+  trainingVideoSelection: TrainingVideoSelection
+  trainingVideoCount: number
+  warmupEnabled: boolean
+  setWarmupEnabled: Dispatch<SetStateAction<boolean>>
+  warmupVideoIds: string
+  setWarmupVideoIds: Dispatch<SetStateAction<string>>
+  warmupMinWatchSeconds: number
+  setWarmupMinWatchSeconds: Dispatch<SetStateAction<number>>
+  interactionDepth: number
+  setInteractionDepth: Dispatch<SetStateAction<number>>
+  recommendationLimit: number
+  setRecommendationLimit: Dispatch<SetStateAction<number>>
+  shareData: boolean
+  setShareData: Dispatch<SetStateAction<boolean>>
+  feedbackTypes: FeedbackType[]
+  toggleFeedback: (id: FeedbackType, checked: boolean) => void
+  endFormEnabled: boolean
+  setEndFormEnabled: Dispatch<SetStateAction<boolean>>
+  questions: FeedbackQuestion[]
+  setQuestions: Dispatch<SetStateAction<FeedbackQuestion[]>>
+  updateQuestion: (id: string, patch: Partial<FeedbackQuestion>) => void
+  removeQuestion: (id: string) => void
+}
+
+export default function ParticipantFlowStep({
+  experimentPurpose,
+  datasetMode,
+  participantMode,
+  trainingVideoSelection,
+  trainingVideoCount,
+  warmupEnabled,
+  setWarmupEnabled,
+  warmupVideoIds,
+  setWarmupVideoIds,
+  warmupMinWatchSeconds,
+  setWarmupMinWatchSeconds,
+  interactionDepth,
+  setInteractionDepth,
+  recommendationLimit,
+  setRecommendationLimit,
+  shareData,
+  setShareData,
+  feedbackTypes,
+  toggleFeedback,
+  endFormEnabled,
+  setEndFormEnabled,
+  questions,
+  setQuestions,
+  updateQuestion,
+  removeQuestion,
+}: ParticipantFlowStepProps) {
+  return (
+    <>
+      {experimentPurpose === 'recommender' && (
+      <section className="builder-section">
+        <div className="builder-section__label">Step 5 of 6</div>
+        <h2>Mandatory warmup phase</h2>
+        <p>Collect initial preferences before the recommender starts. Participants see these videos in the entered order.</p>
+        <ToggleOption
+          checked={warmupEnabled}
+          onChange={setWarmupEnabled}
+          title="Require a warmup phase"
+          hint="Every participant must watch each warmup video and complete all selected feedback before recommendations begin."
+        />
+        {warmupEnabled && (
+          <div className="builder-grid" style={{ marginTop: 14 }}>
+            <div className="field">
+              <label htmlFor="warmup-video-ids">Ordered warmup video IDs</label>
+              <textarea
+                id="warmup-video-ids"
+                className="input"
+                value={warmupVideoIds}
+                maxLength={EXPERIMENT_LIMITS.warmupVideoIdsMaxLength}
+                onChange={(event) => setWarmupVideoIds(event.currentTarget.value)}
+                placeholder={datasetMode === 'existing'
+                  ? 'Platform video ID, one per line'
+                  : 'YouTube ID, YouTube URL, or direct video URL, one per line'}
+              />
+              <span className="muted">
+                {datasetMode === 'existing'
+                  ? 'Use IDs from the selected platform dataset.'
+                  : 'Warmup videos are added automatically and excluded from recommendations.'}
+              </span>
+            </div>
+            <div className="field">
+              <label htmlFor="warmup-watch-seconds">Minimum watch time per video</label>
+              <input
+                id="warmup-watch-seconds"
+                className="input"
+                type="number"
+                min={EXPERIMENT_LIMITS.warmupMinWatchSeconds.min}
+                max={EXPERIMENT_LIMITS.warmupMinWatchSeconds.max}
+                value={warmupMinWatchSeconds}
+                onChange={(event) => setWarmupMinWatchSeconds(Number(event.currentTarget.value))}
+              />
+              <span className="muted">Seconds required before the warmup video can be completed.</span>
+            </div>
+          </div>
+        )}
+      </section>
+      )}
+
+      <section className="builder-section">
+        <h2>{experimentPurpose === 'training' ? 'Feedback collection' : 'Recommendations and feedback'}</h2>
+        <p>
+          {experimentPurpose === 'training'
+            ? 'Set the number of videos and choose the feedback participants must complete on every video.'
+            : 'Configure the recommender phase that begins after warmup and select the feedback required on every video.'}
+        </p>
+        <div className="builder-grid">
+          {(experimentPurpose === 'recommender' || trainingVideoSelection === 'random') ? (
+          <div className="field">
+            <label htmlFor="depth">
+              {experimentPurpose === 'training' ? 'Videos per participant' : 'Recommended videos per participant'}
+            </label>
+            <input
+              id="depth"
+              className="input"
+              type="number"
+              min={1}
+              max={participantMode === 'synthetic' ? SYNTHETIC_LIMITS.maxInteractionsPerParticipant : EXPERIMENT_LIMITS.interactionDepth.max}
+              value={interactionDepth}
+              onChange={(e) => setInteractionDepth(Number(e.currentTarget.value))}
+            />
+          </div>
+          ) : (
+            <div className="field">
+              <label htmlFor="predefined-video-total">Videos per participant</label>
+              <output id="predefined-video-total" className="input">
+                {trainingVideoCount || 'Add predefined videos in step 3'}
+              </output>
+            </div>
+          )}
+          {experimentPurpose === 'recommender' && (
+          <div className="field">
+            <label htmlFor="recommendation-limit">Recommendations shown</label>
+            <input
+              id="recommendation-limit"
+              className="input"
+              type="number"
+              min={EXPERIMENT_LIMITS.recommendationLimit.min}
+              max={EXPERIMENT_LIMITS.recommendationLimit.max}
+              value={recommendationLimit}
+              onChange={(e) => setRecommendationLimit(Number(e.currentTarget.value))}
+            />
+          </div>
+          )}
+          <ToggleOption
+            checked={shareData}
+            onChange={setShareData}
+            title="Share data after completion"
+            hint="Publish anonymized interaction logs and feedback for reuse."
+          />
+        </div>
+        <div className="builder-grid" style={{ marginTop: 12 }}>
+          {FEEDBACK_OPTIONS.map((option) => (
+            <ToggleOption
+              key={option.id}
+              checked={feedbackTypes.includes(option.id)}
+              onChange={(checked) => toggleFeedback(option.id, checked)}
+              title={option.label}
+              hint={option.id === 'implicit' ? 'Records watch time and repeated plays.' : 'Collected in the participant interface.'}
+            />
+          ))}
+        </div>
+      </section>
+
+      <section className="builder-section">
+        <h2>End feedback form</h2>
+        <p>Add questions that appear after the participant reaches the configured interaction depth.</p>
+        <ToggleOption
+          checked={endFormEnabled}
+          onChange={setEndFormEnabled}
+          title="Show final questionnaire"
+          hint="Ask participants about perceived relevance, diversity, trust, or effort."
+        />
+        {endFormEnabled && (
+          <div style={{ marginTop: 14 }}>
+            {questions.map((question) => (
+              <div className="question-row" key={question.id}>
+                <input
+                  className="input"
+                  value={question.text}
+                  maxLength={EXPERIMENT_LIMITS.questionTextMaxLength}
+                  onChange={(e) => updateQuestion(question.id, { text: e.currentTarget.value })}
+                  placeholder="Question text"
+                  aria-label="Question text"
+                />
+                <select
+                  className="input"
+                  value={question.type}
+                  aria-label="Question type"
+                  onChange={(e) => updateQuestion(question.id, { type: e.currentTarget.value as QuestionType })}
+                >
+                  {QUESTION_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
+                </select>
+                <button type="button" className="icon-btn" aria-label="Remove question" onClick={() => removeQuestion(question.id)}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6 6 18" strokeLinecap="round" />
+                  </svg>
+                </button>
+              </div>
+            ))}
+            <button type="button" className="btn" onClick={() => setQuestions((items) => [...items, { id: createId(), text: '', type: 'text' }])}>
+              Add question
+            </button>
+          </div>
+        )}
+      </section>
+    </>
+  )
+}

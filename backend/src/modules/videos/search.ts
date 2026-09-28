@@ -13,7 +13,7 @@ export type SearchSort = 'relevance' | 'date' | 'views';
 export const MAX_SEARCH_OFFSET = 1000;
 
 // LIKE wildcards in the user's query must match literally.
-const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+export const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 export interface SearchResult {
   ids: string[]; // video ids in final display order

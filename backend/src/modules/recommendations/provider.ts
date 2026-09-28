@@ -52,6 +52,11 @@ const RankedItemSchema = z.object({
   reason: z.string().max(200).optional(),
 });
 
+// Recommender contract: at most this many candidates per request (the
+// service answers 400 above it). Callers curate far fewer; the cap is a
+// guarantee, not a target.
+export const MAX_RECOMMENDER_CANDIDATES = 2000;
+
 const RankedResponseSchema = z.object({
   items: z.array(RankedItemSchema).max(500),
   nextCursor: z.string().nullable().optional(),
@@ -228,13 +233,19 @@ export function orderCandidatesByRank<T extends { id: string }>(
   return ordered;
 }
 
+function boundedCandidates<T extends { candidates: RecommendationCandidate[] }>(input: T): T {
+  return input.candidates.length > MAX_RECOMMENDER_CANDIDATES
+    ? { ...input, candidates: input.candidates.slice(0, MAX_RECOMMENDER_CANDIDATES) }
+    : input;
+}
+
 export function rankHomeWithRecommender(input: {
   profile: RecommendationProfile;
   candidates: RecommendationCandidate[];
   limit: number;
   offset: number;
 }): Promise<RankedRecommendation[] | null> {
-  return postToRecommender('/recommendations/home', input);
+  return postToRecommender('/recommendations/home', boundedCandidates(input));
 }
 
 export function rankRelatedWithRecommender(input: {
@@ -243,5 +254,5 @@ export function rankRelatedWithRecommender(input: {
   candidates: RecommendationCandidate[];
   limit: number;
 }): Promise<RankedRecommendation[] | null> {
-  return postToRecommender('/recommendations/related', input);
+  return postToRecommender('/recommendations/related', boundedCandidates(input));
 }

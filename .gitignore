@@ -229,3 +229,6 @@ backend/*.db-journal
 backend/prisma/*.db
 backend/prisma/*.db-journal
 frontend/dist/
+
+# Postgres schema derived from backend/prisma/schema.prisma at build time
+backend/prisma/postgres/schema.prisma

@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import importlib.metadata
 import importlib.util
+import ipaddress
 import json
 import math
 import os
@@ -29,10 +30,12 @@ import threading
 import time
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, MutableMapping
 
 from research_pipeline import (
     ALLOWED_IMPORT_ROOTS,
+    SANDBOX_MEMORY_MB,
+    THREAD_CAP_ENV_VARS,
     RequestValidationError,
     evaluate_filter_batch,
     rank_experiment,
@@ -40,8 +43,78 @@ from research_pipeline import (
 )
 
 
+# /filters/validate and /recommendations/experiment execute caller-supplied
+# Python with no authentication of their own: the Node API is the only intended
+# caller.  Outside a container there is no network boundary, so bind to
+# loopback unless told otherwise (the Dockerfile sets HOST=0.0.0.0 explicitly).
+DEFAULT_HOST = "127.0.0.1"
+CONTAINER_MARKER_FILES = ("/.dockerenv", "/run/.containerenv")
+
+# Environment variables the broker keeps.  Everything else is removed at startup
+# so sandbox children — spawned with the parent's C environ — never inherit a
+# developer's shell (cloud credentials, tokens, ...).  Prefixes cover locale,
+# interpreter, and sandbox tuning; exact names cover the service's own knobs.
+ENVIRONMENT_ALLOWLIST = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "TZ", "LANG", "LANGUAGE",
+    "TMPDIR", "TEMP", "TMP",
+    "HOST", "PORT", "LOG_REQUESTS",
+    "MAX_CONCURRENT_REQUESTS", "REQUEST_QUEUE_TIMEOUT_SECONDS",
+    "REQUEST_SOCKET_TIMEOUT_SECONDS", "READINESS_CACHE_SECONDS",
+    "PARENT_MEMORY_HEADROOM_MB",
+    *THREAD_CAP_ENV_VARS,
+})
+ENVIRONMENT_ALLOWLIST_PREFIXES = ("LC_", "PYTHON", "SANDBOX_")
+
+
+def environment_variable_allowed(name: str) -> bool:
+    return name in ENVIRONMENT_ALLOWLIST or name.startswith(ENVIRONMENT_ALLOWLIST_PREFIXES)
+
+
+def scrub_environment(environ: MutableMapping[str, str] | None = None) -> list[str]:
+    """Delete every variable outside the allowlist.  ``os.environ`` deletions
+    call unsetenv(), so processes spawned afterwards inherit the reduced set.
+    Returns the removed names (never values) for the startup log."""
+    target = os.environ if environ is None else environ
+    removed = sorted(name for name in list(target) if not environment_variable_allowed(name))
+    for name in removed:
+        del target[name]
+    return removed
+
+
+def is_loopback_host(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def running_in_container(root: str = "/") -> bool:
+    """Best effort: Docker/Podman marker files or an enforced cgroup limit."""
+    for marker in CONTAINER_MARKER_FILES:
+        if os.path.exists(os.path.join(root, marker.lstrip("/"))):
+            return True
+    return cgroup_memory_limit_bytes(root) is not None
+
+
+def bind_exposure_warning(host: str, *, in_container: bool) -> str | None:
+    """Text of the startup warning for a non-loopback bind outside a container,
+    or None when the bind is fine."""
+    if in_container or is_loopback_host(host):
+        return None
+    return (
+        f"HOST={host} exposes the unauthenticated code-executing endpoints "
+        "(/filters/validate, /recommendations/experiment) to every network "
+        "interface of this machine, and there is no container boundary here. "
+        f"Use HOST={DEFAULT_HOST} (the default) or run the service in its container."
+    )
+
+
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 MAX_BODY_BYTES = 8 * 1024 * 1024
+# Contract C6: the Node provider never sends more than this many candidates to
+# the feed endpoints; larger payloads are a 400, not a slow request.
+MAX_FEED_CANDIDATES = 2000
+BODY_CHUNK_BYTES = 64 * 1024
 
 
 def _bounded_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -86,14 +159,120 @@ PACKAGE_VERSIONS: dict[str, str | None] = {
     package: _package_version(package) for package in _THIRD_PARTY_ROOTS
 }
 
-MAX_CONCURRENT_REQUESTS = _bounded_int_env("MAX_CONCURRENT_REQUESTS", 4, 1, 32)
+MAX_CONCURRENT_REQUESTS = _bounded_int_env("MAX_CONCURRENT_REQUESTS", 3, 1, 32)
 REQUEST_QUEUE_TIMEOUT_SECONDS = _bounded_float_env("REQUEST_QUEUE_TIMEOUT_SECONDS", 0.05, 0.0, 5.0)
 READINESS_CACHE_SECONDS = _bounded_float_env("READINESS_CACHE_SECONDS", 30.0, 1.0, 300.0)
+# Per-recv socket timeout AND the total budget for reading one request body.
+# The body is read BEFORE a concurrency slot is taken, so a client that
+# dribbles bytes can hold a connection thread for at most this long and never
+# a ranking slot.
+REQUEST_SOCKET_TIMEOUT_SECONDS = _bounded_float_env("REQUEST_SOCKET_TIMEOUT_SECONDS", 10.0, 1.0, 120.0)
+# Memory the HTTP parent needs beside the sandbox children: the interpreter,
+# in-flight request bodies, the readiness-probe child (a fixed trivial
+# function, no numpy) and the container's tmpfs /tmp, which is charged to the
+# same cgroup.
+PARENT_MEMORY_HEADROOM_MB = _bounded_int_env("PARENT_MEMORY_HEADROOM_MB", 256, 64, 4096)
 REQUEST_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 ACTIVE_REQUESTS_LOCK = threading.Lock()
 ACTIVE_REQUESTS = 0
 READINESS_LOCK = threading.Lock()
 READINESS_CACHE: tuple[float, bool, str] = (0.0, False, "not checked")
+CGROUP_MEMORY_LIMIT_MB: int | None = None
+
+# cgroup v2 (Docker >= 20.10 on a v2 host) and the v1 fallback. A missing file
+# or the literal "max" means "no limit" (bare metal, dev).
+CGROUP_MEMORY_LIMIT_FILES = (
+    "/sys/fs/cgroup/memory.max",
+    "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+)
+# cgroup v1 reports "unlimited" as a huge page-rounded number, not a keyword.
+CGROUP_UNLIMITED_THRESHOLD = 1 << 62
+
+
+def cgroup_memory_limit_bytes(root: str = "/") -> int | None:
+    """The container's memory limit in bytes, or None when unlimited/unknown."""
+    for relative in CGROUP_MEMORY_LIMIT_FILES:
+        path = os.path.join(root, relative.lstrip("/"))
+        try:
+            with open(path, encoding="ascii") as handle:
+                raw = handle.read().strip()
+        except OSError:
+            continue
+        if raw == "max":
+            return None
+        try:
+            value = int(raw)
+        except ValueError:
+            continue
+        if value <= 0 or value >= CGROUP_UNLIMITED_THRESHOLD:
+            return None
+        return value
+    return None
+
+
+def sandbox_memory_budget_mb(concurrency: int, sandbox_mb: int, headroom_mb: int) -> int:
+    """Worst-case resident budget: every slot's child at its RLIMIT_AS cap plus
+    the parent's headroom."""
+    return concurrency * sandbox_mb + headroom_mb
+
+
+def plan_concurrency(
+    configured: int,
+    limit_bytes: int | None,
+    *,
+    sandbox_mb: int = SANDBOX_MEMORY_MB,
+    headroom_mb: int = PARENT_MEMORY_HEADROOM_MB,
+) -> tuple[int, str]:
+    """Largest concurrency <= ``configured`` whose worst-case memory budget fits
+    the cgroup limit.  Returns ``(0, reason)`` when not even one sandbox child
+    fits — the caller must refuse to start rather than let the OOM killer take
+    the HTTP parent along with a child."""
+    if limit_bytes is None:
+        return configured, "no cgroup memory limit detected"
+    limit_mb = limit_bytes // (1024 * 1024)
+    if sandbox_memory_budget_mb(configured, sandbox_mb, headroom_mb) <= limit_mb:
+        return configured, "configured budget fits the cgroup memory limit"
+    fits = (limit_mb - headroom_mb) // sandbox_mb
+    if fits < 1:
+        return 0, (
+            f"cgroup memory limit {limit_mb} MB cannot hold one sandbox child "
+            f"({sandbox_mb} MB SANDBOX_MEMORY_MB) plus {headroom_mb} MB parent headroom; "
+            "raise the container mem_limit or lower SANDBOX_MEMORY_MB"
+        )
+    return fits, (
+        f"configured MAX_CONCURRENT_REQUESTS={configured} needs "
+        f"{sandbox_memory_budget_mb(configured, sandbox_mb, headroom_mb)} MB "
+        f"(concurrency x {sandbox_mb} MB + {headroom_mb} MB headroom) but the cgroup "
+        f"memory limit is {limit_mb} MB; lowered to {fits}"
+    )
+
+
+def apply_memory_budget() -> None:
+    """Startup self-check: reconcile the concurrency slots with the container
+    memory limit.  Lowers concurrency when it can, refuses to start when even
+    one child cannot fit.  Called from main(), never at import."""
+    global MAX_CONCURRENT_REQUESTS, REQUEST_SLOTS, CGROUP_MEMORY_LIMIT_MB
+    limit_bytes = cgroup_memory_limit_bytes()
+    CGROUP_MEMORY_LIMIT_MB = None if limit_bytes is None else limit_bytes // (1024 * 1024)
+    effective, reason = plan_concurrency(MAX_CONCURRENT_REQUESTS, limit_bytes)
+    fields = {
+        "configuredMaxConcurrentRequests": MAX_CONCURRENT_REQUESTS,
+        "sandboxMemoryMb": SANDBOX_MEMORY_MB,
+        "parentHeadroomMb": PARENT_MEMORY_HEADROOM_MB,
+        "cgroupMemoryLimitMb": CGROUP_MEMORY_LIMIT_MB,
+        "reason": reason,
+    }
+    if effective < 1:
+        _log_event("memory_budget_unsatisfiable", level="error", **fields)
+        raise SystemExit(f"refusing to start: {reason}")
+    if effective != MAX_CONCURRENT_REQUESTS:
+        _log_event("memory_budget_reduced", level="warning", effectiveMaxConcurrentRequests=effective, **fields)
+        MAX_CONCURRENT_REQUESTS = effective
+        REQUEST_SLOTS = threading.BoundedSemaphore(effective)
+    else:
+        _log_event("memory_budget_ok", requiredMb=sandbox_memory_budget_mb(
+            effective, SANDBOX_MEMORY_MB, PARENT_MEMORY_HEADROOM_MB
+        ), **fields)
 
 
 def _log_event(event: str, **fields: Any) -> None:
@@ -208,7 +387,20 @@ def list_field(obj: dict[str, Any], key: str) -> set[str]:
     return {str(item) for item in raw}
 
 
+def feed_candidates(payload: dict[str, Any]) -> list[Any]:
+    """Candidate list for the feed endpoints, bounded per contract C6."""
+    raw = payload.get("candidates", [])
+    if not isinstance(raw, list):
+        raise RequestValidationError("candidates must be a list")
+    if len(raw) > MAX_FEED_CANDIDATES:
+        raise RequestValidationError(
+            f"At most {MAX_FEED_CANDIDATES} candidates may be ranked per request (got {len(raw)})"
+        )
+    return raw
+
+
 def rank_home(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    candidates = feed_candidates(payload)
     user = profile(payload)
     liked = list_field(user, "likedVideoIds")
     disliked = list_field(user, "dislikedVideoIds")
@@ -217,7 +409,7 @@ def rank_home(payload: dict[str, Any]) -> list[dict[str, Any]]:
     recent_tags = {tag.lower() for tag in list_field(user, "recentTags")}
 
     items: list[tuple[float, str, dict[str, Any]]] = []
-    for video in payload.get("candidates", []):
+    for video in candidates:
         if not isinstance(video, dict) or not isinstance(video.get("id"), str):
             continue
 
@@ -251,6 +443,7 @@ def rank_home(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def rank_related(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    candidates = feed_candidates(payload)
     source = payload.get("sourceVideo")
     if not isinstance(source, dict):
         source = {}
@@ -263,7 +456,7 @@ def rank_related(payload: dict[str, Any]) -> list[dict[str, Any]]:
     watched = list_field(user, "watchedVideoIds")
 
     items: list[tuple[float, str, dict[str, Any]]] = []
-    for video in payload.get("candidates", []):
+    for video in candidates:
         if not isinstance(video, dict) or not isinstance(video.get("id"), str):
             continue
 
@@ -301,6 +494,9 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "Recommender"
     request_id = ""
     response_status = 0
+    # socketserver applies this to the connection in setup(): every recv/send
+    # is bounded, so a stalled peer cannot pin a connection thread forever.
+    timeout = REQUEST_SOCKET_TIMEOUT_SECONDS
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # Access logs are emitted as bounded JSON in _log_request so Node and
@@ -364,6 +560,8 @@ class Handler(BaseHTTPRequestHandler):
                     "sandbox": sandbox,
                     "activeRequests": _active_request_count(),
                     "maxConcurrentRequests": MAX_CONCURRENT_REQUESTS,
+                    "sandboxMemoryMb": SANDBOX_MEMORY_MB,
+                    "cgroupMemoryLimitMb": CGROUP_MEMORY_LIMIT_MB,
                     "packages": PACKAGE_VERSIONS,
                 }
                 if not sandbox:
@@ -374,8 +572,74 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self._log_request(started_at)
 
+    def _read_body(self, length: int) -> bytes | None:
+        """Read exactly ``length`` bytes under one wall-clock deadline.
+
+        ``read1`` returns after a single recv, so the deadline is checked between
+        packets — a peer trickling one byte per second cannot stretch the read
+        beyond REQUEST_SOCKET_TIMEOUT_SECONDS.  Returns None when the peer closes
+        early; raises TimeoutError when the deadline or the socket timeout hits.
+        """
+        deadline = time.monotonic() + REQUEST_SOCKET_TIMEOUT_SECONDS
+        read_some = getattr(self.rfile, "read1", self.rfile.read)
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            if time.monotonic() > deadline:
+                raise TimeoutError("request body read exceeded its deadline")
+            chunk = read_some(min(remaining, BODY_CHUNK_BYTES))
+            if not chunk:
+                return None
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
     def do_POST(self) -> None:
         started_at = self._prepare_request()
+        # Everything up to and including the body read happens BEFORE a
+        # concurrency slot is taken: a slow or stalled client costs a bounded
+        # connection thread, never one of the ranking slots.
+        try:
+            length = int(self.headers.get("content-length", "0"))
+        except ValueError:
+            self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "Invalid content length"}})
+            self._log_request(started_at)
+            return
+        if self.headers.get("transfer-encoding"):
+            self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "Chunked request bodies are not supported"}})
+            self._log_request(started_at)
+            return
+        if length <= 0:
+            self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "A JSON request body is required"}})
+            self._log_request(started_at)
+            return
+        if length > MAX_BODY_BYTES:
+            self.send_json(413, {"error": {"code": "PAYLOAD_TOO_LARGE", "message": "Request body too large"}})
+            self._log_request(started_at)
+            return
+        try:
+            raw_body = self._read_body(length)
+        except TimeoutError:
+            self.close_connection = True
+            try:
+                self.send_json(408, {"error": {"code": "REQUEST_TIMEOUT", "message": "Request body was not received in time"}})
+            except OSError:
+                # The stalled peer may not accept the answer either.
+                self.response_status = 408
+            self._log_request(started_at)
+            return
+        except OSError:
+            # Peer reset the connection mid-body: nothing to answer to.
+            self.close_connection = True
+            self.response_status = 0
+            self._log_request(started_at)
+            return
+        if raw_body is None:
+            self.close_connection = True
+            self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "Incomplete request body"}})
+            self._log_request(started_at)
+            return
+
         acquired = REQUEST_SLOTS.acquire(timeout=REQUEST_QUEUE_TIMEOUT_SECONDS)
         if not acquired:
             self.send_json(
@@ -393,26 +657,19 @@ class Handler(BaseHTTPRequestHandler):
 
         active_requests = _request_started()
         try:
+            # Parsing happens inside the slot so the number of fully
+            # materialised 8 MB payloads is bounded by the concurrency limit.
+            # RecursionError covers pathologically nested JSON ('[' * 200000);
+            # ValueError covers the remaining decoder failures (JSONDecodeError
+            # is a subclass) — all are the client's fault, never a dropped
+            # connection.
             try:
-                length = int(self.headers.get("content-length", "0"))
-            except ValueError:
-                self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "Invalid content length"}})
-                return
-            if self.headers.get("transfer-encoding"):
-                self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "Chunked request bodies are not supported"}})
-                return
-            if length <= 0:
-                self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "A JSON request body is required"}})
-                return
-            if length > MAX_BODY_BYTES:
-                self.send_json(413, {"error": {"code": "PAYLOAD_TOO_LARGE", "message": "Request body too large"}})
-                return
-
-            try:
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
+                payload = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError, RecursionError):
                 self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "Invalid JSON"}})
                 return
+            finally:
+                del raw_body
             if not isinstance(payload, dict):
                 self.send_json(400, {"error": {"code": "BAD_REQUEST", "message": "JSON body must be an object"}})
                 return
@@ -455,13 +712,24 @@ class RecommenderHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> None:
-    host = os.getenv("HOST", "0.0.0.0")
+    host = os.getenv("HOST", DEFAULT_HOST)
     port = int(os.getenv("PORT", "7010"))
+    # Configuration has been read (module constants above); from here on the
+    # environment only needs to serve the interpreter and the sandbox children.
+    removed = scrub_environment()
+    _log_event("environment_scrubbed", removedCount=len(removed), removed=removed[:50])
+    apply_memory_budget()
+    exposure = bind_exposure_warning(host, in_container=running_in_container())
+    if exposure:
+        _log_event("insecure_bind_address", level="warning", host=host, detail=exposure)
     server = RecommenderHTTPServer((host, port), Handler)
     _log_event(
         "server_started",
         address=f"http://{host}:{port}",
         maxConcurrentRequests=MAX_CONCURRENT_REQUESTS,
+        sandboxMemoryMb=SANDBOX_MEMORY_MB,
+        cgroupMemoryLimitMb=CGROUP_MEMORY_LIMIT_MB,
+        requestSocketTimeoutSeconds=REQUEST_SOCKET_TIMEOUT_SECONDS,
     )
     try:
         server.serve_forever()

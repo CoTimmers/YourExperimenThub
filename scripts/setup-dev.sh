@@ -55,7 +55,7 @@ if [[ ! -x "$venv_dir/bin/python" ]]; then
 fi
 
 echo "Installing recommender dependencies…"
-"$venv_dir/bin/python" -m pip install -r "$repo_root/recommender/requirements.txt"
+"$venv_dir/bin/python" -m pip install --require-hashes -r "$repo_root/recommender/requirements.txt"
 if ! "$venv_dir/bin/python" -c 'import numpy' >/dev/null 2>&1; then
   echo "The existing recommender virtual environment is incompatible with this machine." >&2
   echo "Remove $venv_dir and rerun this script." >&2

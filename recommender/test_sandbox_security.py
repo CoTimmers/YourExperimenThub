@@ -9,17 +9,26 @@ instead of hanging or crashing the service.
 
 from __future__ import annotations
 
+import json
+import multiprocessing
 import os
+import pickle
+import subprocess
 import sys
 import time
 import unittest
 from unittest.mock import patch
 
+import research_pipeline
 from research_pipeline import (
     CUSTOM_FILTER_WALL_SECONDS,
     MAX_AST_DEPTH,
     MAX_AST_NODES,
     MAX_LITERAL_STRING_CHARS,
+    MAX_WORKER_ERROR_CHARS,
+    _decode_worker_report,
+    _receive_worker_report,
+    evaluate_filter_batch,
     validate_filter_request,
 )
 
@@ -435,6 +444,133 @@ class RuntimeContainmentTests(unittest.TestCase):
         self.assertTrue(result.get("error"))
         # An error report, not a hang or an unstructured worker crash.
         self.assertLess(elapsed, CUSTOM_FILTER_WALL_SECONDS + 7.0)
+
+
+BOMB_FIRED = False
+
+
+def _arm_bomb():
+    global BOMB_FIRED
+    BOMB_FIRED = True
+
+
+class PickleBomb:
+    """Unpickling this object calls _arm_bomb(): the classic pickle gadget a
+    compromised child would use against a parent that calls recv()/loads()."""
+
+    def __reduce__(self):
+        return (_arm_bomb, ())
+
+
+class BrokerIsolationTests(unittest.TestCase):
+    """The long-lived HTTP broker must never trust bytes from the sandbox child:
+    reports are JSON, size-capped, and shape-checked; nothing is unpickled."""
+
+    def setUp(self):
+        global BOMB_FIRED
+        BOMB_FIRED = False
+
+    def test_the_gadget_really_fires_when_unpickled(self):
+        # Proves the following tests are meaningful.
+        pickle.loads(pickle.dumps(PickleBomb()))
+        self.assertTrue(BOMB_FIRED)
+
+    def test_pickle_payload_from_a_fake_child_is_rejected_without_executing(self):
+        result = _decode_worker_report(pickle.dumps(PickleBomb()), "pre", 1)
+        self.assertFalse(BOMB_FIRED)
+        self.assertEqual(result.results, [])
+        self.assertIn("invalid result", result.error)
+
+        # Through the real connection path: a fake child that uses send()
+        # (which pickles) instead of the JSON send_bytes() contract.
+        reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
+        try:
+            writer.send(PickleBomb())
+            result = _receive_worker_report(reader, "pre", 1)
+        finally:
+            writer.close()
+            reader.close()
+        self.assertFalse(BOMB_FIRED)
+        self.assertEqual(result.results, [])
+        self.assertIn("invalid result", result.error)
+
+    def test_oversized_report_is_refused_from_its_length_header(self):
+        reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
+        try:
+            with patch.object(research_pipeline, "MAX_WORKER_MESSAGE_BYTES", 1024):
+                writer.send_bytes(b"[" * 2048)
+                result = _receive_worker_report(reader, "algorithm", 1)
+        finally:
+            writer.close()
+            reader.close()
+        self.assertEqual(result.results, [])
+        self.assertIn("oversized", result.error)
+        # The decoder itself also refuses a payload above the cap.
+        with patch.object(research_pipeline, "MAX_WORKER_MESSAGE_BYTES", 16):
+            self.assertIn("oversized", _decode_worker_report(b'{"results":[{"value":true}]}', "pre", 1).error)
+
+    def test_decoder_enforces_exact_shapes(self):
+        rejected = [
+            (b"not json", "pre", 1),
+            (b"[" * 100_000, "pre", 1),
+            (b"[]", "pre", 0),
+            (b'{"results":[{"value":true}],"extra":1}', "pre", 1),
+            (b'{"results":[{"value":true},{"value":false}]}', "pre", 1),
+            (b'{"results":"[]"}', "pre", 0),
+            (b'{"results":[{"value":1}]}', "pre", 1),
+            (b'{"results":[{"value":true}]}', "algorithm", 1),
+            (b'{"results":[{"value":NaN}]}', "algorithm", 1),
+            (b'{"results":[{"value":-Infinity}]}', "post", 1),
+            (b'{"results":[{"value":"1"}]}', "algorithm", 1),
+            (b'{"results":[{"value":1,"error":"x"}]}', "algorithm", 1),
+            (b'{"results":[{"error":""}]}', "algorithm", 1),
+            (b'{"results":[{"error":5}]}', "algorithm", 1),
+            (b'{"results":[[true]]}', "pre", 1),
+            (b'{"error":123}', "algorithm", 1),
+            (b'{"error":""}', "algorithm", 1),
+            (b'{"error":"x","results":[]}', "algorithm", 0),
+            (b"\xff\xfe", "pre", 1),
+        ]
+        for raw, stage, rows in rejected:
+            with self.subTest(raw=raw[:40], stage=stage):
+                result = _decode_worker_report(raw, stage, rows)
+                self.assertEqual(result.results, [])
+                self.assertEqual(result.error, "The filter worker returned an invalid result.")
+
+        accepted = _decode_worker_report(b'{"results":[{"value":true},{"error":"KeyError: x"}]}', "pre", 2)
+        self.assertIsNone(accepted.error)
+        self.assertEqual(accepted.results, [{"value": True}, {"error": "KeyError: x"}])
+        accepted = _decode_worker_report(b'{"results":[{"value":1},{"value":2.5}]}', "algorithm", 2)
+        self.assertEqual(accepted.results, [{"value": 1.0}, {"value": 2.5}])
+        self.assertIsInstance(accepted.results[0]["value"], float)
+        long_error = json.dumps({"error": "E" * (MAX_WORKER_ERROR_CHARS + 500)}).encode()
+        self.assertEqual(len(_decode_worker_report(long_error, "pre", 1).error), MAX_WORKER_ERROR_CHARS)
+
+    def test_real_child_reports_travel_as_json_end_to_end(self):
+        source = "def pre_filter(candidate, context):\n    return candidate['x'] > 1\n"
+        result = evaluate_filter_batch("pre", source, [({"x": 2}, {}), ({"y": 1}, {})])
+        self.assertIsNone(result.error)
+        self.assertEqual(result.results[0], {"value": True})
+        self.assertIn("KeyError", result.results[1]["error"])
+
+    @unittest.skipIf(sys.platform == "win32", "no resource module on Windows")
+    def test_worker_limits_disable_core_dumps(self):
+        # In a subprocess: the limits also cap CPU/address space and must not
+        # apply to the test runner itself.
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import resource, research_pipeline as rp; rp._set_worker_limits(1.0); "
+                "print(resource.getrlimit(resource.RLIMIT_CORE))",
+            ],
+            cwd=os.path.dirname(os.path.abspath(research_pipeline.__file__)),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertEqual(probe.stdout.strip(), "(0, 0)")
 
 
 if __name__ == "__main__":

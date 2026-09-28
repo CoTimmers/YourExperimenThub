@@ -49,20 +49,29 @@ The ports are 7010 (recommender), 3001 (API), and 5173 (web app).
 ## Make a change
 
 Backend modules usually keep route registration and domain behavior together.
-Reuse helpers in `backend/src/lib/`, validate inputs at the route boundary, and
-enforce ownership and visibility on the server. If persisted data changes,
-update `backend/prisma/schema.prisma`, run `npm run db:push` from `backend/`,
-and update the seed if newcomers need representative data.
+Reuse helpers in `backend/src/lib/` (pagination cursors, rate-limit classes in
+`rate-limits.ts`, visibility in `videos.ts`), validate inputs at the route
+boundary, and enforce ownership and visibility on the server. If persisted data
+changes, update `backend/prisma/schema.prisma`, run `npm run db:push` from
+`backend/`, generate the matching Postgres migration with
+`scripts/postgres-migration.sh <name>` (needs Docker; review the SQL — renames
+become DROP + ADD unless edited), and update the seed if newcomers need
+representative data.
 
 Frontend pages should call typed functions from `frontend/src/api/endpoints.ts`.
 Keep wire types in `frontend/src/api/types.ts`, reusable UI in `components/`,
 and experiment-domain behavior in `lib/`. Published experiments must never
-trust browser storage as their source of truth.
+trust browser storage as their source of truth. Research enums and limits the
+UI enforces live in `frontend/src/lib/experimentContract.ts`; a backend test
+compares them with the backend Zod schemas, so change both sides together.
 
 The recommender is a security boundary. Changes to the custom-code language,
 imports, resource limits, or runtime guards need both positive pipeline tests
 and negative escape-regression tests. Read `recommender/README.md` before
-modifying its sandbox.
+modifying its sandbox. Its dependencies are hash-pinned
+(`scripts/pin-recommender-requirements.sh <version>`) and
+`test_sandbox_surface.py` fails when an upgrade changes what researcher code
+can reach; review the diff before regenerating the baseline.
 
 When an endpoint, response shape, visibility rule, or error changes, update
 `API-CONTRACT.md` in the same commit. When a dependency or scaling assumption
@@ -79,12 +88,22 @@ Run the complete local gate before opening a pull request:
 For a running Docker stack, also exercise the user journey:
 
 ```bash
+export RESEARCHER_SIGNUP_CODE=<the code from your .env>
 node scripts/e2e-smoke.mjs
-node scripts/e2e-research-algorithm.mjs
+node scripts/e2e-research-algorithm.mjs http://localhost:8080
 ```
 
-The smoke scripts use `http://localhost:8080` by default; set `BASE_URL` to
-target another deployment.
+`e2e-smoke.mjs` targets `http://localhost:8080` and `e2e-research-algorithm.mjs`
+the API on `http://localhost:3001` by default; pass a URL argument or set
+`BASE_URL` to target another deployment. Both register researcher accounts, so
+they send `RESEARCHER_SIGNUP_CODE` when it is set.
+
+Backend integration tests build the real app with `buildTestApp()` and create
+users with `createTestUser()` (`backend/test/helpers/`); every test file gets
+its own copy of a freshly pushed SQLite schema, so no external service is
+needed. Use `buildApp({ rateLimit: true })` in suites that exercise rate
+limits. Frontend unit tests live next to the code (`*.test.ts`, vitest; add
+`// @vitest-environment jsdom` for browser APIs).
 
 ## Local files and secrets
 
@@ -96,7 +115,7 @@ issues, or commits.
 
 ## Pull-request checklist
 
-- The focused tests and `./scripts/check.sh` pass.
+- The focused tests and `./scripts/check.sh` pass (lint must report zero warnings).
 - New behavior has a regression test at the appropriate boundary.
 - API and architecture documentation match the implementation.
 - No database, upload, build output, credential, or participant data is staged.

@@ -23,27 +23,41 @@ clients, contexts, or shared components, and never call `fetch` directly.
 ## src/api/client.ts
 
 ```ts
-api.get<T>(path)                      // path is relative to /api/v1, e.g. '/videos'
-api.post<T>(path, body?)
-api.patch<T>(path, body?)
-api.put<T>(path, body?)
-api.del<T = void>(path)
-api.upload<T>(path, formData, onProgress?)  // onProgress(percent: 0–100 int)
+api.get<T>(path, options?)            // path is relative to /api/v1, e.g. '/videos'
+api.post<T>(path, body?, options?)
+api.patch<T>(path, body?, options?)
+api.put<T>(path, body?, options?)
+api.del<T = void>(path, options?)
+api.upload<T>(path, formData, onProgress?, options?)  // onProgress(percent: 0–100 int)
+// options = { signal?: AbortSignal } — aborted calls reject with ApiError(0, 'ABORTED')
 
 class ApiError extends Error { status: number; code: string; message: string }
 qs(params)            // '?a=1&b=2' from defined/non-empty values, else ''
-getAccessToken() / getRefreshToken() / setTokens(a, r) / clearTokens() / hasTokens()
+apiPath`/channels/${handle}`   // encodes every interpolated path segment — always use it
+getAccessToken() / hasSession() / startSession(token) / endSession()
+refreshSession() / ensureSession()
 ```
 
-- Tokens live in localStorage (`accessToken`, `refreshToken`); Authorization
-  header is attached automatically.
-- 401 on an authed call → single-flight `/auth/refresh` → retry once. If
-  refresh is rejected, tokens are cleared and a `'auth:logout'` window event
-  fires (AuthContext already listens — you don't need to).
+- The access token lives **in memory only**. The refresh token is an HttpOnly
+  cookie (`yeh_refresh`, path `/api/v1/auth`) that JavaScript never sees;
+  `/auth/refresh` and `/auth/logout` are sent with `X-YEH-Session: 1`.
+  Legacy `accessToken`/`refreshToken` localStorage keys are deleted at startup.
+- Startup: every `api.*` call first awaits `ensureSession()`, which runs one
+  refresh when this browser has a session hint (`yeh.session`, not a
+  credential), so a reload restores the session before the first request.
+- 401 on an authed call → single-flight refresh → retry once. Refreshes are
+  serialized across tabs with the Web Lock `yeh-auth-refresh` (a tab that
+  waited reuses the token another tab obtained); tabs share tokens and logout
+  over `BroadcastChannel('yeh-auth')` (storage-event fallback `yeh.authPing`,
+  never a token). Only a 401 from `/auth/refresh` ends the session.
+- Window events: `'auth:logout'` (session ended here or in another tab) and
+  `'auth:session'` (a session appeared from another tab). AuthContext listens
+  to both — pages don't need to.
 - All failures throw `ApiError` surfacing the contract's
   `{ error: { code, message } }`. Typical codes to branch on: `VALIDATION`
   (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404),
-  `CONFLICT` (409), `QUOTA_EXCEEDED` (413), `RATE_LIMITED` (429).
+  `CONFLICT` / `CODE_TAKEN` / `EXPERIMENT_LOCKED` / `SYNTHETIC_RESULTS_EXIST`
+  (409), `QUOTA_EXCEEDED` (413), `RATE_LIMITED` (429).
 
 ## src/api/endpoints.ts (use these, not raw api.*)
 
@@ -52,10 +66,12 @@ Lists return `Page<T> = { items: T[]; nextCursor: string | null }` — pass
 `nextCursor` back verbatim as `cursor`; never parse it.
 
 ```ts
-// Auth (login/register store tokens; logout clears them)
-register({ email, password, handle, displayName }): Promise<AuthResponse>
-login({ email, password }): Promise<AuthResponse>
+// Auth (login/register start the in-memory session; logout ends it everywhere)
+getRegistrationOptions(options?): Promise<RegistrationOptions>   // { researcherSignup: 'open' | 'code' | 'closed' }
+register({ email, password, handle, displayName, accountType, researcherSignupCode? }): Promise<AuthResponse>
+login({ email, password }): Promise<AuthResponse>                 // AuthResponse = { user, accessToken }
 logout(): Promise<void>
+changePassword({ currentPassword, newPassword }): Promise<AuthResponse>
 me(): Promise<User>
 
 // Feed / search / videos
@@ -115,7 +131,7 @@ On a 401/403 from a media URL, refetch `getVideo(id)` to re-mint.
 
 ```ts
 const { user, ready, login, register, logout, refreshUser } = useAuth()
-// user: User | null      ready: boolean (initial /auth/me check settled)
+// user: User | null      ready: boolean (startup refresh + /auth/me settled)
 // login(email, password): Promise<User>
 // register({ email, password, handle, displayName }): Promise<User>
 // logout(): Promise<void>        refreshUser(): Promise<void>

@@ -58,8 +58,15 @@ export default function CommentItem({
   useEffect(() => {
     if (!menuOpen) return
     const close = () => setMenuOpen(false)
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close()
+    }
     document.addEventListener('click', close)
-    return () => document.removeEventListener('click', close)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('click', close)
+      document.removeEventListener('keydown', onKeyDown)
+    }
   }, [menuOpen])
 
   const isOwn = !!user && user.handle === comment.author.handle

@@ -2,9 +2,18 @@ import { buildApp } from './app.js';
 import { config, isTest } from './config.js';
 import { prisma } from './lib/prisma.js';
 import { startResearchVideoEnrichmentWorker } from './modules/research/enrichment.js';
+import { waitForInvitationDeliveries } from './modules/research/invitations.js';
+import { abortActiveSyntheticRuns, startSyntheticRunSupervisor } from './modules/research/synthetic-lease.js';
+
+// Long provider streams or a wedged dependency must never keep a replica
+// from exiting; the orchestrator's stop grace period is typically 30 s.
+const SHUTDOWN_DEADLINE_MS = 25_000;
 
 const app = await buildApp();
 const videoEnrichment = isTest ? null : startResearchVideoEnrichmentWorker(app.log);
+// Marks synthetic runs whose heartbeat went stale (crashed process) as failed,
+// at boot and periodically; conditional writes keep live runs untouched.
+const syntheticRuns = isTest ? null : startSyntheticRunSupervisor(app.log);
 
 // Retention: view-dedup rows only matter within their 6 h bucket, and expired
 // refresh-token rows no longer contribute to rotation/reuse detection. Run at
@@ -24,11 +33,27 @@ const retention = setInterval(() => {
 }, 24 * 3600 * 1000);
 retention.unref();
 
+let shuttingDown = false;
 const shutdown = async (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   app.log.info({ signal }, 'shutting down');
+  const deadline = setTimeout(() => {
+    app.log.error({ signal }, `shutdown exceeded ${SHUTDOWN_DEADLINE_MS} ms; forcing exit`);
+    process.exit(1);
+  }, SHUTDOWN_DEADLINE_MS);
+  deadline.unref();
   try {
-    videoEnrichment?.stop();
+    clearInterval(retention);
+    syntheticRuns?.stop();
+    // Let an in-flight enrichment batch release or persist its claimed rows
+    // before the database connection goes away.
+    await videoEnrichment?.stop();
+    // Persist `Interrupted: server shutdown` for this process's synthetic
+    // runs and abort their provider calls before connections are closed.
+    await abortActiveSyntheticRuns('Interrupted: server shutdown', app.log);
     await app.close();
+    await waitForInvitationDeliveries();
     await prisma.$disconnect();
     process.exit(0);
   } catch (err) {

@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import type {
   ExperimentDraft,
   FeedbackType,
@@ -19,6 +20,27 @@ export interface ExperimentFeedbackStatus {
   unavailableReason?: string
   syncState?: ParticipantInteractionSyncState | 'saving'
   syncMessage?: string
+}
+
+export function feedbackForVideo(
+  feedback: Record<string, ExperimentFeedbackStatus>,
+  videoId: string,
+): ExperimentFeedbackStatus {
+  return feedback[videoId] ?? {}
+}
+
+export function patchFeedbackForVideo(
+  setFeedback: Dispatch<SetStateAction<Record<string, ExperimentFeedbackStatus>>>,
+  videoId: string,
+  patch: Partial<ExperimentFeedbackStatus>,
+): void {
+  setFeedback((current) => ({
+    ...current,
+    [videoId]: {
+      ...(current[videoId] ?? {}),
+      ...patch,
+    },
+  }))
 }
 
 export type RecordFeedbackEvent = (
@@ -77,16 +99,45 @@ export function experimentFeedbackRequirementMessage(
   return `Please ${joinInstructions(instructions)} before continuing.`
 }
 
-export function useFeedbackNavigationGuard(active: boolean, message: string): void {
+/** Pure: does following this anchor leave the current document location? */
+export function anchorLeavesPage(anchor: HTMLAnchorElement, current: Location = window.location): boolean {
+  const href = anchor.getAttribute('href')
+  if (!href || href.startsWith('#')) return false
+  if (anchor.hasAttribute('download')) return false
+  if (anchor.target && anchor.target !== '_self') return false
+  let destination: URL
+  try {
+    destination = new URL(href, current.href)
+  } catch {
+    return false
+  }
+  if (destination.protocol !== 'http:' && destination.protocol !== 'https:') return false
+  return destination.origin !== current.origin
+    || destination.pathname !== current.pathname
+    || destination.search !== current.search
+}
+
+/**
+ * While feedback for the current video is incomplete, intercepts link clicks
+ * that would actually leave this page (in-page anchors, downloads and new-tab
+ * links pass through) and asks the caller to show `message` inline instead of
+ * a blocking alert. Also arms the browser's beforeunload prompt.
+ */
+export function useFeedbackNavigationGuard(
+  active: boolean,
+  message: string,
+  onBlocked?: (message: string) => void,
+): void {
   useEffect(() => {
     if (!active) return
     const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
       if (!(event.target instanceof Element)) return
       const anchor = event.target.closest('a')
-      if (!anchor) return
+      if (!anchor || !anchorLeavesPage(anchor)) return
       event.preventDefault()
       event.stopPropagation()
-      window.alert(message)
+      onBlocked?.(message)
     }
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
@@ -98,5 +149,5 @@ export function useFeedbackNavigationGuard(active: boolean, message: string): vo
       document.removeEventListener('click', onClick, true)
       window.removeEventListener('beforeunload', onBeforeUnload)
     }
-  }, [active, message])
+  }, [active, message, onBlocked])
 }

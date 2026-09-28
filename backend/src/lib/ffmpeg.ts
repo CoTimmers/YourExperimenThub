@@ -12,13 +12,17 @@ const EXEC_OPTS = { timeout: 30_000, maxBuffer: 1024 * 1024 };
 
 // Media tools are intentionally process based. Bound aggregate concurrency so
 // several simultaneous uploads cannot spawn an unbounded number of ffmpeg /
-// ffprobe children and starve the API host.
+// ffprobe children and starve the API host. The container is sized for Node
+// plus two single-threaded media processes, so threading is pinned explicitly
+// (`-threads 1`) instead of letting the tools auto-size to the host's cores.
 const MAX_CONCURRENT_MEDIA_PROCESSES = 2;
 let activeMediaProcesses = 0;
 const mediaProcessWaiters: Array<() => void> = [];
 
 async function withMediaProcessSlot<T>(operation: () => Promise<T>): Promise<T> {
-  if (activeMediaProcesses >= MAX_CONCURRENT_MEDIA_PROCESSES) {
+  // Re-check after every wake-up: a release wakes one waiter, but a caller
+  // arriving in between may already have taken the freed slot.
+  while (activeMediaProcesses >= MAX_CONCURRENT_MEDIA_PROCESSES) {
     await new Promise<void>((resolve) => mediaProcessWaiters.push(resolve));
   }
   activeMediaProcesses += 1;
@@ -48,7 +52,13 @@ export async function probeDurationSec(absPath: string): Promise<number> {
   try {
     const { stdout } = await withMediaProcessSlot(() => execFileAsync(
       'ffprobe',
-      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', absPath],
+      [
+        '-v', 'error',
+        '-threads', '1',
+        '-show_entries', 'format=duration',
+        '-of', 'default=noprint_wrappers=1:nokey=1',
+        absPath,
+      ],
       EXEC_OPTS,
     ));
     const d = parseFloat(stdout.trim());
@@ -61,10 +71,14 @@ export async function probeDurationSec(absPath: string): Promise<number> {
 export async function generateThumbnail(videoAbsPath: string, thumbAbsPath: string, atSec: number): Promise<boolean> {
   if (!(await ffmpegAvailable())) return false;
   try {
+    // -nostdin: never wait on a terminal; -threads 1: see the concurrency
+    // note above (one frame does not justify a thread pool per upload).
     await withMediaProcessSlot(() => execFileAsync(
       'ffmpeg',
       [
+        '-nostdin',
         '-y',
+        '-threads', '1',
         '-ss', String(Math.max(0, atSec)),
         '-i', videoAbsPath,
         '-frames:v', '1',

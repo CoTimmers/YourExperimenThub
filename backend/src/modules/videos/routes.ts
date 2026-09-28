@@ -1,26 +1,28 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { open } from 'node:fs/promises';
+import type { FastifyInstance } from 'fastify';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { newId } from '../../lib/ids.js';
-import { config, isTest } from '../../config.js';
+import { config } from '../../config.js';
 import { AppError, badRequest, forbidden, notFound, payloadTooLarge } from '../../lib/errors.js';
-import { clampLimit, decodeCursor, encodeCursor } from '../../lib/pagination.js';
-import { storage } from '../../lib/storage.js';
-import { ALLOWED_EXTENSIONS, sniffVideoKind, VIDEO_MIME } from '../../lib/magic.js';
-import { generateThumbnail, probeDurationSec } from '../../lib/ffmpeg.js';
 import {
-  isVisibleTo,
-  parseTags,
-  toVideoCard,
-  toVideoFull,
-  toVideoStudio,
-  type Reaction,
-} from './serialize.js';
-import { MAX_SEARCH_OFFSET, searchVideos } from './search.js';
+  clampLimit,
+  cursorDate,
+  cursorNumber,
+  cursorOffset,
+  decodeCursor,
+  encodeCursor,
+} from '../../lib/pagination.js';
+import { mutationLimit, uploadLimit, viewLimit } from '../../lib/rate-limits.js';
+import { IdParam, ListQuerySchema } from '../../lib/schemas.js';
+import { readHead, storage } from '../../lib/storage.js';
+import { ALLOWED_EXTENSIONS, MAGIC_HEAD_BYTES, sniffVideoKind, VIDEO_MIME } from '../../lib/magic.js';
+import { generateThumbnail, probeDurationSec } from '../../lib/ffmpeg.js';
+import { CARD_OWNER_SELECT, FULL_OWNER_SELECT, isVisibleTo, loadVisibleVideo } from '../../lib/videos.js';
+import { parseTags, toVideoCard, toVideoFull, toVideoStudio, type Reaction } from './serialize.js';
+import { escapeLike, MAX_SEARCH_OFFSET, searchVideos } from './search.js';
 import {
   loadRecommendationProfile,
   orderCandidatesByRank,
@@ -34,19 +36,9 @@ import {
 // Shared selects & schemas
 // ---------------------------------------------------------------------------
 
-const CARD_OWNER_SELECT = { id: true, handle: true, displayName: true, avatarColor: true } as const;
-const FULL_OWNER_SELECT = { ...CARD_OWNER_SELECT, subscriberCount: true } as const;
-
 const RELATED_MAX = 20;
 const RECOMMENDATION_CANDIDATE_WINDOW = 250;
 const RECOMMENDATION_MAX_OFFSET = 1000;
-
-const IdParam = z.object({ id: z.string().min(1).max(100) });
-
-const ListQuerySchema = z.object({
-  limit: z.coerce.number().optional(),
-  cursor: z.string().max(512).optional(),
-});
 
 const FeedQuerySchema = ListQuerySchema.extend({
   sort: z.enum(['latest', 'popular', 'recommended']).default('latest'),
@@ -91,72 +83,11 @@ const ReactionSchema = z.object({ type: z.enum(['like', 'dislike', 'none']) });
 const ALLOWED_DECLARED_MIME = new Set<string>([...Object.values(VIDEO_MIME), 'video/x-m4v']);
 
 // ---------------------------------------------------------------------------
-// Rate limits (per contract; skipped entirely under test — authLimit pattern)
-// ---------------------------------------------------------------------------
-
-const mutLimit = isTest ? {} : { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } };
-const uploadLimit = isTest
-  ? {}
-  : {
-      config: {
-        rateLimit: {
-          max: 10,
-          timeWindow: '1 hour',
-          keyGenerator: (req: FastifyRequest) => req.user?.id ?? req.ip,
-        },
-      },
-    };
-const viewLimit = isTest
-  ? {}
-  : {
-      config: {
-        rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: (req: FastifyRequest) => req.ip },
-      },
-    };
-
-// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-// Cursor sort values arrive as `string | number`; coerce per keyset and reject
-// cursors that don't fit the requested sort.
-function cursorNumber(v: string | number): number {
-  const n = typeof v === 'number' ? v : Number(v);
-  if (!Number.isFinite(n)) throw badRequest('Invalid cursor');
-  return n;
-}
-
-function cursorDate(v: string | number): Date {
-  const d = new Date(typeof v === 'number' ? v : String(v));
-  if (Number.isNaN(d.getTime())) throw badRequest('Invalid cursor');
-  return d;
-}
-
 function asReaction(type: string | undefined): Reaction {
   return type === 'like' || type === 'dislike' ? type : 'none';
-}
-
-// Visibility convention (API-CONTRACT.md): private videos 404 for everyone but
-// the owner — existence is never revealed.
-async function loadVisibleVideo(videoId: string, userId: string | undefined) {
-  const video = await prisma.video.findUnique({
-    where: { id: videoId },
-    select: {
-      id: true,
-      ownerId: true,
-      visibility: true,
-      title: true,
-      description: true,
-      tags: true,
-      publishedAt: true,
-      viewCount: true,
-      likeCount: true,
-      dislikeCount: true,
-      commentCount: true,
-    },
-  });
-  if (!video || !isVisibleTo(video, userId)) throw notFound('Video not found');
-  return video;
 }
 
 function dedupeRows<T extends { id: string }>(rows: T[], limit: number): T[] {
@@ -244,6 +175,41 @@ async function loadPublicRecommendationCandidates(opts: { excludeId?: string; ta
   return dedupeRows([...latest, ...popular], take);
 }
 
+// Public videos sharing at least one *whole* tag with `tags`, most viewed
+// first. Tags are a normalized comma-separated string, so wrapping both sides
+// in commas gives an exact-token LIKE match that is portable across SQLite and
+// PostgreSQL (`art` must not match `smart`).
+async function loadVideosSharingTags(excludeId: string, tags: string[]) {
+  if (tags.length === 0) return [];
+  const patterns = tags.map((t) => `%,${escapeLike(t)},%`);
+  const matches = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT v."id"
+    FROM "Video" v
+    WHERE v."visibility" = 'public'
+      AND v."id" <> ${excludeId}
+      AND (${Prisma.join(
+        patterns.map((p) => Prisma.sql`(',' || v."tags" || ',') LIKE ${p} ESCAPE '\\'`),
+        ' OR ',
+      )})
+    ORDER BY v."viewCount" DESC, v."id" DESC
+    LIMIT ${RELATED_MAX}
+  `;
+  const ids = matches.map((m) => m.id);
+  if (ids.length === 0) return [];
+  const rows = await prisma.video.findMany({
+    where: { id: { in: ids } },
+    include: { owner: { select: CARD_OWNER_SELECT } },
+  });
+  const byId = new Map(rows.map((v) => [v.id, v]));
+  return ids.flatMap((id) => {
+    const v = byId.get(id);
+    return v ? [v] : [];
+  });
+}
+
+const isMultipartFileTooLarge = (err: unknown) =>
+  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'FST_REQ_FILE_TOO_LARGE';
+
 export default async function videoRoutes(app: FastifyInstance) {
   // -------------------------------------------------------------------------
   // Static paths first (/videos/search, /videos/liked, /videos/mine) — the
@@ -258,14 +224,7 @@ export default async function videoRoutes(app: FastifyInstance) {
     const cur = decodeCursor(query.cursor);
 
     if (query.sort === 'recommended') {
-      let offset = 0;
-      if (cur) {
-        const n = cursorNumber(cur.v);
-        if (!Number.isInteger(n) || n < 0 || n > RECOMMENDATION_MAX_OFFSET) {
-          throw badRequest('Invalid cursor');
-        }
-        offset = n;
-      }
+      const offset = cur ? cursorOffset(cur.v, RECOMMENDATION_MAX_OFFSET) : 0;
 
       const [profile, rows] = await Promise.all([
         loadRecommendationProfile(req.user?.id),
@@ -329,12 +288,7 @@ export default async function videoRoutes(app: FastifyInstance) {
     const query = SearchQuerySchema.parse(req.query);
     const limit = clampLimit(query.limit);
     const cur = decodeCursor(query.cursor);
-    let offset = 0;
-    if (cur) {
-      const n = cursorNumber(cur.v);
-      if (!Number.isInteger(n) || n < 0 || n > MAX_SEARCH_OFFSET) throw badRequest('Invalid cursor');
-      offset = n;
-    }
+    const offset = cur ? cursorOffset(cur.v, MAX_SEARCH_OFFSET) : 0;
 
     const { ids, hasMore } = await searchVideos(query.q, query.sort, limit, offset);
     const rows = ids.length
@@ -414,6 +368,7 @@ export default async function videoRoutes(app: FastifyInstance) {
       },
       orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
+      include: { owner: { select: { authVersion: true } } },
     });
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
@@ -462,18 +417,7 @@ export default async function videoRoutes(app: FastifyInstance) {
     const tags = parseTags(video.tags);
 
     const [byTags, sameChannel, candidatePool, profile] = await Promise.all([
-      tags.length > 0
-        ? prisma.video.findMany({
-            where: {
-              id: { not: id },
-              visibility: 'public',
-              OR: tags.map((t) => ({ tags: { contains: t } })),
-            },
-            orderBy: [{ viewCount: 'desc' }, { id: 'desc' }],
-            take: RELATED_MAX,
-            include: { owner: { select: CARD_OWNER_SELECT } },
-          })
-        : Promise.resolve([]),
+      loadVideosSharingTags(id, tags),
       prisma.video.findMany({
         where: { id: { not: id }, visibility: 'public', ownerId: video.ownerId },
         orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
@@ -527,7 +471,9 @@ export default async function videoRoutes(app: FastifyInstance) {
           tmpVideoKey = `tmp/${newId()}${ext}`;
           tempKeys.push(tmpVideoKey);
           const size = await storage.save(tmpVideoKey, part.file);
-          // @fastify/multipart truncates at limits.fileSize rather than erroring.
+          // @fastify/multipart truncates the file stream at limits.fileSize and
+          // only fails the *next* parts() step; check here so the response
+          // carries our message (the catch below maps the plugin's error too).
           if (part.file.truncated) {
             throw payloadTooLarge(`File exceeds the ${config.MAX_UPLOAD_MB} MB upload limit`);
           }
@@ -541,16 +487,9 @@ export default async function videoRoutes(app: FastifyInstance) {
       const body = UploadFieldsSchema.parse(fields);
 
       // Magic bytes of what was actually sent — extension and declared MIME
-      // are attacker-controlled.
-      const head = Buffer.alloc(16);
-      const fh = await open(storage.absolutePath(tmpVideoKey), 'r');
-      let bytesRead = 0;
-      try {
-        bytesRead = (await fh.read(head, 0, 16, 0)).bytesRead;
-      } finally {
-        await fh.close();
-      }
-      if (sniffVideoKind(head.subarray(0, bytesRead)) !== fileMeta.kind) {
+      // are attacker-controlled. Read through the adapter like everything else.
+      const head = await readHead(storage, tmpVideoKey, MAGIC_HEAD_BYTES);
+      if (sniffVideoKind(head) !== fileMeta.kind) {
         throw badRequest('File content does not match its declared type');
       }
 
@@ -562,11 +501,12 @@ export default async function videoRoutes(app: FastifyInstance) {
       }
       reservedBytes = fileMeta.size;
 
-      // Move into permanent storage under a random name, via the adapter only.
+      // Move into permanent storage under a random name, via the adapter only
+      // (a rename on local disk; the adapter copies across filesystems).
       const storedId = newId();
       const fileKey = `videos/${storedId}${fileMeta.ext}`;
       storedKeys.push(fileKey);
-      await storage.save(fileKey, storage.createReadStream(tmpVideoKey));
+      await storage.move(tmpVideoKey, fileKey);
 
       // Probe + thumbnail; ffmpeg failure degrades to durationSec 0 / no thumb.
       const absStored = storage.absolutePath(fileKey);
@@ -577,7 +517,7 @@ export default async function videoRoutes(app: FastifyInstance) {
       if (await generateThumbnail(absStored, storage.absolutePath(tmpThumbKey), durationSec >= 2 ? 1 : 0)) {
         thumbKey = `thumbs/${storedId}.jpg`;
         storedKeys.push(thumbKey);
-        await storage.save(thumbKey, storage.createReadStream(tmpThumbKey));
+        await storage.move(tmpThumbKey, thumbKey);
       }
 
       const video = await prisma.video.create({
@@ -604,6 +544,9 @@ export default async function videoRoutes(app: FastifyInstance) {
     } catch (err) {
       for (const key of storedKeys) await storage.delete(key).catch(() => {});
       if (reservedBytes > 0) await releaseStorageBytes(me, reservedBytes);
+      if (isMultipartFileTooLarge(err)) {
+        throw payloadTooLarge(`File exceeds the ${config.MAX_UPLOAD_MB} MB upload limit`);
+      }
       throw err;
     } finally {
       for (const key of tempKeys) await storage.delete(key).catch(() => {});
@@ -612,7 +555,7 @@ export default async function videoRoutes(app: FastifyInstance) {
 
   // Edit metadata (owner only). Visible-but-not-mine → 403; private-not-mine
   // → 404 per the visibility convention.
-  app.patch('/videos/:id', { ...mutLimit, preHandler: [app.authenticate] }, async (req) => {
+  app.patch('/videos/:id', { ...mutationLimit, preHandler: [app.authenticate] }, async (req) => {
     const { id } = IdParam.parse(req.params);
     const body = UpdateVideoSchema.parse(req.body);
     const me = req.user!.id;
@@ -646,7 +589,7 @@ export default async function videoRoutes(app: FastifyInstance) {
   // Delete (owner only). DB row first (cascades comments/reactions/views/
   // history), then best-effort media removal through the adapter — an orphaned
   // file beats a dangling row pointing at deleted media.
-  app.delete('/videos/:id', { ...mutLimit, preHandler: [app.authenticate] }, async (req, reply) => {
+  app.delete('/videos/:id', { ...mutationLimit, preHandler: [app.authenticate] }, async (req, reply) => {
     const { id } = IdParam.parse(req.params);
     const me = req.user!.id;
     const video = await prisma.video.findUnique({
@@ -717,7 +660,7 @@ export default async function videoRoutes(app: FastifyInstance) {
   // transaction, the reaction row changes first, then the counters move via
   // atomic increments (never read-modify-write), and the response counts are
   // read from the same transaction.
-  app.put('/videos/:id/reaction', { ...mutLimit, preHandler: [app.authenticate] }, async (req) => {
+  app.put('/videos/:id/reaction', { ...mutationLimit, preHandler: [app.authenticate] }, async (req) => {
     const { id } = IdParam.parse(req.params);
     const { type: next } = ReactionSchema.parse(req.body);
     const me = req.user!.id;

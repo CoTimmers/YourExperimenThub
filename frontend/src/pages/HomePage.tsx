@@ -2,22 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import { getFeed } from '../api/endpoints.ts'
-import type { FeedSort, User, VideoCard } from '../api/types.ts'
+import type { FeedSort, VideoCard } from '../api/types.ts'
 import EmptyState from '../components/EmptyState.tsx'
 import VideoGrid from '../components/VideoGrid.tsx'
-import type { AccountProfile } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import {
   assignParticipantAlgorithm,
-  experimentAlgorithmIds,
   experimentWarmupVideoIds,
   findExperimentByCode,
-  invitedParticipantId,
+  loadOwnedExperimentByCodeFromBackend,
+  loadPublishedExperimentByCodeFromBackend,
   type ExperimentDisplayVideoItem,
   type ExperimentDraft,
   type ExperimentParticipantAssignment,
   type ExperimentRecommendationCandidate,
 } from '../lib/experiments.ts'
+import { fallbackParticipantAssignment, participantIdentity } from '../lib/experimentParticipant.ts'
 import { useExperimentRanking } from '../lib/useExperimentRanking.ts'
 
 type Chip = FeedSort
@@ -36,26 +36,6 @@ function WarningIcon() {
       <line x1="12" y1="17" x2="12.01" y2="17" />
     </svg>
   )
-}
-
-function participantIdentity(experimentId: string, user: User | null, accountProfile: AccountProfile | null) {
-  return {
-    userId: invitedParticipantId(
-      experimentId,
-      accountProfile?.participantId?.trim() || user?.handle || user?.id || 'unknown-participant',
-    ),
-    userProfile: user?.displayName ?? '',
-    contactAgain: accountProfile?.contactAgain ?? false,
-  }
-}
-
-function fallbackAssignment(experiment: ExperimentDraft, userId: string): ExperimentParticipantAssignment {
-  return {
-    userId,
-    algorithmId: experimentAlgorithmIds(experiment)[0] ?? 'popularity',
-    assignmentMode: experiment.algorithmAssignmentMode === 'manual' ? 'manual' : 'roundRobin',
-    assignmentSource: 'unassigned',
-  }
 }
 
 function feedCandidates(videos: VideoCard[]): ExperimentRecommendationCandidate[] {
@@ -99,6 +79,32 @@ function experimentFeedLimit(experiment: ExperimentDraft | null, available: numb
   return Math.min(available, Math.max(1, experiment.recommendationLimit || 20))
 }
 
+function rememberActiveExperiment(code: string): void {
+  try {
+    localStorage.setItem('yeh.activeExperimentCode', code)
+  } catch {
+    /* Remembering the active code is a convenience only. */
+  }
+}
+
+/** Server copy first (published, then the researcher's own drafts); the local cache is an offline fallback. */
+async function resolveExperimentByCode(code: string, researcherId: string | undefined): Promise<ExperimentDraft | null> {
+  let found: ExperimentDraft | null = null
+  try {
+    found = (await loadPublishedExperimentByCodeFromBackend(code))?.experiment ?? null
+  } catch {
+    found = null
+  }
+  if (!found && researcherId) {
+    try {
+      found = (await loadOwnedExperimentByCodeFromBackend(code, researcherId))?.experiment ?? null
+    } catch {
+      found = null
+    }
+  }
+  return found ?? findExperimentByCode(code, researcherId)
+}
+
 interface HomePageProps {
   experimentOverride?: ExperimentDraft | null
   researcherVideos?: ExperimentDisplayVideoItem[]
@@ -108,6 +114,10 @@ interface HomePageProps {
 export default function HomePage({ experimentOverride = null, researcherVideos = [], preview = false }: HomePageProps) {
   const { code } = useParams()
   const { user, accountProfile } = useAuth()
+  const isResearcher = accountProfile?.accountType === 'researcher'
+  const researcherId = isResearcher ? user?.id : undefined
+  /** Ranking diagnostics are shown to researchers only — participants must not learn how the feed was produced. */
+  const showRankingDiagnostics = preview || isResearcher
   const researcherFeedActive = Boolean(experimentOverride)
   const [chip, setChip] = useState<Chip>('recommended')
   const sort: FeedSort = chip
@@ -122,17 +132,17 @@ export default function HomePage({ experimentOverride = null, researcherVideos =
   const seqRef = useRef(0)
 
   const loadPage = useCallback(
-    async (cursor: string | null) => {
+    async (cursor: string | null, signal?: AbortSignal) => {
       const seq = ++seqRef.current
       setLoading(true)
       setError(null)
       try {
-        const page = await getFeed({ sort, cursor: cursor ?? undefined })
+        const page = await getFeed({ sort, cursor: cursor ?? undefined }, { signal })
         if (seq !== seqRef.current) return
         setVideos((prev) => (cursor ? prev.concat(page.items) : page.items))
         setNextCursor(page.nextCursor)
       } catch (err) {
-        if (seq !== seqRef.current) return
+        if (signal?.aborted || seq !== seqRef.current) return
         setError(err instanceof ApiError ? err.message : 'Could not reach the server. Check your connection and try again.')
       } finally {
         if (seq === seqRef.current) setLoading(false)
@@ -150,15 +160,17 @@ export default function HomePage({ experimentOverride = null, researcherVideos =
       setLoading(false)
       return
     }
+    const controller = new AbortController()
     setVideos([])
     setNextCursor(null)
-    void loadPage(null)
+    void loadPage(null, controller.signal)
+    return () => controller.abort() // sort chip changed or page left: drop the stale first page
   }, [loadPage, researcherFeedActive])
 
   useEffect(() => {
     if (experimentOverride) {
       setExperiment(experimentOverride)
-      if (experimentOverride) localStorage.setItem('yeh.activeExperimentCode', experimentOverride.code)
+      rememberActiveExperiment(experimentOverride.code)
       return
     }
     if (!code) {
@@ -166,10 +178,16 @@ export default function HomePage({ experimentOverride = null, researcherVideos =
       setAssignment(null)
       return
     }
-    const found = findExperimentByCode(code, accountProfile?.accountType === 'researcher' ? user?.id : undefined)
-    setExperiment(found)
-    if (found) localStorage.setItem('yeh.activeExperimentCode', found.code)
-  }, [accountProfile?.accountType, code, experimentOverride, user?.id])
+    let cancelled = false
+    void resolveExperimentByCode(code, researcherId).then((found) => {
+      if (cancelled) return
+      setExperiment(found)
+      if (found) rememberActiveExperiment(found.code)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [code, experimentOverride, researcherId])
 
   useEffect(() => {
     if (!experiment) {
@@ -181,7 +199,7 @@ export default function HomePage({ experimentOverride = null, researcherVideos =
     const identity = participantIdentity(experiment.id, user, accountProfile)
     setAssignmentError(null)
     if (preview) {
-      setAssignment(fallbackAssignment(experiment, identity.userId))
+      setAssignment(fallbackParticipantAssignment(experiment, identity.userId))
       return
     }
     setAssignment(null)
@@ -290,7 +308,9 @@ export default function HomePage({ experimentOverride = null, researcherVideos =
       ) : experiment && !assignment ? (
         <div className="page-fallback" role="status">Preparing your assigned study arm…</div>
       ) : rankingLoading ? (
-        <div className="page-fallback" role="status">Running the configured Python recommendation pipeline…</div>
+        <div className="page-fallback" role="status">
+          {showRankingDiagnostics ? 'Running the configured Python recommendation pipeline…' : 'Preparing your recommendations…'}
+        </div>
       ) : initialError ? (
         <EmptyState
           title="Something went wrong"
@@ -303,12 +323,16 @@ export default function HomePage({ experimentOverride = null, researcherVideos =
           }
         />
       ) : experiment && rankingSettled && displayVideos.length === 0 && feedVideos.length > 0 ? (
-        <EmptyState title="No recommendations matched" message="The configured pre-filter removed every available video." />
+        showRankingDiagnostics ? (
+          <EmptyState title="No recommendations matched" message="The configured pre-filter removed every available video." />
+        ) : (
+          <EmptyState title="No videos available right now" message="This study has no videos to show at the moment. Please try again later." />
+        )
       ) : empty ? (
         <EmptyState title="No videos yet" message={experiment ? 'The selected experiment dataset has no available videos.' : 'Videos from configured datasets will show up here.'} />
       ) : (
         <>
-          {(fallbackUsed || rankingWarnings.length > 0) && (
+          {showRankingDiagnostics && (fallbackUsed || rankingWarnings.length > 0) && (
             <div className="form-error" role="status" style={{ marginBottom: 12 }}>
               {fallbackUsed ? 'The Python ranking could not run, so dataset order is being shown. ' : ''}
               {rankingWarnings.join(' ')}

@@ -1,21 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Dispatch, SetStateAction } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import { getRelated, getVideo, postView, setReaction } from '../api/endpoints.ts'
-import type { Reaction, User, VideoCard as VideoCardData, VideoFull } from '../api/types.ts'
+import type { Reaction, VideoCard as VideoCardData, VideoFull } from '../api/types.ts'
 import Avatar from '../components/Avatar.tsx'
 import EmptyState from '../components/EmptyState.tsx'
 import ExperimentFeedbackPanel from '../components/ExperimentFeedbackPanel.tsx'
 import {
   experimentFeedbackRequirementMessage,
+  feedbackForVideo,
   isExperimentFeedbackComplete,
+  patchFeedbackForVideo,
   useFeedbackNavigationGuard,
   type ExperimentFeedbackStatus,
 } from '../lib/experimentFeedback.ts'
+import {
+  fallbackParticipantAssignment,
+  participantIdentity,
+  useExperimentRecorder,
+  type ExperimentParticipantState,
+} from '../lib/experimentParticipant.ts'
 import SubscribeButton from '../components/SubscribeButton.tsx'
 import VideoCard from '../components/VideoCard.tsx'
-import type { AccountProfile } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { formatSubs, formatViews } from '../lib/format.ts'
 import { usePlaybackWatchTime } from '../lib/watchTime.ts'
@@ -23,65 +29,21 @@ import { isResearchPreviewMode, withResearchPreview } from '../lib/researchPrevi
 import {
   assignParticipantAlgorithm,
   completedExperimentVideoCount,
-  experimentAlgorithmIds,
   experimentVideoPhaseSessionKey,
   findExperimentByCode,
-  invitedParticipantId,
   loadExperimentDatabase,
+  loadOwnedExperimentByCodeFromBackend,
   loadPublishedExperimentByCodeFromBackend,
   markExperimentVideoComplete,
-  recordExperimentInteraction,
   type ExperimentDraft,
   type ExperimentParticipantAssignment,
   type ExperimentRecommendationCandidate,
-  type RecordExperimentInteractionInput,
 } from '../lib/experiments.ts'
 import { useExperimentRanking } from '../lib/useExperimentRanking.ts'
 import CommentsSection from './watch/CommentsSection.tsx'
 import DescriptionBox from './watch/DescriptionBox.tsx'
 import WatchStyles from './watch/WatchStyles.tsx'
 import { ShareIcon, ThumbIcon } from './watch/icons.tsx'
-
-function participantIdentity(experimentId: string, user: User | null, accountProfile: AccountProfile | null) {
-  return {
-    userId: invitedParticipantId(
-      experimentId,
-      accountProfile?.participantId?.trim() || user?.handle || user?.id || 'unknown-participant',
-    ),
-    userProfile: user?.displayName ?? '',
-    contactAgain: accountProfile?.contactAgain ?? false,
-  }
-}
-
-function fallbackAssignment(experiment: ExperimentDraft, userId: string): ExperimentParticipantAssignment {
-  return {
-    userId,
-    algorithmId: experimentAlgorithmIds(experiment)[0] ?? 'popularity',
-    assignmentMode: experiment.algorithmAssignmentMode === 'manual' ? 'manual' : 'roundRobin',
-    assignmentSource: 'unassigned',
-  }
-}
-
-function feedbackForVideo(
-  feedback: Record<string, ExperimentFeedbackStatus>,
-  videoId: string,
-): ExperimentFeedbackStatus {
-  return feedback[videoId] ?? {}
-}
-
-function patchFeedbackForVideo(
-  setFeedback: Dispatch<SetStateAction<Record<string, ExperimentFeedbackStatus>>>,
-  videoId: string,
-  patch: Partial<ExperimentFeedbackStatus>,
-): void {
-  setFeedback((current) => ({
-    ...current,
-    [videoId]: {
-      ...(current[videoId] ?? {}),
-      ...patch,
-    },
-  }))
-}
 
 function relatedCandidates(items: VideoCardData[]): ExperimentRecommendationCandidate[] {
   return items.map((item, index) => ({
@@ -95,40 +57,9 @@ function relatedCandidates(items: VideoCardData[]): ExperimentRecommendationCand
   }))
 }
 
-function recordWatchExperimentEvent(
-  experiment: ExperimentDraft | null,
-  assignment: ExperimentParticipantAssignment | null,
-  user: User | null,
-  accountProfile: AccountProfile | null,
-  preview: boolean,
-  input: Omit<RecordExperimentInteractionInput, 'userId'>,
-): Promise<{
-  syncState: 'synced' | 'queued' | 'failed'
-  message?: string
-  completedVideoCount?: number
-  videoPhaseComplete?: boolean
-}> {
-  if (preview || !experiment || !assignment || assignment.assignmentSource === 'unassigned') {
-    return Promise.resolve({ syncState: 'synced' })
-  }
-  const identity = participantIdentity(experiment.id, user, accountProfile)
-  return recordExperimentInteraction(experiment, {
-    userId: identity.userId,
-    userProfile: identity.userProfile,
-    contactAgain: identity.contactAgain,
-    ...input,
-    algorithmId: input.algorithmId ?? assignment.algorithmId,
-    metadata: {
-      assignmentMode: assignment.assignmentMode,
-      assignmentSource: assignment.assignmentSource,
-      ...input.metadata,
-    },
-  }).then((result) => ({
-    syncState: result.syncState,
-    message: result.message,
-    completedVideoCount: result.completedVideoCount,
-    videoPhaseComplete: result.videoPhaseComplete,
-  }))
+/** Watch pages only run studies on existing long-form datasets; anything else is treated as "no study". */
+function longFormExistingExperiment(experiment: ExperimentDraft | null | undefined): ExperimentDraft | null {
+  return experiment?.datasetMode === 'existing' && experiment.videoFormat === 'long' ? experiment : null
 }
 
 export default function WatchPage() {
@@ -153,40 +84,49 @@ function WatchView({ videoId }: { videoId: string }) {
     const value = Number(new URLSearchParams(location.search).get('rank'))
     return Number.isInteger(value) && value > 0 ? value : 1
   }, [location.search])
-  const localExperiment = useMemo(() => {
-    if (!experimentCode) return null
-    const found = findExperimentByCode(experimentCode, accountProfile?.accountType === 'researcher' ? user?.id : undefined)
-    return found?.datasetMode === 'existing' && found.videoFormat === 'long' ? found : null
-  }, [accountProfile?.accountType, experimentCode, user?.id])
+  const isResearcher = accountProfile?.accountType === 'researcher'
+  const researcherId = isResearcher ? user?.id : undefined
+  // Local cache of the study — used only when the server lookup below settles without a copy (offline).
+  const localExperiment = useMemo(
+    () => (experimentCode ? longFormExistingExperiment(findExperimentByCode(experimentCode, researcherId)) : null),
+    [experimentCode, researcherId],
+  )
   const [backendExperiment, setBackendExperiment] = useState<ExperimentDraft | null>(null)
-  const [backendExperimentLoading, setBackendExperimentLoading] = useState(Boolean(experimentCode))
+  const [backendLookupSettled, setBackendLookupSettled] = useState(false)
   useEffect(() => {
-    if (!experimentCode) {
+    if (!experimentCode || !ready) {
       setBackendExperiment(null)
-      setBackendExperimentLoading(false)
+      setBackendLookupSettled(false)
       return
     }
     let cancelled = false
-    setBackendExperimentLoading(true)
-    loadPublishedExperimentByCodeFromBackend(experimentCode)
-      .then((result) => {
-        if (cancelled) return
-        const found = result?.experiment
-        setBackendExperiment(found?.datasetMode === 'existing' && found.videoFormat === 'long' ? found : null)
-      })
-      .catch(() => {
-        if (!cancelled) setBackendExperiment(null)
-      })
-      .finally(() => {
-        if (!cancelled) setBackendExperimentLoading(false)
-      })
+    setBackendLookupSettled(false)
+    async function lookup() {
+      let result: Awaited<ReturnType<typeof loadPublishedExperimentByCodeFromBackend>> = null
+      try {
+        result = await loadPublishedExperimentByCodeFromBackend(experimentCode)
+      } catch {
+        result = null
+      }
+      // Drafts are not published: a researcher previewing their own draft resolves it through the owner listing.
+      if (!result && researcherId) {
+        try {
+          result = await loadOwnedExperimentByCodeFromBackend(experimentCode, researcherId)
+        } catch {
+          result = null
+        }
+      }
+      if (!cancelled) setBackendExperiment(longFormExistingExperiment(result?.experiment))
+    }
+    void lookup().finally(() => {
+      if (!cancelled) setBackendLookupSettled(true)
+    })
     return () => {
       cancelled = true
     }
-  }, [experimentCode])
-  const activeExperiment = accountProfile?.accountType === 'researcher'
-    ? localExperiment ?? backendExperiment
-    : backendExperiment ?? localExperiment
+  }, [experimentCode, ready, researcherId])
+  // The server copy is authoritative; the local cache is an offline fallback only.
+  const activeExperiment = backendExperiment ?? (backendLookupSettled ? localExperiment : null)
   const experimentVideoAllowed = useMemo(() => {
     if (!activeExperiment) return true
     return loadExperimentDatabase(activeExperiment).videos.some((candidate) => (
@@ -202,9 +142,23 @@ function WatchView({ videoId }: { videoId: string }) {
     [accountProfile, activeExperiment, user],
   )
   const activeAssignment = activeExperiment
-    ? assignment ?? fallbackAssignment(activeExperiment, identity.userId)
+    ? assignment ?? fallbackParticipantAssignment(activeExperiment, identity.userId)
     : null
   const algorithmId = activeAssignment?.algorithmId ?? ''
+  // Same shape ExperimentPage derives from useExperimentParticipant; here the
+  // assignment is resolved above because the study itself may be absent.
+  const participant = useMemo<ExperimentParticipantState>(
+    () => ({
+      ...identity,
+      ...(activeAssignment ?? { userId: identity.userId, algorithmId: '', assignmentMode: 'roundRobin', assignmentSource: 'unassigned' }),
+      ready: activeExperiment !== null && assignment !== null && assignment.assignmentSource !== 'unassigned',
+      preview: isPreview,
+      researcher: isResearcher,
+      assignmentError,
+    }),
+    [activeAssignment, activeExperiment, assignment, assignmentError, identity, isPreview, isResearcher],
+  )
+  const recordEvent = useExperimentRecorder(activeExperiment, participant)
 
   const [video, setVideo] = useState<VideoFull | null>(null)
   const [loading, setLoading] = useState(true)
@@ -238,7 +192,7 @@ function WatchView({ videoId }: { videoId: string }) {
     let cancelled = false
     setAssignmentError(null)
     if (isPreview) {
-      setAssignment(fallbackAssignment(activeExperiment, identity.userId))
+      setAssignment(fallbackParticipantAssignment(activeExperiment, identity.userId))
       return
     }
     setAssignment(null)
@@ -255,38 +209,36 @@ function WatchView({ videoId }: { videoId: string }) {
   }, [activeExperiment, identity, isPreview])
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     setLoading(true)
     setError(null)
-    getVideo(videoId)
+    getVideo(videoId, { signal })
       .then((v) => {
-        if (!cancelled) setVideo(v)
+        if (!signal.aborted) setVideo(v)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err : new Error('Failed to load video'))
+        if (!signal.aborted) setError(err instanceof Error ? err : new Error('Failed to load video'))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [videoId, attempt])
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     setRelated(null)
     setRelatedError(false)
-    getRelated(videoId)
+    getRelated(videoId, { signal })
       .then((items) => {
-        if (!cancelled) setRelated(items)
+        if (!signal.aborted) setRelated(items)
       })
       .catch(() => {
-        if (!cancelled) setRelatedError(true)
+        if (!signal.aborted) setRelatedError(true)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [videoId, relatedAttempt])
 
   const relatedRankingInput = useMemo(() => activeExperiment && activeAssignment && related ? {
@@ -377,7 +329,7 @@ function WatchView({ videoId }: { videoId: string }) {
       })
       if (unavailableFired.current) return
       unavailableFired.current = true
-      recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
+      void recordEvent({
         videoId,
         eventType: 'video_unavailable',
         algorithmId,
@@ -390,7 +342,7 @@ function WatchView({ videoId }: { videoId: string }) {
         },
       })
     },
-    [accountProfile, activeAssignment, activeExperiment, algorithmId, isPreview, user, video?.title, videoId],
+    [algorithmId, recordEvent, video?.title, videoId],
   )
 
   const {
@@ -410,7 +362,7 @@ function WatchView({ videoId }: { videoId: string }) {
     },
     onComplete: (watchTimeMs) => {
       if (!requiresImplicit) return
-      recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
+      void recordEvent({
         videoId,
         eventType: 'watch_time',
         watchTimeMs,
@@ -436,7 +388,7 @@ function WatchView({ videoId }: { videoId: string }) {
     if (relatedRankingLoading || !video || !activeExperiment || !activeAssignment || activeAssignment.assignmentSource === 'unassigned' || impressionFired.current) return
     if (displayRelated === null && !relatedError) return
     impressionFired.current = true
-    recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
+    void recordEvent({
       videoId,
       eventType: 'impression',
       algorithmId,
@@ -448,7 +400,7 @@ function WatchView({ videoId }: { videoId: string }) {
         title: video.title,
       },
     })
-  }, [accountProfile, activeAssignment, activeExperiment, algorithmId, displayRelated, isPreview, relatedError, relatedRankingLoading, user, video, videoId])
+  }, [activeAssignment, activeExperiment, algorithmId, displayRelated, recordEvent, relatedError, relatedRankingLoading, video, videoId])
 
   /** Private media tokens expire (6h TTL) — on a media error, refetch the video once to re-mint URLs. */
   function handleMediaError() {
@@ -495,7 +447,7 @@ function WatchView({ videoId }: { videoId: string }) {
       patchFeedbackForVideo(setFeedbackByVideo, video.id, {
         likeDislike: next === 'like' || next === 'dislike' ? next : undefined,
       })
-      recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
+      void recordEvent({
         videoId: video.id,
         eventType: 'like_dislike',
         liked: next === 'none' ? '' : next === 'like',
@@ -558,7 +510,7 @@ function WatchView({ videoId }: { videoId: string }) {
     setVideo((v) => (v ? { ...v, channel: { ...v.channel, isSubscribed: subscribed, subscriberCount } } : v))
   }
 
-  if (loading || (experimentCode && backendExperimentLoading && !localExperiment)) return <WatchSkeleton />
+  if (loading || (experimentCode && !backendLookupSettled)) return <WatchSkeleton />
 
   if (error || !video) {
     const status = error instanceof ApiError ? error.status : 0
@@ -696,7 +648,7 @@ function WatchView({ videoId }: { videoId: string }) {
               source="platform"
               status={activeFeedback}
               onStatusChange={patchActiveFeedback}
-              onRecord={(input) => recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, input)}
+              onRecord={recordEvent}
               renderTypes={panelFeedbackTypes}
             />
             <section className="watch-study-progress" aria-label="Study progress">
@@ -731,7 +683,8 @@ function WatchView({ videoId }: { videoId: string }) {
       </div>
 
       <aside className="watch-sidebar" aria-label="Related videos">
-        {activeExperiment && relatedRankingSettled && (relatedRankingFallbackUsed || relatedRankingWarnings.length > 0) && (
+        {/* Ranking diagnostics are for researchers only: participants must not learn how the list was produced. */}
+        {activeExperiment && (isPreview || isResearcher) && relatedRankingSettled && (relatedRankingFallbackUsed || relatedRankingWarnings.length > 0) && (
           <div className="watch-error" role="status">
             <p>
               {relatedRankingFallbackUsed

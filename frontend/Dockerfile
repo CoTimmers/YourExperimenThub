@@ -27,6 +27,17 @@ FROM nginx:alpine
 # Replaces the stock default.conf (same include point inside http{}).
 COPY --from=infra nginx.conf /etc/nginx/conf.d/default.conf
 
+# Opt-in trusted-upstream (realip) support, rendered by the stock entrypoint:
+#   - 15-trusted-proxies.envsh validates NGINX_TRUSTED_PROXIES and exports
+#     NGINX_REAL_IP_DIRECTIVES (sourced; must be executable to be picked up);
+#   - 20-envsubst-on-templates.sh (stock) renders templates/*.template into
+#     /etc/nginx/conf.d/. NGINX_ENVSUBST_FILTER restricts substitution to
+#     NGINX_* variables so nginx's own $vars are never touched.
+COPY --from=infra templates/ /etc/nginx/templates/
+COPY --from=infra docker-entrypoint.d/ /docker-entrypoint.d/
+RUN chmod +x /docker-entrypoint.d/*.envsh
+ENV NGINX_ENVSUBST_FILTER=^NGINX_
+
 COPY --from=build /app/dist /usr/share/nginx/html
 
 EXPOSE 80

@@ -1,6 +1,7 @@
 // Data model for YourExperimenThub.
-// Dev: SQLite. Prod: switch provider to "postgresql" (see infra/README notes);
-// enums/arrays are modeled as validated strings to stay portable between both.
+// Dev: SQLite. Prod: the Docker build switches the provider to "postgresql"
+// (see ARCHITECTURE.md "Database portability"); enums/arrays are modeled as
+// validated strings to stay portable between both.
 
 generator client {
   provider      = "prisma-client-js"
@@ -88,6 +89,8 @@ model RefreshToken {
   createdAt DateTime  @default(now())
 
   @@index([userId])
+  // Retention job deletes expired rows daily.
+  @@index([expiresAt])
 }
 
 model Video {
@@ -136,12 +139,14 @@ model VideoReaction {
 // One row per (video, viewer, 6h bucket) — deduplicates view counting.
 model VideoView {
   videoId   String
-  viewerKey String // "u:<userId>" or "s:<anonSessionId>"
-  bucket    Int // floor(epochSeconds / 21600)
+  viewerKey String // "u:<userId>" or "a:<sha256(ip|user-agent) prefix>" for anonymous viewers
+  bucket    Int // floor(epochMillis / 21600000)
   createdAt DateTime @default(now())
   video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
 
   @@id([videoId, viewerKey, bucket])
+  // Retention job deletes rows older than 24 h daily.
+  @@index([createdAt])
 }
 
 model Comment {
@@ -201,67 +206,73 @@ model WatchHistory {
 }
 
 model ResearchExperiment {
-  id                           String   @id
+  id                           String    @id
   ownerId                      String
-  owner                        User     @relation("ResearchExperimentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  code                         String   @unique
+  owner                        User      @relation("ResearchExperimentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  code                         String    @unique
   name                         String
   status                       String
-  experimentPurpose            String   @default("recommender")
-  trainingVideoSelection       String   @default("random")
-  trainingVideoIds             String   @default("")
-  participantInstructions      String   @default("")
+  experimentPurpose            String    @default("recommender")
+  trainingVideoSelection       String    @default("random")
+  trainingVideoIds             String    @default("")
+  participantInstructions      String    @default("")
   datasetMode                  String
   datasetName                  String
-  videoIds                     String   @default("")
-  importedInteractions         String   @default("")
-  metadata                     String   @default("")
+  videoIds                     String    @default("")
+  importedInteractions         String    @default("")
+  metadata                     String    @default("")
   videoFormat                  String
-  userIds                      String   @default("")
-  participantMode              String   @default("openCode")
-  participantEmails            String   @default("[]")
-  syntheticUsers               Boolean  @default(false)
-  openRouterModel              String   @default("")
-  syntheticPersonas            String   @default("[]")
-  syntheticSystemPrompt        String   @default("")
-  syntheticChoicePrompt        String   @default("")
-  syntheticDecisionPrompt      String   @default("")
-  syntheticQuestionnairePrompt String   @default("")
-  syntheticPromptVersion       Int      @default(1)
-  syntheticRunStatus           String   @default("idle")
-  syntheticRunCompleted        Int      @default(0)
-  syntheticRunTotal            Int      @default(0)
-  syntheticRunError            String   @default("")
-  algorithms                   String   @default("[]")
+  userIds                      String    @default("")
+  participantMode              String    @default("openCode")
+  participantEmails            String    @default("[]")
+  syntheticUsers               Boolean   @default(false)
+  openRouterModel              String    @default("")
+  syntheticPersonas            String    @default("[]")
+  syntheticSystemPrompt        String    @default("")
+  syntheticChoicePrompt        String    @default("")
+  syntheticDecisionPrompt      String    @default("")
+  syntheticQuestionnairePrompt String    @default("")
+  syntheticPromptVersion       Int       @default(1)
+  syntheticRunStatus           String    @default("idle")
+  syntheticRunCompleted        Int       @default(0)
+  syntheticRunTotal            Int       @default(0)
+  syntheticRunError            String    @default("")
+  // Lease held by the process executing the queued/running synthetic run. The
+  // heartbeat is bumped on every LLM attempt and persisted step; a stale
+  // heartbeat is the only signal that lets another process reclaim the run.
+  syntheticRunLeaseId          String    @default("")
+  syntheticRunHeartbeatAt      DateTime?
+  // '' | researcher | platform: whose OpenRouter key the last run used.
+  algorithms                   String    @default("[]")
   // Immutable, server-resolved catalog snapshots. Source stays executable even
   // when a catalog family later publishes a new version or is unpublished.
-  publishedAlgorithms          String   @default("[]")
-  algorithmAssignmentMode      String   @default("roundRobin")
-  nextAssignmentIndex          Int      @default(0)
-  customAlgorithmName          String   @default("")
-  customAlgorithmCode          String   @default("")
-  preFilterMethods             String   @default("[]")
-  postFilterMethods            String   @default("[]")
-  customPreFilterName          String   @default("")
-  customPreFilterCode          String   @default("")
-  customPostFilterName         String   @default("")
-  customPostFilterCode         String   @default("")
-  shareAlgorithm               Boolean  @default(false)
-  trainBeforeStart             Boolean  @default(false)
-  warmupInteractions           Int      @default(0)
-  warmupVideoIds               String   @default("")
-  warmupMinWatchSeconds        Int      @default(5)
-  feedbackTypes                String   @default("[]")
-  interactionDepth             Int      @default(20)
-  recommendationLimit          Int      @default(20)
-  endFormEnabled               Boolean  @default(false)
-  questions                    String   @default("[]")
-  shareData                    Boolean  @default(false)
-  participantCount             Int      @default(0)
-  syncVersion                  Int      @default(0)
+  publishedAlgorithms          String    @default("[]")
+  algorithmAssignmentMode      String    @default("roundRobin")
+  nextAssignmentIndex          Int       @default(0)
+  customAlgorithmName          String    @default("")
+  customAlgorithmCode          String    @default("")
+  preFilterMethods             String    @default("[]")
+  postFilterMethods            String    @default("[]")
+  customPreFilterName          String    @default("")
+  customPreFilterCode          String    @default("")
+  customPostFilterName         String    @default("")
+  customPostFilterCode         String    @default("")
+  shareAlgorithm               Boolean   @default(false)
+  trainBeforeStart             Boolean   @default(false)
+  warmupInteractions           Int       @default(0)
+  warmupVideoIds               String    @default("")
+  warmupMinWatchSeconds        Int       @default(5)
+  feedbackTypes                String    @default("[]")
+  interactionDepth             Int       @default(20)
+  recommendationLimit          Int       @default(20)
+  endFormEnabled               Boolean   @default(false)
+  questions                    String    @default("[]")
+  shareData                    Boolean   @default(false)
+  participantCount             Int       @default(0)
+  syncVersion                  Int       @default(0)
   createdAt                    DateTime
   updatedAt                    DateTime
-  syncedAt                     DateTime @updatedAt
+  syncedAt                     DateTime  @updatedAt
 
   videos                 ResearchExperimentVideo[]
   users                  ResearchExperimentUser[]
@@ -271,6 +282,7 @@ model ResearchExperiment {
   questionnaireResponses ResearchExperimentQuestionnaireResponse[]
   syntheticLlmCalls      ResearchExperimentSyntheticLlmCall[]
   invitations            ResearchExperimentInvitation[]
+  rankingEvents          ResearchExperimentRankingEvent[]
 
   @@index([ownerId, updatedAt(sort: Desc)])
   @@index([shareData, updatedAt(sort: Desc)])
@@ -282,6 +294,13 @@ model ResearchExperimentInvitation {
   email            String
   participantId    String
   tokenHash        String             @unique
+  // (Re)issue time and link expiry; null on rows that predate expiry support
+  // (their expiry is derived from createdAt).
+  issuedAt         DateTime?
+  expiresAt        DateTime?
+  // queued | not_configured | sent | failed ("" on legacy rows).
+  deliveryStatus   String             @default("")
+  deliveryError    String             @default("")
   sentAt           DateTime?
   acceptedAt       DateTime?
   acceptedByUserId String?
@@ -294,34 +313,39 @@ model ResearchExperimentInvitation {
 }
 
 model ResearchExperimentVideo {
-  experimentId     String
-  videoId          String
-  source           String
-  sourceId         String
-  title            String
-  url              String
-  providerUrl      String             @default("")
-  thumbnailUrl     String
-  description      String             @default("")
-  channelTitle     String             @default("")
-  publishedAt      String             @default("")
-  durationSeconds  Int                @default(0)
-  viewCount        String             @default("")
-  likeCount        String             @default("")
-  commentCount     String             @default("")
-  tags             String             @default("")
-  metadataJson     String             @default("")
-  enrichmentStatus String             @default("pending")
-  enrichedAt       String             @default("")
-  enrichmentError  String             @default("")
-  datasetName      String
-  position         Int
-  playable         Boolean
-  experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  experimentId        String
+  videoId             String
+  source              String
+  sourceId            String
+  title               String
+  url                 String
+  providerUrl         String             @default("")
+  thumbnailUrl        String
+  description         String             @default("")
+  channelTitle        String             @default("")
+  publishedAt         String             @default("")
+  durationSeconds     Int                @default(0)
+  viewCount           String             @default("")
+  likeCount           String             @default("")
+  commentCount        String             @default("")
+  tags                String             @default("")
+  metadataJson        String             @default("")
+  enrichmentStatus    String             @default("pending")
+  enrichedAt          String             @default("")
+  enrichmentError     String             @default("")
+  // Claim token/time of the worker or request currently enriching this row
+  // ("enriching" status). Stale claims are recovered after a fixed delay.
+  enrichmentClaimId   String             @default("")
+  enrichmentClaimedAt DateTime?
+  datasetName         String
+  position            Int
+  playable            Boolean
+  experiment          ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@id([experimentId, videoId])
   @@index([experimentId, position])
   @@index([experimentId, enrichmentStatus])
+  @@index([enrichmentStatus, enrichmentClaimedAt])
 }
 
 model ResearchExperimentUser {
@@ -433,6 +457,9 @@ model ResearchExperimentSyntheticLlmCall {
   status              String
   error               String
   latencyMs           Int
+  // pending | persisted | discarded: whether the persona run this call belongs
+  // to was written to the result tables. Audit rows outlive discarded results.
+  resultStatus        String             @default("pending")
   createdAt           DateTime           @default(now())
   experiment          ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
@@ -441,4 +468,30 @@ model ResearchExperimentSyntheticLlmCall {
   @@index([experimentId, callType])
   @@index([experimentId, status])
   @@index([experimentId, createdAt])
+}
+
+// One row per Python ranking attempt (participant rank route or synthetic
+// runner), including attempts that ended in a fallback. Owner-only.
+model ResearchExperimentRankingEvent {
+  id             String             @id
+  experimentId   String
+  participantId  String
+  algorithmId    String
+  // python | fallback ("fallback" from the synthetic runner means the run was
+  // stopped: synthetic runs never use a fallback order)
+  outcome        String
+  // '' | unavailable | unusable_result | capacity | stage_errors
+  reason         String             @default("")
+  // JSON string array, <= 20 entries of <= 500 characters
+  warnings       String             @default("[]")
+  candidateCount Int
+  returnedCount  Int
+  latencyMs      Int
+  // participant | synthetic
+  source         String
+  createdAt      DateTime           @default(now())
+  experiment     ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@index([experimentId, createdAt(sort: Desc)])
+  @@index([experimentId, participantId])
 }

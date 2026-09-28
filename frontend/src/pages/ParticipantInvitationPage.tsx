@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { acceptResearchExperimentInvitation } from '../api/endpoints.ts'
 import { ApiError } from '../api/client.ts'
 import Spinner from '../components/Spinner.tsx'
 import { saveInvitedParticipantId } from '../lib/experiments.ts'
+import { clearPendingInvitationToken, readPendingInvitationToken } from '../lib/invitations.ts'
 
 const PAGE_CSS = `
 .invite-page { width: min(620px, 100%); margin: 48px auto 0; }
@@ -14,15 +15,20 @@ const PAGE_CSS = `
 .invite-actions { display: flex; gap: 10px; margin-top: 20px; }
 `
 
+/**
+ * The token never appears in this page's URL: App.tsx captured it from the
+ * fragment (or the legacy path) into sessionStorage before the auth gate ran.
+ * It is sent once, in the request body, and forgotten after acceptance.
+ */
 export default function ParticipantInvitationPage() {
-  const { token = '' } = useParams()
   const navigate = useNavigate()
+  const [token] = useState(() => readPendingInvitationToken())
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!token) {
-      setError('This invitation link is incomplete.')
+      setError('This invitation link is incomplete or has already been used in this browser. Open the link from your email again.')
       return
     }
     let cancelled = false
@@ -30,14 +36,23 @@ export default function ParticipantInvitationPage() {
     acceptResearchExperimentInvitation(token)
       .then((invitation) => {
         if (cancelled) return
+        clearPendingInvitationToken()
         saveInvitedParticipantId(invitation.experimentId, invitation.participantId)
-        localStorage.setItem('yeh.activeExperimentCode', invitation.code)
-        navigate(`/experiment/${invitation.code}`, { replace: true })
+        try {
+          localStorage.setItem('yeh.activeExperimentCode', invitation.code)
+        } catch {
+          /* Remembering the active code is a convenience only. */
+        }
+        navigate(`/experiment/${encodeURIComponent(invitation.code)}`, { replace: true })
       })
       .catch((reason: unknown) => {
-        if (!cancelled) {
-          setError(reason instanceof ApiError ? reason.message : 'The invitation could not be accepted.')
+        if (cancelled) return
+        if (reason instanceof ApiError && reason.status === 404) {
+          clearPendingInvitationToken()
+          setError('This invitation is no longer valid. It may have expired or the study may have closed. Ask the researcher for a new link.')
+          return
         }
+        setError(reason instanceof ApiError ? reason.message : 'The invitation could not be accepted. Check your connection and try again.')
       })
     return () => {
       cancelled = true
@@ -51,11 +66,13 @@ export default function ParticipantInvitationPage() {
         {error ? (
           <>
             <h1>Invitation unavailable</h1>
-            <p>{error}</p>
+            <p role="alert">{error}</p>
             <div className="invite-actions">
-              <button type="button" className="btn btn-primary" onClick={() => setAttempt((value) => value + 1)}>
-                Try again
-              </button>
+              {token && (
+                <button type="button" className="btn btn-primary" onClick={() => setAttempt((value) => value + 1)}>
+                  Try again
+                </button>
+              )}
               <Link to="/participant" className="btn">Enter a study code</Link>
             </div>
           </>

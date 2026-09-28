@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import { deleteVideo, getMine, getVideo, updateVideo } from '../api/endpoints.ts'
@@ -6,6 +6,7 @@ import type { VideoFull, VideoStudio, Visibility } from '../api/types.ts'
 import EmptyState from '../components/EmptyState.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { formatDuration, formatViews } from '../lib/format.ts'
+import { useModalFocus } from '../lib/modalFocus.ts'
 
 const PAGE_SIZE = 30
 const MAX_TITLE_LEN = 100
@@ -145,6 +146,22 @@ function SkeletonRow() {
   )
 }
 
+/**
+ * Dialog focus handling shared with the research pages: focus moves inside on
+ * open, Tab stays inside, Escape closes (unless `busy`) and focus returns to
+ * the opener on close. The closer is kept stable so the trap is installed once.
+ */
+function useDialogFocus(onClose: () => void, busy: boolean) {
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  const close = useCallback(() => {
+    if (!busyRef.current) onClose()
+  }, [onClose])
+  useModalFocus(dialogRef, { open: true, onClose: close })
+  return dialogRef
+}
+
 /* ---------- edit dialog ---------- */
 
 interface EditDialogProps {
@@ -167,14 +184,16 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
 
   const tags = parseTags(tagsInput)
   const tagError = tagsProblem(tags)
+  const dialogRef = useDialogFocus(onClose, saving)
 
   // Studio rows don't carry description/tags — fetch the full shape to seed the form.
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     setLoadState('loading')
-    getVideo(video.id)
+    getVideo(video.id, { signal })
       .then((full) => {
-        if (cancelled) return
+        if (signal.aborted) return
         setTitle(full.title)
         setDescription(full.description)
         setTagsInput(full.tags.join(', '))
@@ -182,22 +201,12 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
         setLoadState('ready')
       })
       .catch((err: unknown) => {
-        if (cancelled) return
+        if (signal.aborted) return
         setLoadError(errMessage(err))
         setLoadState('error')
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [video.id, attempt])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, saving])
 
   async function handleSave(e: { preventDefault: () => void }) {
     e.preventDefault()
@@ -230,11 +239,14 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
   return (
     <div
       className="studio-overlay"
+      role="presentation"
       onClick={() => {
         if (!saving) onClose()
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="studio-modal"
         role="dialog"
         aria-modal="true"
@@ -375,14 +387,7 @@ interface DeleteDialogProps {
 function DeleteDialog({ video, onClose, onDeleted }: DeleteDialogProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, busy])
+  const dialogRef = useDialogFocus(onClose, busy)
 
   async function handleDelete() {
     if (busy) return
@@ -400,11 +405,14 @@ function DeleteDialog({ video, onClose, onDeleted }: DeleteDialogProps) {
   return (
     <div
       className="studio-overlay"
+      role="presentation"
       onClick={() => {
         if (!busy) onClose()
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="studio-modal studio-modal--small"
         role="alertdialog"
         aria-modal="true"
@@ -457,6 +465,8 @@ export default function StudioPage() {
   const [moreError, setMoreError] = useState<string | null>(null)
   const [editTarget, setEditTarget] = useState<VideoStudio | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<VideoStudio | null>(null)
+  const closeEditDialog = useCallback(() => setEditTarget(null), [])
+  const closeDeleteDialog = useCallback(() => setDeleteTarget(null), [])
 
   const loadFirst = useCallback(async () => {
     setError(null)
@@ -620,7 +630,7 @@ export default function StudioPage() {
       {editTarget && (
         <EditDialog
           video={editTarget}
-          onClose={() => setEditTarget(null)}
+          onClose={closeEditDialog}
           onSaved={(updated) => {
             setVideos((prev) => (prev ? prev.map((v) => (v.id === updated.id ? updated : v)) : prev))
             setEditTarget(null)
@@ -631,7 +641,7 @@ export default function StudioPage() {
       {deleteTarget && (
         <DeleteDialog
           video={deleteTarget}
-          onClose={() => setDeleteTarget(null)}
+          onClose={closeDeleteDialog}
           onDeleted={(id) => {
             setVideos((prev) => (prev ? prev.filter((v) => v.id !== id) : prev))
             setDeleteTarget(null)

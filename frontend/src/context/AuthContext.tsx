@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { User } from '../api/types.ts'
-import { hasTokens } from '../api/client.ts'
+import { AUTH_EVENTS, ensureSession, hasSession } from '../api/client.ts'
 import * as endpoints from '../api/endpoints.ts'
 import type { RegisterInput } from '../api/endpoints.ts'
 import { AuthContext } from './auth-context.ts'
@@ -10,6 +10,32 @@ import type { AccountProfile } from './auth-context.ts'
 export type { AccountProfile, AccountType, AuthContextValue } from './auth-context.ts'
 
 const PROFILE_PREFIX = 'yeh.accountProfile.'
+const ACTIVE_ACCOUNT_KEY = 'yeh.activeAccountId'
+
+/* Browser storage can be unavailable (private mode, blocked cookies) or full; preferences are safe to lose. */
+function readItem(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeItem(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* best effort */
+  }
+}
+
+function removeItem(key: string): void {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    /* best effort */
+  }
+}
 
 function profileKey(userId: string): string {
   return `${PROFILE_PREFIX}${userId}`
@@ -17,7 +43,7 @@ function profileKey(userId: string): string {
 
 function readProfile(user: User): AccountProfile {
   try {
-    const raw = localStorage.getItem(profileKey(user.id))
+    const raw = readItem(profileKey(user.id))
     if (!raw) return { accountType: user.accountType }
     const parsed = JSON.parse(raw) as Partial<AccountProfile>
     return {
@@ -32,14 +58,14 @@ function readProfile(user: User): AccountProfile {
 
 function writeProfile(userId: string, profile: AccountProfile): void {
   // Role authorization belongs to the server. Persist preferences only.
-  localStorage.setItem(profileKey(userId), JSON.stringify({
+  writeItem(profileKey(userId), JSON.stringify({
     participantId: profile.participantId,
     contactAgain: profile.contactAgain,
   }))
 }
 
 function activateAccount(user: User): AccountProfile {
-  localStorage.setItem('yeh.activeAccountId', user.id)
+  writeItem(ACTIVE_ACCOUNT_KEY, user.id)
   return readProfile(user)
 }
 
@@ -50,34 +76,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false
-    if (hasTokens()) {
+    const adopt = (u: User) => {
+      if (cancelled) return
+      setUser(u)
+      setAccountProfileState(activateAccount(u))
+    }
+    const loadUser = () =>
       endpoints
         .me()
-        .then((u) => {
-          if (!cancelled) {
-            setUser(u)
-            setAccountProfileState(activateAccount(u))
-          }
-        })
+        .then(adopt)
         .catch(() => {
-          /* invalid session — the client's refresh path clears tokens and fires auth:logout */
+          /* a dead session ends through auth:logout; a transient error leaves this tab anonymous */
         })
-        .finally(() => {
-          if (!cancelled) setReady(true)
-        })
-    } else {
-      setReady(true)
-    }
+
+    // Bootstrap: one cookie refresh when this browser has a session, then /auth/me.
+    // `ready` stays false until both settled so RequireAuth never redirects a signed-in user.
+    ensureSession()
+      .then(() => (hasSession() ? loadUser() : undefined))
+      .finally(() => {
+        if (!cancelled) setReady(true)
+      })
 
     const onLogout = () => {
       setUser(null)
       setAccountProfileState(null)
-      localStorage.removeItem('yeh.activeAccountId')
+      removeItem(ACTIVE_ACCOUNT_KEY)
     }
-    window.addEventListener('auth:logout', onLogout)
+    // Another tab signed in (or restored a session this tab did not know about).
+    const onSession = () => {
+      void loadUser()
+    }
+    window.addEventListener(AUTH_EVENTS.logout, onLogout)
+    window.addEventListener(AUTH_EVENTS.session, onSession)
     return () => {
       cancelled = true
-      window.removeEventListener('auth:logout', onLogout)
+      window.removeEventListener(AUTH_EVENTS.logout, onLogout)
+      window.removeEventListener(AUTH_EVENTS.session, onSession)
     }
   }, [])
 
@@ -99,7 +133,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (profile) {
       const authoritative = { ...profile, accountType: res.user.accountType }
       writeProfile(res.user.id, authoritative)
-      localStorage.setItem('yeh.activeAccountId', res.user.id)
+      writeItem(ACTIVE_ACCOUNT_KEY, res.user.id)
       setAccountProfileState(authoritative)
     } else {
       setAccountProfileState(activateAccount(res.user))
@@ -111,11 +145,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await endpoints.logout()
     setUser(null)
     setAccountProfileState(null)
-    localStorage.removeItem('yeh.activeAccountId')
+    removeItem(ACTIVE_ACCOUNT_KEY)
   }, [])
 
   const refreshUser = useCallback(async () => {
-    if (!hasTokens()) return
+    if (!hasSession()) return
     try {
       const fresh = await endpoints.me()
       setUser(fresh)

@@ -39,14 +39,23 @@ export default function Navbar() {
     if (location.pathname === '/search') setQuery(urlQuery)
   }, [location.pathname, urlQuery])
 
-  // Close the avatar menu on outside click and on navigation.
+  // Close the avatar menu on outside click, on Escape (focus back on the trigger) and on navigation.
   useEffect(() => {
     if (!menuOpen) return
     const onPointerDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false)
     }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      setMenuOpen(false)
+      menuRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus()
+    }
     document.addEventListener('mousedown', onPointerDown)
-    return () => document.removeEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
   }, [menuOpen])
 
   useEffect(() => {

@@ -1,0 +1,21 @@
+# YourExperimenThub — trusted-upstream (realip) configuration.
+#
+# Rendered at container start by the official nginx image entrypoint:
+#   /etc/nginx/templates/10-real-ip.conf.template  --envsubst-->  /etc/nginx/conf.d/10-real-ip.conf
+# The NGINX_REAL_IP_DIRECTIVES variable is computed by
+# /docker-entrypoint.d/15-trusted-proxies.envsh from NGINX_TRUSTED_PROXIES
+# (comma-separated IPs/CIDRs of the TLS terminator or load balancer in front
+# of this container). This file sits in the http{} context, so the directives
+# apply to the server in default.conf.
+#
+# NGINX_TRUSTED_PROXIES unset (the default): nothing below this comment. The
+# realip module stays inert, $remote_addr is the TCP peer, every limit_req zone
+# keys on it, and X-Forwarded-For sent to the API is that peer.
+#
+# NGINX_TRUSTED_PROXIES set: $remote_addr — and therefore $binary_remote_addr in
+# every limit_req zone and the X-Forwarded-For header nginx sends to the API —
+# becomes the right-most address in the incoming X-Forwarded-For that is NOT a
+# trusted proxy (real_ip_recursive on), but only when the TCP peer itself is a
+# trusted proxy. Requests from anywhere else are still identified by their peer
+# address, so a client cannot spoof its identity by sending the header itself.
+${NGINX_REAL_IP_DIRECTIVES}

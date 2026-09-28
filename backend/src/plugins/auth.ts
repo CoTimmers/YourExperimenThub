@@ -84,6 +84,16 @@ function extractBearer(req: FastifyRequest): string | null {
   return header.slice('Bearer '.length).trim() || null;
 }
 
+/**
+ * Stateless identity for rate-limit keying: the Bearer token's subject when
+ * signature and expiry check out, without the per-request user lookup (a
+ * stale authVersion still identifies the same budget).
+ */
+export function accessTokenSubject(req: FastifyRequest): string | null {
+  const token = extractBearer(req);
+  return token ? (verifyAccessToken(token)?.id ?? null) : null;
+}
+
 export default fp(async function authPlugin(app: FastifyInstance) {
   app.decorate('authenticate', async (req: FastifyRequest) => {
     const token = extractBearer(req);

@@ -5,8 +5,10 @@ import { formatViews, timeAgo } from '../../lib/format.ts'
 
 /**
  * Collapsible description box: views · date · tags, description clamped to
- * two lines with a Show more / Show less toggle (YouTube-style — clicking
- * the collapsed box also expands it).
+ * two lines with a Show more / Show less toggle. While collapsed the toggle
+ * button is stretched over the whole box (see `.watch-desc--collapsed` in
+ * WatchStyles), so clicking anywhere expands it — YouTube-style — with a
+ * single real button for keyboard and screen-reader users.
  */
 export default function DescriptionBox({ video }: { video: VideoFull }) {
   const [expanded, setExpanded] = useState(false)
@@ -22,32 +24,20 @@ export default function DescriptionBox({ video }: { video: VideoFull }) {
       })
     : timeAgo(video.publishedAt)
 
-  const collapsedClickable = !expanded && clampable
+  const collapsed = !expanded && clampable
 
   return (
-    <div
-      className={collapsedClickable ? 'watch-desc watch-desc--collapsed' : 'watch-desc'}
-      onClick={collapsedClickable ? () => setExpanded(true) : undefined}
-    >
+    <div className={collapsed ? 'watch-desc watch-desc--collapsed' : 'watch-desc'}>
       <div className="watch-desc__meta">
         {views} · {when}
         {video.tags.map((tag, i) => (
-          <Link
-            key={`${tag}-${i}`}
-            className="watch-desc__tag"
-            to={`/search?q=${encodeURIComponent(tag)}`}
-            onClick={(e) => e.stopPropagation()}
-          >
+          <Link key={`${tag}-${i}`} className="watch-desc__tag" to={`/search?q=${encodeURIComponent(tag)}`}>
             #{tag}
           </Link>
         ))}
       </div>
       {hasText ? (
-        <p
-          className={
-            expanded || !clampable ? 'watch-desc__text' : 'watch-desc__text watch-desc__text--clamped'
-          }
-        >
+        <p className={collapsed ? 'watch-desc__text watch-desc__text--clamped' : 'watch-desc__text'}>
           {video.description}
         </p>
       ) : (
@@ -57,10 +47,8 @@ export default function DescriptionBox({ video }: { video: VideoFull }) {
         <button
           type="button"
           className="watch-desc__toggle"
-          onClick={(e) => {
-            e.stopPropagation()
-            setExpanded((v) => !v)
-          }}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
         >
           {expanded ? 'Show less' : 'Show more'}
         </button>
