@@ -108,7 +108,7 @@ describe('synthetic run routes and lease', () => {
     await prisma.researchExperiment.update({
       where: { id: tooManyRuns.id },
       data: {
-        syntheticPersonas: JSON.stringify(Array.from({ length: 6 }, (_, index) => ({ ...PERSONA, id: `p-${index}`, runCount: 100 }))),
+        syntheticPersonas: Array.from({ length: 6 }, (_, index) => ({ ...PERSONA, id: `p-${index}`, runCount: 100 })),
       },
     });
     expect((await start(tooManyRuns.id)).json().error.message).toMatch(/at most 500 total persona runs/);
@@ -247,8 +247,8 @@ describe('synthetic run routes and lease', () => {
       personaId: 'persona-1',
       personaName: 'Sam',
       personaRun: 4,
-      callType: 'video_feedback',
-      phase: 'training',
+      callType: 'video_feedback' as const,
+      phase: 'training' as const,
       sequence: 1,
       videoId: 'video-1',
       recommendationSetId: '',
@@ -256,7 +256,6 @@ describe('synthetic run routes and lease', () => {
       systemPrompt: '',
       userPrompt: '',
       rawAnswer: '',
-      parsedAnswer: '',
       latencyMs: 0,
     };
     await prisma.researchExperimentSyntheticLlmCall.createMany({

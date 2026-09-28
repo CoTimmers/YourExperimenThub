@@ -119,7 +119,7 @@ interface VideoSpec {
   ownerIdx: number;
   title: string;
   description: string;
-  tags: string; // comma-separated, lowercase (schema convention)
+  tags: string; // comma-separated, as typed into the upload form
   visibility: 'public' | 'unlisted' | 'private';
 }
 const VIDEOS: VideoSpec[] = [
@@ -465,7 +465,7 @@ async function main(): Promise<void> {
     displayName: u.displayName,
     description: u.description,
     avatarColor: avatarColorFor(u.handle),
-    accountType: 'researcher',
+    accountType: 'researcher' as const,
     subscriberCount: 0, // set below from actual subscription rows
     createdAt: new Date(now - (560 + randInt(0, 90)) * DAY),
   }));
@@ -510,7 +510,8 @@ async function main(): Promise<void> {
       ownerId: users[spec.ownerIdx]!.id,
       title: spec.title,
       description: spec.description,
-      tags: spec.tags.toLowerCase(),
+      // Normalized like the upload route: trimmed, lowercase, unique.
+      tags: Array.from(new Set(spec.tags.split(',').map((tag) => tag.trim().toLowerCase()).filter(Boolean))),
       visibility: spec.visibility,
       filePath: r.fileKey,
       thumbPath: r.thumbKey,
@@ -601,12 +602,12 @@ async function main(): Promise<void> {
   }
 
   // ---- Video reactions (like/dislikeCount = row counts) --------------------
-  const reactions: { userId: string; videoId: string; type: string; createdAt: Date }[] = [];
+  const reactions: { userId: string; videoId: string; type: 'like' | 'dislike'; createdAt: Date }[] = [];
   for (const video of videos) {
     if (video.visibility === 'private') continue;
     for (const user of users) {
       if (rand() >= 0.55) continue;
-      const type = rand() < 0.85 ? 'like' : 'dislike';
+      const type = rand() < 0.85 ? 'like' as const : 'dislike' as const;
       reactions.push({
         userId: user.id,
         videoId: video.id,

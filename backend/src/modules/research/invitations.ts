@@ -3,7 +3,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
-import { mapWithConcurrency } from './shared.js';
+import { jsonStrings, mapWithConcurrency } from './shared.js';
 
 export const INVITATION_STATUSES = ['queued', 'not_configured', 'sent', 'failed', 'accepted', 'expired'] as const;
 export type InvitationStatus = typeof INVITATION_STATUSES[number];
@@ -76,8 +76,8 @@ function deliveryState(row: InvitationRow, now: Date): { status: Exclude<Invitat
       return { status: 'failed', error: row.deliveryError };
     case 'not_configured':
       return { status: 'not_configured', error: '' };
-    default:
-      // Rows written before delivery tracking existed.
+    case 'legacy':
+      // Rows written before delivery tracking existed ("" in the database).
       return row.sentAt ? { status: 'sent', error: '' } : { status: 'not_configured', error: '' };
   }
 }
@@ -111,17 +111,10 @@ export function invitationUrl(token: string): string {
   return url.toString();
 }
 
-export function parseParticipantEmails(raw: string): string[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(parsed)) return [];
+/** The experiment's participant emails (jsonb array), normalized and unique. */
+export function parseParticipantEmails(stored: Prisma.JsonValue): string[] {
   return Array.from(new Set(
-    parsed
-      .filter((email): email is string => typeof email === 'string')
+    jsonStrings(stored)
       .map((email) => email.trim().toLowerCase())
       .filter(Boolean),
   ));

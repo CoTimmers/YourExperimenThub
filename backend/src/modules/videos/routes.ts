@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { Prisma } from '@prisma/client';
+import { Prisma, type VideoReactionType } from '@prisma/client';
 import { z } from 'zod';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { newId } from '../../lib/ids.js';
@@ -21,9 +21,9 @@ import { readHead, storage } from '../../lib/storage.js';
 import { ALLOWED_EXTENSIONS, MAGIC_HEAD_BYTES, sniffVideoKind, VIDEO_MIME } from '../../lib/magic.js';
 import { generateThumbnail, probeDurationSec } from '../../lib/ffmpeg.js';
 import { CARD_OWNER_SELECT, FULL_OWNER_SELECT, isVisibleTo, loadVisibleVideo } from '../../lib/videos.js';
-import { parseTags, toVideoCard, toVideoFull, toVideoStudio, type Reaction } from './serialize.js';
+import { toVideoCard, toVideoFull, toVideoStudio, type Reaction } from './serialize.js';
 import { containsNul, NUL_MESSAGE } from '../../plugins/nul-guard.js';
-import { escapeLike, MAX_SEARCH_OFFSET, searchVideos } from './search.js';
+import { MAX_SEARCH_OFFSET, searchVideos } from './search.js';
 import {
   loadRecommendationProfile,
   orderCandidatesByRank,
@@ -51,14 +51,14 @@ const SearchQuerySchema = ListQuerySchema.extend({
 });
 
 // Tags arrive as one comma-separated string (contract): ≤ 10 tags, each ≤ 30
-// chars, normalized lowercase; stored back as a comma-separated string.
+// chars; stored as a text[] of trimmed, lowercase, unique, non-empty tags.
 const TagsField = z
   .string()
   .max(1000)
   .transform((raw) => raw.split(',').map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0))
   .refine((tags) => tags.length <= 10, 'At most 10 tags')
   .refine((tags) => tags.every((t) => t.length <= 30), 'Each tag must be at most 30 characters')
-  .transform((tags) => Array.from(new Set(tags)).join(','));
+  .transform((tags) => Array.from(new Set(tags)));
 
 const VisibilityField = z.enum(['public', 'unlisted', 'private']);
 
@@ -87,8 +87,8 @@ const ALLOWED_DECLARED_MIME = new Set<string>([...Object.values(VIDEO_MIME), 'vi
 // Helpers
 // ---------------------------------------------------------------------------
 
-function asReaction(type: string | undefined): Reaction {
-  return type === 'like' || type === 'dislike' ? type : 'none';
+function asReaction(type: VideoReactionType | undefined): Reaction {
+  return type ?? 'none';
 }
 
 function dedupeRows<T extends { id: string }>(rows: T[], limit: number): T[] {
@@ -176,34 +176,16 @@ async function loadPublicRecommendationCandidates(opts: { excludeId?: string; ta
   return dedupeRows([...latest, ...popular], take);
 }
 
-// Public videos sharing at least one *whole* tag with `tags`, most viewed
-// first. Tags are a normalized comma-separated string, so wrapping both sides
-// in commas gives an exact-token LIKE match (`art` must not match `smart`).
+// Public videos sharing at least one whole tag with `tags` (array overlap,
+// `tags && …`, served by the GIN index; `art` never matches `smart`), most
+// viewed first.
 async function loadVideosSharingTags(excludeId: string, tags: string[]) {
   if (tags.length === 0) return [];
-  const patterns = tags.map((t) => `%,${escapeLike(t)},%`);
-  const matches = await prisma.$queryRaw<Array<{ id: string }>>`
-    SELECT v."id"
-    FROM "Video" v
-    WHERE v."visibility" = 'public'
-      AND v."id" <> ${excludeId}
-      AND (${Prisma.join(
-        patterns.map((p) => Prisma.sql`(',' || v."tags" || ',') LIKE ${p} ESCAPE '\\'`),
-        ' OR ',
-      )})
-    ORDER BY v."viewCount" DESC, v."id" DESC
-    LIMIT ${RELATED_MAX}
-  `;
-  const ids = matches.map((m) => m.id);
-  if (ids.length === 0) return [];
-  const rows = await prisma.video.findMany({
-    where: { id: { in: ids } },
+  return prisma.video.findMany({
+    where: { visibility: 'public', id: { not: excludeId }, tags: { hasSome: tags } },
+    orderBy: [{ viewCount: 'desc' }, { id: 'desc' }],
+    take: RELATED_MAX,
     include: { owner: { select: CARD_OWNER_SELECT } },
-  });
-  const byId = new Map(rows.map((v) => [v.id, v]));
-  return ids.flatMap((id) => {
-    const v = byId.get(id);
-    return v ? [v] : [];
   });
 }
 
@@ -414,10 +396,9 @@ export default async function videoRoutes(app: FastifyInstance) {
   app.get('/videos/:id/related', { preHandler: [app.optionalAuth] }, async (req) => {
     const { id } = IdParam.parse(req.params);
     const video = await loadVisibleVideo(id, req.user?.id);
-    const tags = parseTags(video.tags);
 
     const [byTags, sameChannel, candidatePool, profile] = await Promise.all([
-      loadVideosSharingTags(id, tags),
+      loadVideosSharingTags(id, video.tags),
       prisma.video.findMany({
         where: { id: { not: id }, visibility: 'public', ownerId: video.ownerId },
         orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],

@@ -8,7 +8,7 @@ import {
   validatePythonFilter,
   type PythonFilterValidationResponse,
 } from './python-filter-client.js';
-import { parseJsonArray } from './shared.js';
+import { jsonStrings } from './shared.js';
 import type { ExperimentDraftInput } from './schemas.js';
 
 
@@ -100,10 +100,6 @@ export function parseDate(value: string): Date {
   return date;
 }
 
-export function stringify(value: unknown): string {
-  return JSON.stringify(value);
-}
-
 export async function invitedParticipantId(experimentId: string, accountId: string): Promise<string | null> {
   const invitation = await prisma.researchExperimentInvitation.findFirst({
     where: { experimentId, acceptedByUserId: accountId, acceptedAt: { not: null } },
@@ -135,13 +131,12 @@ export async function assertParticipantAccess(
 }
 
 export function configuredAlgorithmIds(experiment: {
-  id: string;
-  algorithms: string;
+  algorithms: Prisma.JsonValue;
   customAlgorithmName: string;
-  publishedAlgorithms: string;
+  publishedAlgorithms: Prisma.JsonValue;
 }): string[] {
-  const builtIns = parseJsonArray(experiment.algorithms, { experimentId: experiment.id, field: 'algorithms' })
-    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+  const builtIns = jsonStrings(experiment.algorithms)
+    .filter((value) => value.trim().length > 0)
     .map((value) => value.trim());
   const published = parsePublishedAlgorithmSnapshots(experiment.publishedAlgorithms)
     .map((snapshot) => publishedAlgorithmArmId(snapshot.publicationId));

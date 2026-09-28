@@ -23,7 +23,7 @@ export function toAuthUser(user: Pick<User, 'id' | 'handle' | 'accountType' | 'a
   return {
     id: user.id,
     handle: user.handle,
-    accountType: user.accountType === 'participant' ? 'participant' : 'researcher',
+    accountType: user.accountType,
     authVersion: user.authVersion,
   };
 }

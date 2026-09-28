@@ -6,7 +6,8 @@ import { enrichResearchExperimentVideos } from './enrichment.js';
 import { assertExperimentProjectConfiguration, environmentLimits, pythonProjectsAvailable } from './environments.js';
 import { deleteExecutorSandboxes } from './executor-client.js';
 import { invitationDeliveryConfigured } from './invitations.js';
-import { normalizeWarningsJson } from './ranking-events.js';
+import { parseWarningsJson, rankingReasonColumn } from './ranking-events.js';
+import { parseStoredProjectFiles } from './project-files.js';
 import { publishedAlgorithmArmId, resolvePublishedAlgorithmSnapshots } from './published-algorithms.js';
 import {
   PythonFilterValidationRequestSchema,
@@ -29,6 +30,7 @@ import {
   toDatabase,
   toDraft,
 } from './serializers.js';
+import { nullableJson } from './shared.js';
 import {
   databaseSyncLimit,
   enrichmentLimit,
@@ -38,7 +40,6 @@ import {
   parseDate,
   pythonServiceUnavailable,
   pythonValidationLimit,
-  stringify,
   updatedAtCursorWhere,
   validateExperimentPythonComponents,
 } from './helpers.js';
@@ -207,10 +208,10 @@ export default async function syncRoutes(app: FastifyInstance) {
         videoFormat: experiment.videoFormat,
         userIds: experiment.userIds,
         participantMode: experiment.participantMode,
-        participantEmails: stringify(experiment.participantEmails),
+        participantEmails: experiment.participantEmails,
         syntheticUsers: experiment.syntheticUsers,
         openRouterModel: experiment.openRouterModel,
-        syntheticPersonas: stringify(experiment.syntheticPersonas),
+        syntheticPersonas: experiment.syntheticPersonas,
         syntheticSystemPrompt: experiment.syntheticSystemPrompt,
         syntheticChoicePrompt: experiment.syntheticChoicePrompt,
         syntheticDecisionPrompt: experiment.syntheticDecisionPrompt,
@@ -220,16 +221,16 @@ export default async function syncRoutes(app: FastifyInstance) {
         syntheticRunCompleted: experiment.syntheticRunCompleted,
         syntheticRunTotal: experiment.syntheticRunTotal,
         syntheticRunError: experiment.syntheticRunError,
-        algorithms: stringify(experiment.algorithms),
-        publishedAlgorithms: stringify(publishedAlgorithms),
+        algorithms: experiment.algorithms,
+        publishedAlgorithms,
         algorithmAssignmentMode: experiment.algorithmAssignmentMode,
         customAlgorithmName: experiment.customAlgorithmName,
         customAlgorithmCode: experiment.customAlgorithmCode,
         customAlgorithmMode: experiment.customAlgorithmMode,
-        customProjectFiles: stringify(experiment.customProjectFiles),
+        customProjectFiles: experiment.customProjectFiles,
         customProjectEnvironmentId: experiment.customProjectEnvironmentId,
-        preFilterMethods: stringify(experiment.preFilterMethods),
-        postFilterMethods: stringify(experiment.postFilterMethods),
+        preFilterMethods: experiment.preFilterMethods,
+        postFilterMethods: experiment.postFilterMethods,
         customPreFilterName: experiment.customPreFilterName,
         customPreFilterCode: experiment.customPreFilterCode,
         customPostFilterName: experiment.customPostFilterName,
@@ -239,11 +240,11 @@ export default async function syncRoutes(app: FastifyInstance) {
         warmupInteractions: experiment.warmupInteractions,
         warmupVideoIds: experiment.warmupVideoIds,
         warmupMinWatchSeconds: experiment.warmupMinWatchSeconds,
-        feedbackTypes: stringify(experiment.feedbackTypes),
+        feedbackTypes: experiment.feedbackTypes,
         interactionDepth: experiment.interactionDepth,
         recommendationLimit: experiment.recommendationLimit,
         endFormEnabled: experiment.endFormEnabled,
-        questions: stringify(experiment.questions),
+        questions: experiment.questions,
         shareData: experiment.shareData,
         createdAt: parseDate(experiment.createdAt),
         updatedAt: parseDate(experiment.updatedAt),
@@ -312,7 +313,7 @@ export default async function syncRoutes(app: FastifyInstance) {
           ]);
           if (videoRows.length > 0) {
             await tx.researchExperimentVideo.createMany({
-              data: videoRows.map((video) => ({ ...video, experimentId: id })),
+              data: videoRows.map((video) => ({ ...video, experimentId: id, metadataJson: nullableJson(video.metadataJson) })),
             });
           }
           const importedUsers = body.database.users.filter((user) => user.source === 'imported');
@@ -379,6 +380,7 @@ export default async function syncRoutes(app: FastifyInstance) {
               data: body.database.syntheticLlmCalls.map((call) => ({
                 ...call,
                 experimentId: id,
+                parsedAnswer: nullableJson(call.parsedAnswer),
                 createdAt: parseDate(call.createdAt),
               })),
             });
@@ -388,7 +390,8 @@ export default async function syncRoutes(app: FastifyInstance) {
               data: body.database.rankingEvents.map((event) => ({
                 ...event,
                 experimentId: id,
-                warnings: normalizeWarningsJson(event.warnings, { experimentId: id }),
+                reason: rankingReasonColumn(event.reason),
+                warnings: parseWarningsJson(event.warnings, { experimentId: id }),
                 createdAt: parseDate(event.createdAt),
               })),
             });
@@ -476,7 +479,11 @@ export default async function syncRoutes(app: FastifyInstance) {
     }
     if (resultingStatus === 'published' && existing.status !== 'published') {
       // Publishing a project arm requires its environment to be ready.
-      await assertExperimentProjectConfiguration({ ...existing, status: 'published' }, req.user!.id);
+      await assertExperimentProjectConfiguration({
+        ...existing,
+        status: 'published',
+        customProjectFiles: parseStoredProjectFiles(existing.customProjectFiles),
+      }, req.user!.id);
     }
     const data = {
       ...(body.status !== undefined ? { status: body.status } : {}),

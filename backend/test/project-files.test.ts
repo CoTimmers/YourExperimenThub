@@ -46,10 +46,10 @@ describe('project files (contract P1)', () => {
   });
 
   it('reads stored files tolerantly', () => {
-    expect(parseStoredProjectFiles('')).toEqual({});
-    expect(parseStoredProjectFiles('not json')).toEqual({});
-    expect(parseStoredProjectFiles('[1]')).toEqual({});
-    expect(parseStoredProjectFiles(JSON.stringify({ 'recommender.py': 'ok', '../bad.py': 'no', 'n.py': 5 }))).toEqual({ 'recommender.py': 'ok' });
+    expect(parseStoredProjectFiles(null)).toEqual({});
+    expect(parseStoredProjectFiles('not an object')).toEqual({});
+    expect(parseStoredProjectFiles([1])).toEqual({});
+    expect(parseStoredProjectFiles({ 'recommender.py': 'ok', '../bad.py': 'no', 'n.py': 5 })).toEqual({ 'recommender.py': 'ok' });
   });
 
   it('requires a name and an entry module together in project mode', () => {

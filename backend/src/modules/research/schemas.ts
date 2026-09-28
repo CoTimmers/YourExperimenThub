@@ -11,6 +11,7 @@ import {
   totalPersonaRuns,
 } from './synthetic-preconditions.js';
 import { validatePromptTemplate, type SyntheticPromptKind } from './synthetic-prompts.js';
+import { jsonTextSchema } from './shared.js';
 import {
   MAX_RANKING_EVENT_WARNINGS_JSON_LENGTH,
   RANKING_EVENT_SOURCES,
@@ -78,6 +79,19 @@ export const ParticipantExperimentRankSchema = z.object({
   limit: z.number().int().min(1).max(MAX_EXPERIMENT_RANK_CANDIDATES),
 }).strict();
 
+export const SyntheticPersonaSchema = z.object({
+  id: z.string().min(1).max(120),
+  name: z.string().min(1).max(160),
+  description: z.string().min(1).max(5_000),
+  runCount: z.number().int().min(1).max(MAX_SYNTHETIC_PERSONA_RUN_COUNT),
+});
+
+export const ExperimentQuestionSchema = z.object({
+  id: z.string().min(1).max(120),
+  text: z.string().max(2000),
+  type: z.enum(['text', 'agreement', 'likert']),
+});
+
 export const ExperimentDraftSchema = z.object({
   id: z.string().min(1).max(120),
   researcherId: z.string().optional(),
@@ -99,12 +113,7 @@ export const ExperimentDraftSchema = z.object({
   participantEmails: z.array(z.string().trim().toLowerCase().email().max(254)).max(250).default([]),
   syntheticUsers: z.boolean().default(false),
   openRouterModel: z.string().max(200).default(''),
-  syntheticPersonas: z.array(z.object({
-    id: z.string().min(1).max(120),
-    name: z.string().min(1).max(160),
-    description: z.string().min(1).max(5_000),
-    runCount: z.number().int().min(1).max(MAX_SYNTHETIC_PERSONA_RUN_COUNT),
-  })).max(MAX_SYNTHETIC_PERSONAS).default([]),
+  syntheticPersonas: z.array(SyntheticPersonaSchema).max(MAX_SYNTHETIC_PERSONAS).default([]),
   syntheticSystemPrompt: z.string().max(20_000).default(''),
   syntheticChoicePrompt: z.string().max(20_000).default(''),
   syntheticDecisionPrompt: z.string().max(20_000).default(''),
@@ -151,11 +160,7 @@ export const ExperimentDraftSchema = z.object({
   interactionDepth: z.number().int().min(0).max(1_000_000).default(20),
   recommendationLimit: z.number().int().min(1).max(500).default(20),
   endFormEnabled: z.boolean().default(false),
-  questions: z.array(z.object({
-    id: z.string().min(1).max(120),
-    text: z.string().max(2000),
-    type: z.enum(['text', 'agreement', 'likert']),
-  })).default([]),
+  questions: z.array(ExperimentQuestionSchema).default([]),
   shareData: z.boolean().default(false),
   participantCount: z.number().int().min(0).max(1_000_000).default(0),
   syncVersion: z.number().int().min(0).max(1_000_000_000).default(0),
@@ -302,7 +307,8 @@ export const VideoRowSchema = z.object({
   likeCount: z.string().max(40).default(''),
   commentCount: z.string().max(40).default(''),
   tags: z.string().max(10000).default(''),
-  metadataJson: z.string().max(20000).default(''),
+  // JSON text or "" (stored as jsonb; "" is NULL).
+  metadataJson: jsonTextSchema(20000).default(''),
   enrichmentStatus: z.string().max(80).default('pending'),
   enrichedAt: z.string().max(80).default(''),
   enrichmentError: z.string().max(2000).default(''),
@@ -389,7 +395,8 @@ export const SyntheticLlmCallRowSchema = z.object({
   systemPrompt: z.string().max(200_000),
   userPrompt: z.string().max(200_000),
   rawAnswer: z.string().max(200_000),
-  parsedAnswer: z.string().max(200_000),
+  // JSON text or "" (stored as jsonb; "" is NULL).
+  parsedAnswer: jsonTextSchema(200_000),
   status: z.enum(['running', 'completed', 'repaired', 'invalid', 'failed']),
   error: z.string().max(5_000),
   latencyMs: z.number().int().min(0).max(3_600_000),

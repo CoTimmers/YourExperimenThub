@@ -11,11 +11,6 @@ export type Reaction = 'like' | 'dislike' | 'none';
 export type CardChannel = Pick<User, 'id' | 'handle' | 'displayName' | 'avatarColor' | 'authVersion'>;
 export type FullChannel = CardChannel & Pick<User, 'subscriberCount'>;
 
-/** Tags are stored as a normalized comma-separated string; expose as string[]. */
-export function parseTags(tags: string): string[] {
-  return tags ? tags.split(',').filter((t) => t.length > 0) : [];
-}
-
 // Media URLs are server-minted paths, never storage paths. Private videos get
 // a ?t= media token on BOTH urls because <video>/<img> cannot send
 // Authorization headers; the token is scoped to this video, its owner and the
@@ -50,7 +45,7 @@ export function toVideoFull(
   return {
     ...toVideoCard(v),
     description: v.description,
-    tags: parseTags(v.tags),
+    tags: v.tags,
     likeCount: v.likeCount,
     dislikeCount: v.dislikeCount,
     commentCount: v.commentCount,

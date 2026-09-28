@@ -4,7 +4,7 @@ import type { PythonExperimentInteraction } from './python-filter-client.js';
 import { parseStoredProjectFiles } from './project-files.js';
 import { parsePublishedAlgorithmSnapshots } from './published-algorithms.js';
 import { MAX_RANKING_EVENTS_IN_PAYLOAD, toRankingEventPayload, type RankingEventRow } from './ranking-events.js';
-import { parseJsonArray } from './shared.js';
+import { jsonArray, jsonText } from './shared.js';
 import type { VideoRowSchema } from './schemas.js';
 
 // Row -> payload transformations. Owner payloads keep everything; participant
@@ -97,16 +97,30 @@ export function preserveExistingEnrichment(video: VideoRowInput, existing: Resea
   };
 }
 
+// jsonb keeps object keys in its own order (shorter keys first). Draft objects
+// are re-emitted in the key order of their Zod schemas (SyntheticPersonaSchema,
+// ExperimentQuestionSchema — a test keeps these lists equal), which is the
+// order they were written and served in before jsonb.
+export const PERSONA_KEY_ORDER = ['id', 'name', 'description', 'runCount'] as const;
+export const QUESTION_KEY_ORDER = ['id', 'text', 'type'] as const;
+
+function inKeyOrder(value: Prisma.JsonValue, keys: readonly string[]): Prisma.JsonValue {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const ordered: Prisma.JsonObject = {};
+  for (const key of keys) if (key in value) ordered[key] = value[key]!;
+  for (const [key, item] of Object.entries(value)) if (!(key in ordered)) ordered[key] = item;
+  return ordered;
+}
+
 export function toDraft(row: ResearchExperimentRow) {
-  const stored = (field: string) => ({ experimentId: row.id, field });
   return {
     id: row.id,
     researcherId: row.ownerId,
     code: row.code,
     name: row.name,
     status: row.status,
-    experimentPurpose: row.experimentPurpose === 'training' ? 'training' : 'recommender',
-    trainingVideoSelection: row.trainingVideoSelection === 'predefined' ? 'predefined' : 'random',
+    experimentPurpose: row.experimentPurpose,
+    trainingVideoSelection: row.trainingVideoSelection,
     trainingVideoIds: row.trainingVideoIds,
     participantInstructions: row.participantInstructions,
     datasetMode: row.datasetMode,
@@ -116,13 +130,11 @@ export function toDraft(row: ResearchExperimentRow) {
     metadata: row.metadata,
     videoFormat: row.videoFormat,
     userIds: row.userIds,
-    participantMode: row.participantMode === 'emailInvites' || row.participantMode === 'synthetic'
-      ? row.participantMode
-      : 'openCode',
-    participantEmails: parseJsonArray(row.participantEmails, stored('participantEmails')),
+    participantMode: row.participantMode,
+    participantEmails: jsonArray(row.participantEmails),
     syntheticUsers: row.syntheticUsers,
     openRouterModel: row.openRouterModel,
-    syntheticPersonas: parseJsonArray(row.syntheticPersonas, stored('syntheticPersonas')),
+    syntheticPersonas: jsonArray(row.syntheticPersonas).map((persona) => inKeyOrder(persona, PERSONA_KEY_ORDER)),
     syntheticSystemPrompt: row.syntheticSystemPrompt,
     syntheticChoicePrompt: row.syntheticChoicePrompt,
     syntheticDecisionPrompt: row.syntheticDecisionPrompt,
@@ -132,16 +144,16 @@ export function toDraft(row: ResearchExperimentRow) {
     syntheticRunCompleted: row.syntheticRunCompleted,
     syntheticRunTotal: row.syntheticRunTotal,
     syntheticRunError: row.syntheticRunError,
-    algorithms: parseJsonArray(row.algorithms, stored('algorithms')),
+    algorithms: jsonArray(row.algorithms),
     publishedAlgorithms: parsePublishedAlgorithmSnapshots(row.publishedAlgorithms),
-    algorithmAssignmentMode: row.algorithmAssignmentMode === 'manual' ? 'manual' : 'roundRobin',
+    algorithmAssignmentMode: row.algorithmAssignmentMode,
     customAlgorithmName: row.customAlgorithmName,
     customAlgorithmCode: row.customAlgorithmCode,
-    customAlgorithmMode: row.customAlgorithmMode === 'project' ? 'project' : 'function',
+    customAlgorithmMode: row.customAlgorithmMode,
     customProjectFiles: parseStoredProjectFiles(row.customProjectFiles),
     customProjectEnvironmentId: row.customProjectEnvironmentId,
-    preFilterMethods: parseJsonArray(row.preFilterMethods, stored('preFilterMethods')),
-    postFilterMethods: parseJsonArray(row.postFilterMethods, stored('postFilterMethods')),
+    preFilterMethods: jsonArray(row.preFilterMethods),
+    postFilterMethods: jsonArray(row.postFilterMethods),
     customPreFilterName: row.customPreFilterName,
     customPreFilterCode: row.customPreFilterCode,
     customPostFilterName: row.customPostFilterName,
@@ -151,11 +163,11 @@ export function toDraft(row: ResearchExperimentRow) {
     warmupInteractions: row.warmupInteractions,
     warmupVideoIds: row.warmupVideoIds,
     warmupMinWatchSeconds: row.warmupMinWatchSeconds,
-    feedbackTypes: parseJsonArray(row.feedbackTypes, stored('feedbackTypes')),
+    feedbackTypes: jsonArray(row.feedbackTypes),
     interactionDepth: row.interactionDepth,
     recommendationLimit: row.recommendationLimit,
     endFormEnabled: row.endFormEnabled,
-    questions: parseJsonArray(row.questions, stored('questions')),
+    questions: jsonArray(row.questions).map((question) => inKeyOrder(question, QUESTION_KEY_ORDER)),
     shareData: row.shareData,
     participantCount: row.participantCount,
     syncVersion: row.syncVersion,
@@ -174,8 +186,8 @@ export function toDatabase(row: ResearchExperimentWithDatabase & { rankingEvents
       status: row.status,
       datasetMode: row.datasetMode,
       videoFormat: row.videoFormat,
-      preFilterMethods: parseJsonArray(row.preFilterMethods, { experimentId: row.id, field: 'preFilterMethods' }),
-      postFilterMethods: parseJsonArray(row.postFilterMethods, { experimentId: row.id, field: 'postFilterMethods' }),
+      preFilterMethods: jsonArray(row.preFilterMethods),
+      postFilterMethods: jsonArray(row.postFilterMethods),
       customPreFilterName: row.customPreFilterName,
       customPostFilterName: row.customPostFilterName,
       createdAt: row.createdAt.toISOString(),
@@ -201,7 +213,7 @@ export function toDatabase(row: ResearchExperimentWithDatabase & { rankingEvents
         likeCount: video.likeCount,
         commentCount: video.commentCount,
         tags: video.tags,
-        metadataJson: video.metadataJson,
+        metadataJson: jsonText(video.metadataJson),
         enrichmentStatus: video.enrichmentStatus,
         enrichedAt: video.enrichedAt,
         enrichmentError: video.enrichmentError,
@@ -291,7 +303,7 @@ export function toDatabase(row: ResearchExperimentWithDatabase & { rankingEvents
         systemPrompt: call.systemPrompt,
         userPrompt: call.userPrompt,
         rawAnswer: call.rawAnswer,
-        parsedAnswer: call.parsedAnswer,
+        parsedAnswer: jsonText(call.parsedAnswer),
         status: call.status,
         error: call.error,
         latencyMs: call.latencyMs,

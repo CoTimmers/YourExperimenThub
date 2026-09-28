@@ -414,8 +414,8 @@ export default async function participantRoutes(app: FastifyInstance) {
           algorithmId: body.algorithmId,
           ...(body.sourceVideoId ? { sourceVideoId: body.sourceVideoId } : {}),
           limit,
-          preFilterMethods: parseStoredMethods(experiment.preFilterMethods, PYTHON_PRE_FILTER_METHODS, { experimentId: experiment.id, field: 'preFilterMethods' }),
-          postFilterMethods: parseStoredMethods(experiment.postFilterMethods, PYTHON_POST_FILTER_METHODS, { experimentId: experiment.id, field: 'postFilterMethods' }),
+          preFilterMethods: parseStoredMethods(experiment.preFilterMethods, PYTHON_PRE_FILTER_METHODS),
+          postFilterMethods: parseStoredMethods(experiment.postFilterMethods, PYTHON_POST_FILTER_METHODS),
           customAlgorithm: publishedSnapshot
             ? { name: body.algorithmId, source: publishedSnapshot.source }
             : body.algorithmId === experiment.customAlgorithmName.trim()

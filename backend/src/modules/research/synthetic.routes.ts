@@ -7,6 +7,7 @@ import { SyntheticRunConfigError, planSyntheticRun, type SyntheticRunPlan } from
 import { runSyntheticParticipants } from './synthetic-runner.js';
 import { IdParam, StartSyntheticRunSchema, SyntheticActivityQuery } from './schemas.js';
 import { syntheticStartLimit } from './helpers.js';
+import { jsonText } from './shared.js';
 
 // Synthetic participant runs: live activity feed and run start.
 
@@ -67,7 +68,7 @@ export default async function syntheticRoutes(app: FastifyInstance) {
           systemPrompt: preview(call.systemPrompt),
           userPrompt: preview(call.userPrompt),
           rawAnswer: preview(call.rawAnswer),
-          parsedAnswer: preview(call.parsedAnswer),
+          parsedAnswer: preview(jsonText(call.parsedAnswer)),
           status: call.status,
           resultStatus: call.resultStatus,
           message: call.error,

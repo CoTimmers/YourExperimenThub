@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 
 // Researcher Python projects (contract P1): a bounded set of text files keyed
@@ -81,20 +82,13 @@ export function projectHash(files: Readonly<Record<string, string>>): string {
 }
 
 /**
- * Parses the stored `customProjectFiles` column. Anything but an object of
- * string values yields an empty project; the row is still readable.
+ * The stored `customProjectFiles` column (a jsonb object, CHECK-constrained).
+ * Only entries that are still valid project files are returned.
  */
-export function parseStoredProjectFiles(value: string): Record<string, string> {
-  if (typeof value !== 'string' || !value.trim()) return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    return {};
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+export function parseStoredProjectFiles(stored: Prisma.JsonValue): Record<string, string> {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
   const files: Record<string, string> = {};
-  for (const [path, content] of Object.entries(parsed as Record<string, unknown>)) {
+  for (const [path, content] of Object.entries(stored)) {
     if (typeof content === 'string' && PROJECT_FILE_PATH_PATTERN.test(path)) files[path] = content;
   }
   return files;

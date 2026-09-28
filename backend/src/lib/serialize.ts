@@ -19,7 +19,7 @@ export function toOwnUser(u: User) {
     displayName: u.displayName,
     description: u.description,
     avatarColor: u.avatarColor,
-    accountType: u.accountType === 'participant' ? 'participant' : 'researcher',
+    accountType: u.accountType,
     createdAt: u.createdAt,
   };
 }

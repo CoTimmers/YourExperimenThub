@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, RankingReason } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { parseJsonArray } from './shared.js';
+import { jsonArray, parseJsonArray } from './shared.js';
 
 // Every Python ranking attempt (participant route or synthetic runner) leaves
 // one owner-only row so researchers can see how often their pipeline actually
@@ -16,6 +16,15 @@ export type RankingOutcome = typeof RANKING_OUTCOMES[number];
 // function and project arms ("researcher code ran").
 export const RANKING_FALLBACK_REASONS = ['', 'unavailable', 'unusable_result', 'capacity', 'stage_errors', 'project_error'] as const;
 export type RankingFallbackReason = typeof RANKING_FALLBACK_REASONS[number];
+
+// The database enum names the empty reason `none` (stored as the label '').
+export function rankingReasonColumn(reason: RankingFallbackReason): RankingReason {
+  return reason === '' ? 'none' : reason;
+}
+
+export function rankingReasonWire(reason: RankingReason): RankingFallbackReason {
+  return reason === 'none' ? '' : reason;
+}
 
 export const RANKING_EVENT_SOURCES = ['participant', 'synthetic'] as const;
 export type RankingEventSource = typeof RANKING_EVENT_SOURCES[number];
@@ -33,16 +42,20 @@ const STAGE_ERROR_WARNING = /failed for \d+ candidate\(s\)/i;
 
 export type RankingEventRow = Prisma.ResearchExperimentRankingEventGetPayload<{}>;
 
+/**
+ * Warnings within the documented bounds. U+0000 (possible in service error
+ * text, not storable in jsonb) becomes U+FFFD.
+ */
 export function boundedWarnings(warnings: readonly unknown[] | undefined): string[] {
   return (warnings ?? [])
     .filter((warning): warning is string => typeof warning === 'string' && warning.trim().length > 0)
     .slice(0, MAX_RANKING_EVENT_WARNINGS)
-    .map((warning) => warning.slice(0, MAX_RANKING_EVENT_WARNING_LENGTH));
+    .map((warning) => warning.slice(0, MAX_RANKING_EVENT_WARNING_LENGTH).replaceAll('\u0000', '\uFFFD'));
 }
 
-/** Re-encodes a client/DB `warnings` JSON string within the documented bounds ("[]" when unparsable). */
-export function normalizeWarningsJson(value: string, context: { experimentId?: string } = {}): string {
-  return JSON.stringify(boundedWarnings(parseJsonArray(value, { ...context, field: 'rankingEvents.warnings' })));
+/** Bounded warnings of a client `warnings` JSON string ([] when unparsable). */
+export function parseWarningsJson(value: string, context: { experimentId?: string } = {}): string[] {
+  return boundedWarnings(parseJsonArray(value, { ...context, field: 'rankingEvents.warnings' }));
 }
 
 /** A successful Python ranking whose custom stages failed for some rows is `python` + `stage_errors`. */
@@ -73,8 +86,8 @@ export async function recordRankingEvent(input: RankingEventInput, logger?: Fast
         participantId: input.participantId.slice(0, 500),
         algorithmId: input.algorithmId.slice(0, 160),
         outcome: input.outcome,
-        reason: input.reason,
-        warnings: JSON.stringify(boundedWarnings(input.warnings)),
+        reason: rankingReasonColumn(input.reason),
+        warnings: boundedWarnings(input.warnings),
         candidateCount: Math.max(0, Math.floor(input.candidateCount)),
         returnedCount: Math.max(0, Math.floor(input.returnedCount)),
         latencyMs: Math.max(0, Math.floor(input.latencyMs)),
@@ -93,9 +106,9 @@ export function toRankingEventPayload(row: RankingEventRow) {
     participantId: row.participantId,
     algorithmId: row.algorithmId,
     outcome: row.outcome,
-    reason: row.reason,
-    // JSON-encoded string array on the wire, exactly as stored.
-    warnings: normalizeWarningsJson(row.warnings, { experimentId: row.experimentId }),
+    reason: rankingReasonWire(row.reason),
+    // JSON-encoded string array on the wire (the column is a jsonb array).
+    warnings: JSON.stringify(boundedWarnings(jsonArray(row.warnings))),
     candidateCount: row.candidateCount,
     returnedCount: row.returnedCount,
     latencyMs: row.latencyMs,

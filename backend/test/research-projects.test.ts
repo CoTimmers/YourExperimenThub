@@ -350,9 +350,12 @@ describe('Python project experiments (contract P5)', () => {
 
     it('charges a failed sandbox start and does not restart it for every request', async () => {
       let coldCalls = 0;
-      fake.overrides.rank = (body) => {
+      fake.overrides.rank = async (body) => {
         if (!body.files) return executorError(409, 'SANDBOX_COLD', 'cold');
         coldCalls += 1;
+        // The start's wall time is what gets charged: make it measurable (an
+        // in-process fake can answer within the same millisecond).
+        await new Promise((resolve) => setTimeout(resolve, 5));
         return executorError(422, 'PROJECT_ERROR', "ImportError: cannot import name 'x'", { stage: 'load' });
       };
       const before = await computeMs(owner.id);

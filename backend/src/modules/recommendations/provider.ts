@@ -62,16 +62,12 @@ const RankedResponseSchema = z.object({
   nextCursor: z.string().nullable().optional(),
 });
 
-function splitTags(tags: string): string[] {
-  return tags ? tags.split(',').filter((tag) => tag.length > 0) : [];
-}
-
 export function toRecommendationCandidate(video: RecommendationVideo): RecommendationCandidate {
   return {
     id: video.id,
     title: video.title,
     description: video.description,
-    tags: splitTags(video.tags),
+    tags: video.tags,
     channelId: video.ownerId,
     publishedAt: video.publishedAt.toISOString(),
     viewCount: video.viewCount,
@@ -124,13 +120,13 @@ export async function loadRecommendationProfile(userId: string | undefined): Pro
     if (row.type === 'like') likedVideoIds.push(row.videoId);
     else if (row.type === 'dislike') dislikedVideoIds.push(row.videoId);
     const weight = row.type === 'like' ? 3 : row.type === 'dislike' ? -2 : 0;
-    for (const tag of splitTags(row.video.tags)) {
+    for (const tag of row.video.tags) {
       tagWeights.set(tag, (tagWeights.get(tag) ?? 0) + weight);
     }
   }
 
   for (const row of history) {
-    for (const tag of splitTags(row.video.tags)) {
+    for (const tag of row.video.tags) {
       tagWeights.set(tag, (tagWeights.get(tag) ?? 0) + 1);
     }
   }

@@ -1,7 +1,8 @@
 // Vitest global setup: one migrated PostgreSQL template database per run.
 //
 // Server resolution, in order:
-//   1. TEST_DATABASE_URL — any PostgreSQL 13+ server (CI uses a service
+//   1. TEST_DATABASE_URL — any PostgreSQL 13+ server with the pg_trgm
+//      extension available (the postgres images ship it; CI uses a service
 //      container). The role needs CREATEDB; the URL's database (e.g.
 //      `postgres`) is only used to issue CREATE/DROP DATABASE. Query
 //      parameters (e.g. ?connection_limit=5) are carried to every test database.

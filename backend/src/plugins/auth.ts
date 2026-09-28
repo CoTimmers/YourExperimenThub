@@ -73,7 +73,7 @@ async function authenticatedUser(token: string): Promise<AuthUser | null> {
   return {
     id: user.id,
     handle: user.handle,
-    accountType: user.accountType === 'participant' ? 'participant' : 'researcher',
+    accountType: user.accountType,
     authVersion: user.authVersion,
   };
 }

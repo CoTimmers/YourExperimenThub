@@ -143,6 +143,36 @@ one-shot Compose `migrate` service). Never edit an applied migration; add one:
    fails when the schema has changes no migration covers). CI runs it.
 5. Commit the schema change and the migration directory together.
 
+Native types need a few extra steps (ARCHITECTURE.md "Database: PostgreSQL
+everywhere" explains which columns are enums, `jsonb` or `text[]`):
+
+- **Adding an enum value:** add it to the Prisma `enum` *and* to the Zod
+  schema/constant the API validates with (`test/native-types.test.ts` fails
+  when they differ). The generated migration is `ALTER TYPE "X" ADD VALUE
+  'new'`; it cannot run in the same transaction that first uses the value, so
+  keep data changes that write it in a later migration.
+- **Removing an enum value** needs a data migration first: PostgreSQL cannot
+  drop a value in place, so the generated SQL swaps in a new type (`CREATE
+  TYPE "X_new" …`, `ALTER COLUMN … TYPE "X_new" USING (x::text::"X_new")`,
+  drop and rename), which fails while rows still hold the old value. Put the
+  `UPDATE … SET x = 'other' WHERE x = 'old'` (and the matching Zod/API change)
+  before it in the same migration. Renaming a value is `ALTER TYPE "X" RENAME
+  VALUE 'old' TO 'new'` — hand-edit it in, and remember the API emits the new
+  string.
+- **Changing a column's type** (text → enum, text → `jsonb`, …) is `ALTER
+  COLUMN … TYPE … USING …`, never DROP + ADD: normalize legacy values first
+  (`UPDATE`), drop the default before the type change and set it again after.
+  Prove it the way `test/native-types-migration.test.ts` does: migrate a
+  scratch database to the previous migration only, insert legacy rows, apply
+  the new migration, assert the converted data.
+- **Constraints Prisma cannot express** (CHECK constraints, extensions,
+  expression or partial indexes, SQL functions) are written in the migration
+  SQL; `db:check` ignores them, so the migration file is their only
+  definition. Keep a test that relies on them (the native-types tests
+  exercise the CHECK constraints and EXPLAIN the search query).
+- **Values that are `""` on the wire** use a named Prisma member mapped to the
+  empty label (`none @map("")`) and are translated where rows become payloads.
+
 | Command (from `backend/`) | What it does |
 |---|---|
 | `npm run db:migrate -- --name <change>` | create + apply a migration in development (`prisma migrate dev`) |

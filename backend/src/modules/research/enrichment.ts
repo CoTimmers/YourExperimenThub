@@ -4,7 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
 import { readExternalResponseJson } from '../../lib/http-response.js';
 import { prisma } from '../../lib/prisma.js';
-import { mapWithConcurrency } from './shared.js';
+import { jsonValue, mapWithConcurrency, nullableJson } from './shared.js';
 
 const FETCH_TIMEOUT_MS = 3500;
 /** Largest batch one request or worker tick processes. */
@@ -107,14 +107,6 @@ function summarizeStatus(summary: VideoEnrichmentSummary, status: EnrichmentStat
   if (status === 'partial') summary.partial += 1;
   if (status === 'skipped') summary.skipped += 1;
   if (status === 'error') summary.failed += 1;
-}
-
-function stringifyJson(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return '';
-  }
 }
 
 function clipped(value: string | undefined, max: number): string {
@@ -295,7 +287,7 @@ function enrichmentUpdate(
     likeCount: clipped(metadata.likeCount, 40) || row.likeCount,
     commentCount: clipped(metadata.commentCount, 40) || row.commentCount,
     tags: clipped((metadata.tags ?? []).join('|'), 10000) || row.tags,
-    metadataJson: clipped(stringifyJson(metadata.metadata ?? {}), 20000) || row.metadataJson,
+    metadataJson: nullableJson(jsonValue(metadata.metadata ?? {})),
     enrichmentStatus: metadata.status,
     enrichedAt: new Date().toISOString(),
     enrichmentError: clipped(metadata.error, 2000),

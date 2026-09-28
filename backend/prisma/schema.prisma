@@ -1,12 +1,16 @@
 // Data model for YourExperimenThub — PostgreSQL in every environment (dev,
 // tests, CI, production; see ARCHITECTURE.md "Database: PostgreSQL
-// everywhere"). Enumerations are validated strings and structured values are
-// JSON text: a historical choice kept as is; native enums/JSONB are an
-// optional, separate migration.
+// everywhere"). Closed value sets are native enums, structured values are
+// jsonb, video tags are text[]; columns whose values come from researcher
+// imports or free-form client input stay text (ARCHITECTURE.md lists them).
+// Invariants Prisma cannot model (CHECK constraints, the pg_trgm extension,
+// the tag-search expression index) live in the migration SQL.
 //
 // Changing this file? Run `npm run db:migrate -- --name <change>` and commit
 // the generated prisma/migrations/<timestamp>_<change>/ directory with it
-// (`npm run db:check` fails when a schema change has no migration).
+// (`npm run db:check` fails when a schema change has no migration). Adding an
+// enum value is an `ALTER TYPE … ADD VALUE` migration; removing one needs a
+// data migration first (CONTRIBUTING.md "Database migrations").
 
 generator client {
   provider      = "prisma-client-js"
@@ -19,35 +23,39 @@ datasource db {
 }
 
 model User {
-  id               String   @id
-  email            String   @unique
+  id               String      @id
+  email            String      @unique
   passwordHash     String
-  handle           String   @unique
+  handle           String      @unique
   displayName      String
-  description      String   @default("")
+  description      String      @default("")
   avatarColor      String
   // Legacy accounts predate explicit roles and already had researcher access.
   // Registration always supplies this field; the default only keeps existing
   // installations usable when the column is added.
-  accountType      String   @default("researcher") // researcher | participant
-  authVersion      Int      @default(0)
-  storageUsedBytes BigInt   @default(0)
-  subscriberCount  Int      @default(0)
-  createdAt        DateTime @default(now())
+  accountType      AccountType @default(researcher)
+  authVersion      Int         @default(0)
+  storageUsedBytes BigInt      @default(0)
+  subscriberCount  Int         @default(0)
+  createdAt        DateTime    @default(now())
 
-  videos              Video[]
-  comments            Comment[]
-  refreshTokens       RefreshToken[]
-  videoReactions      VideoReaction[]
-  commentLikes        CommentLike[]
-  subscriptions       Subscription[]                  @relation("subscriber")
-  subscribers         Subscription[]                  @relation("channel")
-  watchHistory        WatchHistory[]
-  researchExperiments ResearchExperiment[]            @relation("ResearchExperimentOwner")
-  publishedAlgorithms PublishedRecommenderAlgorithm[]
-  researchAssignments ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
-  researchEnvironments ResearchEnvironment[]          @relation("ResearchEnvironmentOwner")
-  researchComputeUsage ResearchComputeUsage[]         @relation("ResearchComputeUsageOwner")
+  videos               Video[]
+  comments             Comment[]
+  refreshTokens        RefreshToken[]
+  videoReactions       VideoReaction[]
+  commentLikes         CommentLike[]
+  subscriptions        Subscription[]                  @relation("subscriber")
+  subscribers          Subscription[]                  @relation("channel")
+  watchHistory         WatchHistory[]
+  researchExperiments  ResearchExperiment[]            @relation("ResearchExperimentOwner")
+  publishedAlgorithms  PublishedRecommenderAlgorithm[]
+  researchAssignments  ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
+  researchEnvironments ResearchEnvironment[]           @relation("ResearchEnvironmentOwner")
+  researchComputeUsage ResearchComputeUsage[]          @relation("ResearchComputeUsageOwner")
+
+  // Search matches channel names (ILIKE '%…%').
+  @@index([displayName(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_displayName_trgm_idx")
+  @@index([handle(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_handle_trgm_idx")
 }
 
 // A public catalog entry is a stable family. Every POSTed update creates a new
@@ -101,24 +109,25 @@ model RefreshToken {
 }
 
 model Video {
-  id           String   @id
+  id           String          @id
   ownerId      String
-  owner        User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner        User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   title        String
-  description  String   @default("")
-  tags         String   @default("") // comma-separated, normalized lowercase
-  visibility   String   @default("public") // public | unlisted | private
+  description  String          @default("")
+  // Normalized (trimmed, lowercase, unique, non-empty) tags.
+  tags         String[]        @default([])
+  visibility   VideoVisibility @default(public)
   filePath     String
   thumbPath    String?
   mimeType     String
   fileSize     Int
-  durationSec  Float    @default(0)
-  viewCount    Int      @default(0)
-  likeCount    Int      @default(0)
-  dislikeCount Int      @default(0)
-  commentCount Int      @default(0)
-  publishedAt  DateTime @default(now())
-  createdAt    DateTime @default(now())
+  durationSec  Float           @default(0)
+  viewCount    Int             @default(0)
+  likeCount    Int             @default(0)
+  dislikeCount Int             @default(0)
+  commentCount Int             @default(0)
+  publishedAt  DateTime        @default(now())
+  createdAt    DateTime        @default(now())
 
   comments  Comment[]
   reactions VideoReaction[]
@@ -128,15 +137,21 @@ model Video {
   @@index([visibility, publishedAt(sort: Desc), id])
   @@index([visibility, viewCount(sort: Desc), id])
   @@index([ownerId, publishedAt(sort: Desc)])
+  // Related-by-tag overlap (`tags && …`).
+  @@index([tags], type: Gin)
+  // Search (ILIKE '%…%'); the tag predicate uses the expression index
+  // "Video_tags_text_trgm_idx" on video_tags_text(tags), created in SQL.
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "Video_title_trgm_idx")
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "Video_description_trgm_idx")
 }
 
 model VideoReaction {
   userId    String
   videoId   String
-  type      String // like | dislike
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  type      VideoReactionType
+  createdAt DateTime          @default(now())
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  video     Video             @relation(fields: [videoId], references: [id], onDelete: Cascade)
 
   @@id([userId, videoId])
   @@index([videoId])
@@ -213,81 +228,90 @@ model WatchHistory {
 }
 
 model ResearchExperiment {
-  id                           String    @id
+  id                           String                  @id
   ownerId                      String
-  owner                        User      @relation("ResearchExperimentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  code                         String    @unique
+  owner                        User                    @relation("ResearchExperimentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  code                         String                  @unique
   name                         String
-  status                       String
-  experimentPurpose            String    @default("recommender")
-  trainingVideoSelection       String    @default("random")
-  trainingVideoIds             String    @default("")
-  participantInstructions      String    @default("")
+  status                       ExperimentStatus
+  experimentPurpose            ExperimentPurpose       @default(recommender)
+  trainingVideoSelection       TrainingVideoSelection  @default(random)
+  trainingVideoIds             String                  @default("")
+  participantInstructions      String                  @default("")
+  // datasetMode and videoFormat are open strings in the API contract (any
+  // 1–40 characters), so text.
   datasetMode                  String
   datasetName                  String
-  videoIds                     String    @default("")
-  importedInteractions         String    @default("")
-  metadata                     String    @default("")
+  // videoIds, importedInteractions, metadata and userIds are raw researcher
+  // imports (CSV/free text) echoed verbatim.
+  videoIds                     String                  @default("")
+  importedInteractions         String                  @default("")
+  metadata                     String                  @default("")
   videoFormat                  String
-  userIds                      String    @default("")
-  participantMode              String    @default("openCode")
-  participantEmails            String    @default("[]")
-  syntheticUsers               Boolean   @default(false)
-  openRouterModel              String    @default("")
-  syntheticPersonas            String    @default("[]")
-  syntheticSystemPrompt        String    @default("")
-  syntheticChoicePrompt        String    @default("")
-  syntheticDecisionPrompt      String    @default("")
-  syntheticQuestionnairePrompt String    @default("")
-  syntheticPromptVersion       Int       @default(1)
-  syntheticRunStatus           String    @default("idle")
-  syntheticRunCompleted        Int       @default(0)
-  syntheticRunTotal            Int       @default(0)
-  syntheticRunError            String    @default("")
+  userIds                      String                  @default("")
+  participantMode              ParticipantMode         @default(openCode)
+  // jsonb array of lowercase emails.
+  participantEmails            Json                    @default("[]")
+  syntheticUsers               Boolean                 @default(false)
+  openRouterModel              String                  @default("")
+  // jsonb array of { id, name, description, runCount }.
+  syntheticPersonas            Json                    @default("[]")
+  syntheticSystemPrompt        String                  @default("")
+  syntheticChoicePrompt        String                  @default("")
+  syntheticDecisionPrompt      String                  @default("")
+  syntheticQuestionnairePrompt String                  @default("")
+  syntheticPromptVersion       Int                     @default(1)
+  syntheticRunStatus           SyntheticRunStatus      @default(idle)
+  syntheticRunCompleted        Int                     @default(0)
+  syntheticRunTotal            Int                     @default(0)
+  syntheticRunError            String                  @default("")
   // Lease held by the process executing the queued/running synthetic run. The
   // heartbeat is bumped on every LLM attempt and persisted step; a stale
   // heartbeat is the only signal that lets another process reclaim the run.
-  syntheticRunLeaseId          String    @default("")
+  syntheticRunLeaseId          String                  @default("")
   syntheticRunHeartbeatAt      DateTime?
-  // '' | researcher | platform: whose OpenRouter key the last run used.
-  algorithms                   String    @default("[]")
-  // Immutable, server-resolved catalog snapshots. Source stays executable even
-  // when a catalog family later publishes a new version or is unpublished.
-  publishedAlgorithms          String    @default("[]")
-  algorithmAssignmentMode      String    @default("roundRobin")
-  nextAssignmentIndex          Int       @default(0)
-  customAlgorithmName          String    @default("")
-  customAlgorithmCode          String    @default("")
-  // function | project: how the researcher-defined arm is implemented. In
-  // project mode the arm runs `customProjectFiles` (JSON object path -> text,
-  // contract P1 limits) in a gVisor sandbox using the researcher environment
+  // jsonb array of built-in algorithm ids.
+  algorithms                   Json                    @default("[]")
+  // Immutable, server-resolved catalog snapshots (jsonb array). Source stays
+  // executable even when a catalog family later publishes a new version or is
+  // unpublished.
+  publishedAlgorithms          Json                    @default("[]")
+  algorithmAssignmentMode      AlgorithmAssignmentMode @default(roundRobin)
+  nextAssignmentIndex          Int                     @default(0)
+  customAlgorithmName          String                  @default("")
+  customAlgorithmCode          String                  @default("")
+  // How the researcher-defined arm is implemented. In project mode the arm
+  // runs `customProjectFiles` (jsonb object path -> text, contract P1 limits)
+  // in a gVisor sandbox using the researcher environment
   // `customProjectEnvironmentId` ('' = shared base image); customAlgorithmCode
   // is ignored. Owner-only: never part of participant or public payloads.
-  customAlgorithmMode          String    @default("function")
-  customProjectFiles           String    @default("{}")
-  customProjectEnvironmentId   String    @default("")
-  preFilterMethods             String    @default("[]")
-  postFilterMethods            String    @default("[]")
-  customPreFilterName          String    @default("")
-  customPreFilterCode          String    @default("")
-  customPostFilterName         String    @default("")
-  customPostFilterCode         String    @default("")
-  shareAlgorithm               Boolean   @default(false)
-  trainBeforeStart             Boolean   @default(false)
-  warmupInteractions           Int       @default(0)
-  warmupVideoIds               String    @default("")
-  warmupMinWatchSeconds        Int       @default(5)
-  feedbackTypes                String    @default("[]")
-  interactionDepth             Int       @default(20)
-  recommendationLimit          Int       @default(20)
-  endFormEnabled               Boolean   @default(false)
-  questions                    String    @default("[]")
-  shareData                    Boolean   @default(false)
-  participantCount             Int       @default(0)
-  syncVersion                  Int       @default(0)
+  customAlgorithmMode          CustomAlgorithmMode     @default(function)
+  customProjectFiles           Json                    @default("{}")
+  customProjectEnvironmentId   String                  @default("")
+  // jsonb arrays of filter method ids.
+  preFilterMethods             Json                    @default("[]")
+  postFilterMethods            Json                    @default("[]")
+  customPreFilterName          String                  @default("")
+  customPreFilterCode          String                  @default("")
+  customPostFilterName         String                  @default("")
+  customPostFilterCode         String                  @default("")
+  shareAlgorithm               Boolean                 @default(false)
+  trainBeforeStart             Boolean                 @default(false)
+  warmupInteractions           Int                     @default(0)
+  warmupVideoIds               String                  @default("")
+  warmupMinWatchSeconds        Int                     @default(5)
+  feedbackTypes                Json                    @default("[]")
+  interactionDepth             Int                     @default(20)
+  recommendationLimit          Int                     @default(20)
+  endFormEnabled               Boolean                 @default(false)
+  // jsonb array of { id, text, type }.
+  questions                    Json                    @default("[]")
+  shareData                    Boolean                 @default(false)
+  participantCount             Int                     @default(0)
+  syncVersion                  Int                     @default(0)
   createdAt                    DateTime
   updatedAt                    DateTime
-  syncedAt                     DateTime  @updatedAt
+  syncedAt                     DateTime                @updatedAt
 
   videos                 ResearchExperimentVideo[]
   users                  ResearchExperimentUser[]
@@ -304,23 +328,22 @@ model ResearchExperiment {
 }
 
 model ResearchExperimentInvitation {
-  id               String             @id
+  id               String                   @id
   experimentId     String
   email            String
   participantId    String
-  tokenHash        String             @unique
+  tokenHash        String                   @unique
   // (Re)issue time and link expiry; null on rows that predate expiry support
   // (their expiry is derived from createdAt).
   issuedAt         DateTime?
   expiresAt        DateTime?
-  // queued | not_configured | sent | failed ("" on legacy rows).
-  deliveryStatus   String             @default("")
-  deliveryError    String             @default("")
+  deliveryStatus   InvitationDeliveryStatus @default(legacy)
+  deliveryError    String                   @default("")
   sentAt           DateTime?
   acceptedAt       DateTime?
   acceptedByUserId String?
-  createdAt        DateTime           @default(now())
-  experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  createdAt        DateTime                 @default(now())
+  experiment       ResearchExperiment       @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@unique([experimentId, email])
   @@index([experimentId, sentAt])
@@ -343,8 +366,11 @@ model ResearchExperimentVideo {
   viewCount           String             @default("")
   likeCount           String             @default("")
   commentCount        String             @default("")
+  // Imported dataset field ("a|b" or "a,b", echoed verbatim), so text.
   tags                String             @default("")
-  metadataJson        String             @default("")
+  // jsonb provider metadata; NULL is "" on the wire.
+  metadataJson        Json?
+  // The sync contract accepts any string here (<= 80 characters), so text.
   enrichmentStatus    String             @default("pending")
   enrichedAt          String             @default("")
   enrichmentError     String             @default("")
@@ -367,6 +393,7 @@ model ResearchExperimentUser {
   experimentId     String
   participantId    String
   accountId        String?
+  // Open strings in the sync contract ("imported", "open", …), so text.
   source           String
   profile          String
   contactAgain     Boolean
@@ -386,6 +413,8 @@ model ResearchExperimentInteraction {
   interactionId           String
   participantId           String
   videoId                 String
+  // eventType, source and metadata stay text: researcher imports carry any
+  // event type and source, and metadata is free-form client text.
   eventType               String
   rating                  String
   liked                   String
@@ -425,6 +454,7 @@ model ResearchExperimentFeedbackQuestion {
   experimentId String
   questionId   String
   text         String
+  // Open string in the sync contract (<= 80 characters), so text.
   type         String
   position     Int
   experiment   ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
@@ -458,25 +488,27 @@ model ResearchExperimentSyntheticLlmCall {
   personaId           String
   personaName         String
   personaRun          Int
-  callType            String
-  phase               String
+  callType            SyntheticLlmCallType
+  phase               SyntheticLlmCallPhase
   sequence            Int
-  attempt             Int                @default(1)
+  attempt             Int                          @default(1)
   videoId             String
   recommendationSetId String
   model               String
   systemPrompt        String
   userPrompt          String
+  // Model output exactly as received (may be invalid JSON).
   rawAnswer           String
-  parsedAnswer        String
-  status              String
+  // jsonb validated answer; NULL is "" on the wire (no validated answer).
+  parsedAnswer        Json?
+  status              SyntheticLlmCallStatus
   error               String
   latencyMs           Int
-  // pending | persisted | discarded: whether the persona run this call belongs
-  // to was written to the result tables. Audit rows outlive discarded results.
-  resultStatus        String             @default("pending")
-  createdAt           DateTime           @default(now())
-  experiment          ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  // Whether the persona run this call belongs to was written to the result
+  // tables. Audit rows outlive discarded results.
+  resultStatus        SyntheticLlmCallResultStatus @default(pending)
+  createdAt           DateTime                     @default(now())
+  experiment          ResearchExperiment           @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@id([experimentId, callId])
   @@index([experimentId, participantId])
@@ -492,18 +524,17 @@ model ResearchExperimentRankingEvent {
   experimentId   String
   participantId  String
   algorithmId    String
-  // python | fallback ("fallback" from the synthetic runner means the run was
-  // stopped: synthetic runs never use a fallback order)
-  outcome        String
-  // '' | unavailable | unusable_result | capacity | stage_errors | project_error
-  reason         String             @default("")
-  // JSON string array, <= 20 entries of <= 500 characters
-  warnings       String             @default("[]")
+  // "fallback" from the synthetic runner means the run was stopped: synthetic
+  // runs never use a fallback order.
+  outcome        RankingOutcome
+  reason         RankingReason      @default(none)
+  // jsonb string array, <= 20 entries of <= 500 characters; a JSON-encoded
+  // string on the wire.
+  warnings       Json               @default("[]")
   candidateCount Int
   returnedCount  Int
   latencyMs      Int
-  // participant | synthetic
-  source         String
+  source         RankingEventSource
   createdAt      DateTime           @default(now())
   experiment     ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
@@ -517,27 +548,26 @@ model ResearchExperimentRankingEvent {
 // share one executor image; the image is deleted only when the last row
 // referencing it goes away.
 model ResearchEnvironment {
-  id               String    @id
+  id               String            @id
   ownerId          String
-  owner            User      @relation("ResearchEnvironmentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  owner            User              @relation("ResearchEnvironmentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   name             String
   baseId           String
   // Requirements as entered by the researcher (<= 40 lines, <= 4000 chars).
   requirements     String
   requirementsHash String
   // Executor identifiers; '' until the executor answered.
-  imageTag         String    @default("")
-  buildId          String    @default("")
-  // building | ready | failed
-  status           String    @default("building")
-  sizeBytes        BigInt    @default(0)
-  // JSON array of { name, version } reported by the executor once ready.
-  packages         String    @default("[]")
-  error            String    @default("")
+  imageTag         String            @default("")
+  buildId          String            @default("")
+  status           EnvironmentStatus @default(building)
+  sizeBytes        BigInt            @default(0)
+  // jsonb array of { name, version } reported by the executor once ready.
+  packages         Json              @default("[]")
+  error            String            @default("")
   // Executor build log, bounded (<= 64 KB).
-  log              String    @default("")
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  log              String            @default("")
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
   lastUsedAt       DateTime?
   // Last time a `building` status was refreshed from the executor (throttle).
   refreshedAt      DateTime?
@@ -559,4 +589,128 @@ model ResearchComputeUsage {
   owner     User     @relation("ResearchComputeUsageOwner", fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@id([ownerId, day])
+}
+
+// ---------------------------------------------------------------------------
+// Enumerations. The API emits the same strings; the two empty-string members
+// (@map("")) are "" on the wire and in the database.
+// ---------------------------------------------------------------------------
+
+enum AccountType {
+  researcher
+  participant
+}
+
+enum VideoVisibility {
+  public
+  unlisted
+  private
+}
+
+enum VideoReactionType {
+  like
+  dislike
+}
+
+enum ExperimentStatus {
+  draft
+  published
+  archived
+}
+
+enum ExperimentPurpose {
+  recommender
+  training
+}
+
+enum TrainingVideoSelection {
+  random
+  predefined
+}
+
+enum ParticipantMode {
+  openCode
+  emailInvites
+  synthetic
+}
+
+enum SyntheticRunStatus {
+  idle
+  queued
+  running
+  completed
+  failed
+}
+
+enum AlgorithmAssignmentMode {
+  roundRobin
+  manual
+}
+
+enum CustomAlgorithmMode {
+  function
+  project
+}
+
+// Delivery outcome of the current invitation token; `legacy` ("") marks rows
+// written before delivery tracking existed.
+enum InvitationDeliveryStatus {
+  legacy         @map("")
+  queued
+  not_configured
+  sent
+  failed
+}
+
+enum SyntheticLlmCallType {
+  video_feedback
+  recommendation_choice
+  questionnaire
+}
+
+enum SyntheticLlmCallPhase {
+  training
+  warmup
+  recommendation
+  questionnaire
+}
+
+enum SyntheticLlmCallStatus {
+  running
+  completed
+  repaired
+  invalid
+  failed
+}
+
+enum SyntheticLlmCallResultStatus {
+  pending
+  persisted
+  discarded
+}
+
+enum RankingOutcome {
+  python
+  fallback
+}
+
+// `none` ("") is the reason of a clean `python` outcome.
+enum RankingReason {
+  none            @map("")
+  unavailable
+  unusable_result
+  capacity
+  stage_errors
+  project_error
+}
+
+enum RankingEventSource {
+  participant
+  synthetic
+}
+
+enum EnvironmentStatus {
+  building
+  ready
+  failed
 }

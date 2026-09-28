@@ -38,7 +38,9 @@ import { parsePublishedAlgorithmSnapshots, publishedAlgorithmArmId } from './pub
 import {
   PYTHON_POST_FILTER_METHODS,
   PYTHON_PRE_FILTER_METHODS,
-  parseJsonArray,
+  jsonStrings,
+  jsonValue,
+  nullableJson,
   parseStoredMethods,
   toPythonCandidate,
   type PythonPostFilterMethod,
@@ -602,7 +604,6 @@ async function auditedOpenRouterJson<T>(input: {
       systemPrompt,
       userPrompt,
       rawAnswer: '',
-      parsedAnswer: '',
       status: 'running',
       error: 'Waiting for OpenRouter response.',
       latencyMs: 0,
@@ -640,7 +641,6 @@ async function auditedOpenRouterJson<T>(input: {
       where: { experimentId_callId: { experimentId: input.context.experimentId, callId } },
       data: {
         rawAnswer,
-        parsedAnswer: '',
         status: rawAnswer ? 'invalid' : 'failed',
         error: message.slice(0, 5_000),
         latencyMs,
@@ -654,7 +654,7 @@ async function auditedOpenRouterJson<T>(input: {
     where: { experimentId_callId: { experimentId: input.context.experimentId, callId } },
     data: {
       rawAnswer,
-      parsedAnswer: JSON.stringify(value),
+      parsedAnswer: nullableJson(jsonValue(value)),
       status: repaired ? 'repaired' : 'completed',
       error: repaired ? `Normalized JSON syntax: ${repairMessage}`.slice(0, 5_000) : '',
       latencyMs,
@@ -1125,9 +1125,8 @@ async function executeSyntheticRun(
     const plan = planSyntheticRun(experiment, { suppliedApiKey, playableVideos: experiment.videos });
     const { apiKey, personas, totalRuns, feedbackTypes } = plan;
     logger.info({ experimentId, totalRuns, model: experiment.openRouterModel }, 'synthetic run started');
-    const jsonContext = (field: string) => ({ experimentId, field });
-    const preFilterMethods = parseStoredMethods(experiment.preFilterMethods, PYTHON_PRE_FILTER_METHODS, jsonContext('preFilterMethods'));
-    const postFilterMethods = parseStoredMethods(experiment.postFilterMethods, PYTHON_POST_FILTER_METHODS, jsonContext('postFilterMethods'));
+    const preFilterMethods = parseStoredMethods(experiment.preFilterMethods, PYTHON_PRE_FILTER_METHODS);
+    const postFilterMethods = parseStoredMethods(experiment.postFilterMethods, PYTHON_POST_FILTER_METHODS);
 
     // Replace the previous synthetic results and move to `running` in one
     // transaction; the lease check inside it stops a reclaimed run before it
@@ -1160,8 +1159,8 @@ async function executeSyntheticRun(
     }, { timeout: 60_000, maxWait: 10_000 });
 
     const persistedAlgorithmIds = new Set(experiment.algorithmRows.map((row) => row.algorithmId));
-    const configuredAlgorithmOrder = parseJsonArray(experiment.algorithms, jsonContext('algorithms'))
-      .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    const configuredAlgorithmOrder = jsonStrings(experiment.algorithms)
+      .filter((value) => value.trim().length > 0)
       .map((value) => value.trim())
       .filter((algorithmId) => persistedAlgorithmIds.has(algorithmId));
     const customAlgorithmId = experiment.customAlgorithmName.trim();

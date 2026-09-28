@@ -154,7 +154,7 @@ function researchVideo(videoId: string, title: string, position: number) {
     likeCount: '10',
     commentCount: '2',
     tags: 'science',
-    metadataJson: '',
+    metadataJson: null,
     enrichmentStatus: 'complete',
     enrichedAt: '',
     enrichmentError: '',
@@ -173,28 +173,28 @@ function experiment(overrides: Record<string, unknown>) {
     trainingVideoIds: '',
     participantInstructions: 'Act naturally.',
     videoFormat: 'long',
-    syntheticPersonas: JSON.stringify([{ id: 'persona-1', name: 'Sam', description: 'Science fan', runCount: 1 }]),
+    syntheticPersonas: [{ id: 'persona-1', name: 'Sam', description: 'Science fan', runCount: 1 }],
     syntheticSystemPrompt: SYSTEM_PROMPT,
     syntheticChoicePrompt: CHOICE_PROMPT,
     syntheticDecisionPrompt: FEEDBACK_PROMPT,
     syntheticQuestionnairePrompt: QUESTIONNAIRE_PROMPT,
     syntheticPromptVersion: 2,
     openRouterModel: 'test/model',
-    feedbackTypes: JSON.stringify(['rating']),
+    feedbackTypes: ['rating'],
     interactionDepth: 2,
     recommendationLimit: 2,
     warmupVideoIds: '',
     warmupMinWatchSeconds: 5,
     endFormEnabled: false,
-    questions: '[]',
+    questions: [],
     videos: [researchVideo('video-1', 'First', 1), researchVideo('video-2', 'Second', 2)],
     interactions: [],
-    algorithms: JSON.stringify(['popularity']),
+    algorithms: ['popularity'],
     algorithmRows: [{ algorithmId: 'popularity', source: 'baseline' }],
     customAlgorithmName: '',
     customAlgorithmCode: '',
-    preFilterMethods: '[]',
-    postFilterMethods: '[]',
+    preFilterMethods: [],
+    postFilterMethods: [],
     customPreFilterName: '',
     customPreFilterCode: '',
     customPostFilterName: '',
@@ -235,7 +235,7 @@ describe('synthetic runner prompt integration', () => {
   it('fails every recommender run clearly instead of bypassing Python ranking', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
     });
     mocks.rankExperimentWithPython.mockRejectedValueOnce(new Error('service offline'));
@@ -269,7 +269,7 @@ describe('synthetic runner prompt integration', () => {
   it('retries a busy recommender with backoff before ranking', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
     });
     mocks.rankExperimentWithPython.mockRejectedValueOnce(
@@ -295,7 +295,7 @@ describe('synthetic runner prompt integration', () => {
     return candidate["view_count"] >= 1000`;
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
       recommendationLimit: 2,
       videos: [first, second],
@@ -309,8 +309,9 @@ describe('synthetic runner prompt integration', () => {
 
     await runSyntheticParticipants('experiment-1', 'test-key', logger, 'lease-1');
 
+    // `none` is the RankingReason member stored as '' (and served as '').
     expect(mocks.prisma.researchExperimentRankingEvent.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ source: 'synthetic', outcome: 'python', reason: '', returnedCount: 1 }),
+      data: expect.objectContaining({ source: 'synthetic', outcome: 'python', reason: 'none', returnedCount: 1 }),
     }));
     expect(mocks.rankExperimentWithPython).toHaveBeenCalledWith(expect.objectContaining({
       experimentId: 'experiment-1',
@@ -332,9 +333,9 @@ describe('synthetic runner prompt integration', () => {
     return candidate["popularity"] + candidate["freshness"]`;
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
-      algorithms: '[]',
+      algorithms: [],
       algorithmRows: [{ algorithmId: 'researcher-score', source: 'custom' }],
       customAlgorithmName: 'researcher-score',
       customAlgorithmCode: source,
@@ -355,13 +356,13 @@ describe('synthetic runner prompt integration', () => {
   it('uses the configured checkbox order for synthetic algorithm arms', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      syntheticPersonas: JSON.stringify([
+      syntheticPersonas: [
         { id: 'persona-1', name: 'Sam', description: 'Science fan', runCount: 1 },
         { id: 'persona-2', name: 'Alex', description: 'Documentary fan', runCount: 1 },
-      ]),
-      feedbackTypes: JSON.stringify(['clicks']),
+      ],
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
-      algorithms: JSON.stringify(['recency', 'popularity']),
+      algorithms: ['recency', 'popularity'],
       algorithmRows: [
         { algorithmId: 'popularity', source: 'baseline' },
         { algorithmId: 'recency', source: 'baseline' },
@@ -391,12 +392,12 @@ describe('synthetic runner prompt integration', () => {
     };
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
       recommendationLimit: 2,
       warmupVideoIds: 'video-1',
-      preFilterMethods: JSON.stringify(['preferred-tags', 'exclude-seen']),
-      postFilterMethods: JSON.stringify(['freshness', 'mmr-diversity', 'novelty']),
+      preFilterMethods: ['preferred-tags', 'exclude-seen'],
+      postFilterMethods: ['freshness', 'mmr-diversity', 'novelty'],
       videos: [
         researchVideo('video-1', 'Warmup', 1),
         { ...researchVideo('video-2', 'Second', 2), tags: 'science|space' },
@@ -450,7 +451,7 @@ describe('synthetic runner prompt integration', () => {
   it('does not silently truncate a recommender candidate pool beyond the Python limit', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
       videos: Array.from({ length: 501 }, (_, index) => researchVideo(
         `video-${index + 1}`,
@@ -531,7 +532,7 @@ describe('synthetic runner prompt integration', () => {
     expect(String(mocks.storedLlmCalls[0]?.systemPrompt)).toContain('Science fan');
     expect(String(mocks.storedLlmCalls[0]?.userPrompt)).toContain('First description');
     expect(JSON.parse(String(mocks.storedLlmCalls[0]?.rawAnswer))).toEqual({ rating: 4, rationale: 'Good fit.' });
-    expect(JSON.parse(String(mocks.storedLlmCalls[0]?.parsedAnswer))).toEqual({ rating: 4, rationale: 'Good fit.' });
+    expect(mocks.storedLlmCalls[0]?.parsedAnswer).toEqual({ rating: 4, rationale: 'Good fit.' });
   });
 
   it('retries transient OpenRouter rate limits and requests provider fallbacks', async () => {
@@ -693,7 +694,7 @@ describe('synthetic runner prompt integration', () => {
   it('runs choice before selected-video feedback and does not leak justifications into behavior history', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['rating', 'clicks']),
+      feedbackTypes: ['rating', 'clicks'],
       interactionDepth: 1,
     });
     const fetchMock = openRouterResponses([
@@ -723,7 +724,7 @@ describe('synthetic runner prompt integration', () => {
   it('uses the selection call as click feedback without a redundant per-video call', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
     });
     const fetchMock = openRouterResponses([
@@ -746,7 +747,7 @@ describe('synthetic runner prompt integration', () => {
   it('retries one hallucinated out-of-slate choice with the same strict slate', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
     });
     const fetchMock = openRouterResponses([
@@ -771,7 +772,7 @@ describe('synthetic runner prompt integration', () => {
   it('caps repeated no-interest refreshes and records a terminal outcome', async () => {
     mocks.experiment = experiment({
       experimentPurpose: 'recommender',
-      feedbackTypes: JSON.stringify(['clicks']),
+      feedbackTypes: ['clicks'],
       interactionDepth: 1,
       recommendationLimit: 1,
       videos: Array.from({ length: 5 }, (_, index) => researchVideo(
@@ -805,8 +806,9 @@ describe('synthetic runner prompt integration', () => {
     expect(mocks.storedLlmCalls[0]).toMatchObject({
       callType: 'video_feedback',
       status: 'invalid',
-      parsedAnswer: '',
     });
+    // No validated answer: the nullable jsonb column stays NULL ("" on the wire).
+    expect(mocks.storedLlmCalls[0]).not.toHaveProperty('parsedAnswer');
     expect(String(mocks.storedLlmCalls[0]?.rawAnswer)).toContain('"rating":9');
     expect(String(mocks.storedLlmCalls[0]?.error)).not.toBe('');
   });
@@ -814,7 +816,7 @@ describe('synthetic runner prompt integration', () => {
   it('repairs comments and trailing commas while preserving strict feedback validation', async () => {
     mocks.experiment = experiment({
       interactionDepth: 1,
-      feedbackTypes: JSON.stringify(['rating', 'text']),
+      feedbackTypes: ['rating', 'text'],
       videos: [researchVideo('video-1', 'First', 1)],
     });
     openRouterResponses([`{
@@ -828,7 +830,7 @@ describe('synthetic runner prompt integration', () => {
     expect(mocks.storedInteractions.map((row) => row.eventType)).toEqual(['rating', 'text_feedback']);
     expect(mocks.storedLlmCalls[0]).toMatchObject({ status: 'repaired' });
     expect(String(mocks.storedLlmCalls[0]?.rawAnswer)).toContain('# model explanation');
-    expect(JSON.parse(String(mocks.storedLlmCalls[0]?.parsedAnswer))).toEqual({
+    expect(mocks.storedLlmCalls[0]?.parsedAnswer).toEqual({
       rating: 4,
       textFeedback: 'Useful link: https://example.test/#topic',
       rationale: 'Relevant.',
@@ -859,7 +861,7 @@ describe('synthetic runner prompt integration', () => {
     expect(mocks.storedLlmCalls.map((row) => row.callType)).toEqual(['video_feedback', 'questionnaire']);
     const questionnaireCall = mocks.storedLlmCalls[1]!;
     expect(String(questionnaireCall.userPrompt)).toContain('How relevant was the video?');
-    expect(JSON.parse(String(questionnaireCall.parsedAnswer))).toEqual([
+    expect(questionnaireCall.parsedAnswer).toEqual([
       { questionId: 'q-1', answerText: '', answerValue: 4 },
     ]);
   });

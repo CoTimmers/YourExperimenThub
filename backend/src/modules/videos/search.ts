@@ -1,10 +1,12 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 
-// Search engine seam (ARCHITECTURE.md): a lower() LIKE scan today,
-// swappable for pg_trgm/FTS later without touching the route. The query is a
-// $queryRaw *tagged template* — every user value is a bound parameter, never
-// string-concatenated SQL.
+// Search engine seam (ARCHITECTURE.md): case-insensitive substring matching
+// (ILIKE '%…%') backed by pg_trgm GIN indexes on every scanned column —
+// Video.title, Video.description, video_tags_text(Video.tags) (the tags joined
+// with commas, as the former text column stored them) and User.displayName /
+// User.handle. The query is a $queryRaw *tagged template*: every user value is
+// a bound parameter, never string-concatenated SQL.
 
 export type SearchSort = 'relevance' | 'date' | 'views';
 
@@ -20,15 +22,12 @@ export interface SearchResult {
   hasMore: boolean;
 }
 
-export async function searchVideos(
-  q: string,
-  sort: SearchSort,
-  limit: number,
-  offset: number,
-): Promise<SearchResult> {
-  const pat = `%${escapeLike(q.toLowerCase())}%`;
-
-  // Relevance: title (3) > tags (2) > description/channel (1); ties by recency.
+/**
+ * The search statement (exported so tests can EXPLAIN exactly what runs).
+ * Relevance: title (3) > tags (2) > description/channel (1); ties by recency.
+ */
+export function searchVideosQuery(q: string, sort: SearchSort, limit: number, offset: number): Prisma.Sql {
+  const pat = `%${escapeLike(q)}%`;
   const orderBy =
     sort === 'date'
       ? Prisma.sql`v."publishedAt" DESC, v."id" DESC`
@@ -37,29 +36,48 @@ export async function searchVideos(
         : Prisma.sql`"rank" DESC, v."publishedAt" DESC, v."id" DESC`;
 
   // Public videos only — unlisted/private never appear in search results.
+  // The video predicates and the channel predicates are separate UNION arms,
+  // so each arm is one table's OR of indexed ILIKEs (a BitmapOr of trigram
+  // index scans) instead of an OR spanning a join.
   // Identifiers are quoted: PostgreSQL folds unquoted names to lower case.
-  const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+  return Prisma.sql`
+    WITH "matches" AS (
+      SELECT v."id"
+      FROM "Video" v
+      WHERE v."visibility" = 'public'
+        AND (
+          v."title" ILIKE ${pat} ESCAPE '\\'
+          OR video_tags_text(v."tags") ILIKE ${pat} ESCAPE '\\'
+          OR v."description" ILIKE ${pat} ESCAPE '\\'
+        )
+      UNION
+      SELECT v."id"
+      FROM "User" u
+      JOIN "Video" v ON v."ownerId" = u."id"
+      WHERE v."visibility" = 'public'
+        AND (u."displayName" ILIKE ${pat} ESCAPE '\\' OR u."handle" ILIKE ${pat} ESCAPE '\\')
+    )
     SELECT
       v."id",
       CASE
-        WHEN lower(v."title") LIKE ${pat} ESCAPE '\\' THEN 3
-        WHEN lower(v."tags") LIKE ${pat} ESCAPE '\\' THEN 2
+        WHEN v."title" ILIKE ${pat} ESCAPE '\\' THEN 3
+        WHEN video_tags_text(v."tags") ILIKE ${pat} ESCAPE '\\' THEN 2
         ELSE 1
       END AS "rank"
-    FROM "Video" v
-    JOIN "User" u ON u."id" = v."ownerId"
-    WHERE v."visibility" = 'public'
-      AND (
-        lower(v."title") LIKE ${pat} ESCAPE '\\'
-        OR lower(v."tags") LIKE ${pat} ESCAPE '\\'
-        OR lower(v."description") LIKE ${pat} ESCAPE '\\'
-        OR lower(u."displayName") LIKE ${pat} ESCAPE '\\'
-        OR lower(u."handle") LIKE ${pat} ESCAPE '\\'
-      )
+    FROM "matches" m
+    JOIN "Video" v ON v."id" = m."id"
     ORDER BY ${orderBy}
     LIMIT ${limit + 1} OFFSET ${offset}
   `;
+}
 
+export async function searchVideos(
+  q: string,
+  sort: SearchSort,
+  limit: number,
+  offset: number,
+): Promise<SearchResult> {
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>(searchVideosQuery(q, sort, limit, offset));
   const hasMore = rows.length > limit;
   return { ids: rows.slice(0, limit).map((r) => r.id), hasMore };
 }

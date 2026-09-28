@@ -1,6 +1,7 @@
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { syntheticFeedbackTypes, type SyntheticFeedbackType } from './synthetic-prompts.js';
-import { parseJsonArray } from './shared.js';
+import { jsonArray } from './shared.js';
 
 // Limits for synthetic participant runs. They are the single source of truth
 // for the experiment schema (save time) and the run start route/runner.
@@ -99,12 +100,12 @@ export interface SyntheticRunExperimentConfig {
   experimentPurpose: string;
   trainingVideoSelection: string;
   trainingVideoIds: string;
-  syntheticPersonas: string;
-  feedbackTypes: string;
+  syntheticPersonas: Prisma.JsonValue;
+  feedbackTypes: Prisma.JsonValue;
   interactionDepth: number;
   warmupVideoIds: string;
   endFormEnabled: boolean;
-  questions: string;
+  questions: Prisma.JsonValue;
 }
 
 export interface SyntheticRunPlan {
@@ -152,9 +153,7 @@ export function planSyntheticRun(
     throw new SyntheticRunConfigError('Choose an OpenRouter model for the synthetic participants');
   }
 
-  const parsedPersonas = z.array(PersonaSchema).max(MAX_SYNTHETIC_PERSONAS).safeParse(
-    parseJsonArray(experiment.syntheticPersonas, { experimentId: experiment.id, field: 'syntheticPersonas' }),
-  );
+  const parsedPersonas = z.array(PersonaSchema).max(MAX_SYNTHETIC_PERSONAS).safeParse(jsonArray(experiment.syntheticPersonas));
   if (!parsedPersonas.success) {
     const issue = parsedPersonas.error.issues[0];
     throw new SyntheticRunConfigError(
@@ -181,9 +180,7 @@ export function planSyntheticRun(
     throw new SyntheticRunConfigError('The training experiment has no matching playable videos');
   }
 
-  const feedbackTypes = syntheticFeedbackTypes(
-    parseJsonArray(experiment.feedbackTypes, { experimentId: experiment.id, field: 'feedbackTypes' }),
-  );
+  const feedbackTypes = syntheticFeedbackTypes(jsonArray(experiment.feedbackTypes));
   if (feedbackTypes.length === 0) throw new SyntheticRunConfigError('At least one feedback signal is required');
 
   if (experiment.interactionDepth > MAX_SYNTHETIC_INTERACTIONS_PER_PARTICIPANT) {
@@ -198,7 +195,7 @@ export function planSyntheticRun(
     interactionDepth: experiment.interactionDepth,
     warmupVideoIds: experiment.warmupVideoIds,
     endFormEnabled: experiment.endFormEnabled,
-    questionCount: parseJsonArray(experiment.questions, { experimentId: experiment.id, field: 'questions' }).length,
+    questionCount: jsonArray(experiment.questions).length,
     videoCount: context.playableVideos.length,
   });
   if (estimatedCalls > MAX_SYNTHETIC_ESTIMATED_LLM_CALLS) {

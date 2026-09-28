@@ -22,7 +22,7 @@ import {
   type ExecutorBuildStatus,
   type ExecutorPackage,
 } from './executor-client.js';
-import { parseJsonArray } from './shared.js';
+import { jsonArray, withoutNul } from './shared.js';
 
 // Researcher environments (contract P3/P5): records, quotas and the build
 // status mirror of the executor. Rows with the same requirementsHash share
@@ -94,11 +94,16 @@ export function environmentLimits() {
   };
 }
 
-function parsePackages(value: string, environmentId: string): ExecutorPackage[] {
-  return parseJsonArray(value, { field: `environment ${environmentId}.packages` })
-    .filter((item): item is { name: string; version?: unknown } =>
-      Boolean(item) && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string')
-    .map((item) => ({ name: item.name.slice(0, 200), version: typeof item.version === 'string' ? item.version.slice(0, 200) : '' }));
+function parsePackages(stored: Prisma.JsonValue): ExecutorPackage[] {
+  return jsonArray(stored).flatMap((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.name !== 'string') return [];
+    return [{ name: item.name.slice(0, 200), version: typeof item.version === 'string' ? item.version.slice(0, 200) : '' }];
+  });
+}
+
+/** jsonb value of the `packages` column for an executor report. */
+function packagesColumn(packages: readonly ExecutorPackage[] | undefined): Prisma.InputJsonValue {
+  return withoutNul((packages ?? []).map((item) => ({ name: item.name, version: item.version })));
 }
 
 export function toEnvironmentPayload(row: ResearchEnvironmentRow) {
@@ -107,9 +112,9 @@ export function toEnvironmentPayload(row: ResearchEnvironmentRow) {
     name: row.name,
     baseId: row.baseId,
     requirements: row.requirements,
-    status: row.status === 'ready' || row.status === 'failed' ? row.status : 'building',
+    status: row.status,
     sizeBytes: Number(row.sizeBytes),
-    packages: parsePackages(row.packages, row.id),
+    packages: parsePackages(row.packages),
     error: row.error,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -199,7 +204,7 @@ export function buildStartData(result: Awaited<ReturnType<typeof requestEnvironm
     imageTag: result.imageTag,
     status: result.status,
     sizeBytes: BigInt(Math.floor(result.sizeBytes ?? 0)),
-    packages: JSON.stringify(result.packages ?? []),
+    packages: packagesColumn(result.packages),
     error: '',
     log: '',
     refreshedAt: new Date(),
@@ -219,12 +224,12 @@ async function applyBuildStatus(row: ResearchEnvironmentRow, status: ExecutorBui
       data: { log: clipLog(status.log), refreshedAt: now, ...(status.imageTag ? { imageTag: status.imageTag } : {}) },
     });
   } else {
-    const data = status.status === 'ready'
+    const data: Prisma.ResearchEnvironmentUpdateManyMutationInput = status.status === 'ready'
       ? {
           status: 'ready',
           imageTag: status.imageTag || row.imageTag,
           sizeBytes: BigInt(Math.floor(status.sizeBytes ?? 0)),
-          packages: JSON.stringify(status.packages ?? []),
+          packages: packagesColumn(status.packages),
           error: '',
           log: clipLog(status.log),
           refreshedAt: now,
@@ -366,16 +371,14 @@ export async function assertExperimentProjectConfiguration(
     status: string;
     customAlgorithmMode: string;
     customAlgorithmName: string;
-    customProjectFiles: Readonly<Record<string, string>> | string;
+    customProjectFiles: Readonly<Record<string, string>>;
     customProjectEnvironmentId: string;
   },
   ownerId: string,
 ): Promise<void> {
   if (experiment.customAlgorithmMode !== 'project') return;
-  const fileCount = typeof experiment.customProjectFiles === 'string'
-    ? experiment.customProjectFiles.trim().length > 2
-    : Object.keys(experiment.customProjectFiles).length > 0;
-  const configured = fileCount || experiment.customAlgorithmName.trim().length > 0;
+  const hasFiles = Object.keys(experiment.customProjectFiles).length > 0;
+  const configured = hasFiles || experiment.customAlgorithmName.trim().length > 0;
   const environmentId = experiment.customProjectEnvironmentId.trim();
   if (!configured && !environmentId) return;
   if (!executorConfigured()) throw pythonProjectsDisabled();

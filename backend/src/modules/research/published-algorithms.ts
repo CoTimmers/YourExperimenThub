@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { requireResearcher } from '../../lib/authz.js';
 import { isTest } from '../../config.js';
@@ -141,14 +142,13 @@ async function loadPublications(limit: number) {
   });
 }
 
-export function parsePublishedAlgorithmSnapshots(raw: string): PublishedAlgorithmSnapshot[] {
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    const result = z.array(PublishedAlgorithmSnapshotSchema).max(20).safeParse(parsed);
-    return result.success ? result.data : [];
-  } catch {
-    return [];
-  }
+/**
+ * The stored snapshots (jsonb array). Rows written before a snapshot field
+ * existed fail the strict schema and read as no snapshots, as before.
+ */
+export function parsePublishedAlgorithmSnapshots(stored: Prisma.JsonValue): PublishedAlgorithmSnapshot[] {
+  const result = z.array(PublishedAlgorithmSnapshotSchema).max(20).safeParse(stored);
+  return result.success ? result.data : [];
 }
 
 export function publishedAlgorithmArmId(publicationId: string): string {
@@ -160,10 +160,10 @@ export function publishedAlgorithmArmId(publicationId: string): string {
  * version may only survive an edit when it is already the experiment snapshot. */
 export async function resolvePublishedAlgorithmSnapshots(
   requested: readonly PublishedAlgorithmSnapshot[],
-  existingRaw = '[]',
+  existingStored: Prisma.JsonValue = [],
 ): Promise<PublishedAlgorithmSnapshot[]> {
   const existing = new Map<string, PublishedAlgorithmSnapshot>(
-    parsePublishedAlgorithmSnapshots(existingRaw)
+    parsePublishedAlgorithmSnapshots(existingStored)
       .map((snapshot) => [`${snapshot.publicationId}:${snapshot.version}`, snapshot] as const),
   );
   const seen = new Set<string>();

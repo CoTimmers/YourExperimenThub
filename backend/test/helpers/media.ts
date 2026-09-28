@@ -83,6 +83,7 @@ export interface TestVideoOptions {
   bytes?: Buffer;
   title?: string;
   description?: string;
+  /** Comma-separated like the upload form ("art,music"), stored as text[]. */
   tags?: string;
   withThumb?: boolean;
   viewCount?: number;
@@ -108,7 +109,7 @@ export async function createTestVideo(options: TestVideoOptions) {
       ownerId: options.ownerId,
       title: options.title ?? `Video ${id.slice(0, 8)}`,
       description: options.description ?? '',
-      tags: options.tags ?? '',
+      tags: (options.tags ?? '').split(',').filter((tag) => tag.length > 0),
       visibility: options.visibility ?? 'public',
       filePath: fileKey,
       thumbPath,

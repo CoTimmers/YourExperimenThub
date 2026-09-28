@@ -40,9 +40,9 @@ describe('research participant routes', () => {
         customPreFilterCode: PYTHON_SOURCE,
         // Sandbox project files and the environment id are owner-only (contract P5).
         customAlgorithmMode: 'project',
-        customProjectFiles: JSON.stringify({ 'recommender.py': PROJECT_SOURCE, 'helpers/util.py': 'X = 1' }),
+        customProjectFiles: { 'recommender.py': PROJECT_SOURCE, 'helpers/util.py': 'X = 1' },
         customProjectEnvironmentId: PROJECT_ENVIRONMENT_ID,
-        publishedAlgorithms: JSON.stringify([{
+        publishedAlgorithms: [{
           publicationId: 'publication-1',
           name: 'Community baseline',
           version: 1,
@@ -51,7 +51,7 @@ describe('research participant routes', () => {
           source: PYTHON_SOURCE,
           contractVersion: 'candidate-context-v1',
           checksum: 'a'.repeat(64),
-        }]),
+        }],
       },
     });
   });

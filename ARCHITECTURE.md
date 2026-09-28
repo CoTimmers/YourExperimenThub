@@ -103,7 +103,7 @@ scripts/                    # setup, dev, checks (incl. db-check.sh), e2e journe
 | Counters | Denormalized `viewCount/likeCount/…/subscriberCount` via **single-statement atomic increments** (`UPDATE … SET x = x + 1`) inside the same transaction as the event row. Where a transaction decides from what it read (reaction state → delta, top-level comment delete → `commentCount` recount, participant join → `participantCount` recount) it first locks the parent row (`SELECT … FOR UPDATE`), because PostgreSQL's READ COMMITTED would otherwise let two such transactions miss each other's writes | Hot reads are single-row; increments don't read-modify-write |
 | Views | Dedup per viewer per 6 h via unique `(videoId, viewerKey, bucket)` upsert. viewerKey = userId when authed, else server-derived `hash(IP+UA)` — **best-effort anti-replay, not adversarial-proof**. `POST /view` is per-IP rate-limited. A daily retention job deletes dedup rows > 24 h old (indexed on `createdAt`). Authenticated views also upsert watch history (single history write path) | One upsert per view; bounded table; eventual consistency tolerated |
 | Streaming | `Range` requests via `StorageAdapter.createReadStream(start,end)`; constant memory per connection. Private media uses a stateless 6 h `mediaToken` (`?t=`, JWT scoped to videoId + owner `authVersion`) valid for stream *and* thumb; player refetches metadata on 401 to re-mint. nginx: `proxy_buffering off` on `/media`, token query param never logged | Offloadable to nginx/S3/CDN later; no server-side token state |
-| Search & related | Search isolated behind `searchVideos()`: `lower() LIKE` scan; relevance = title > tag > description/channel, ties by recency. Related videos match tags **exactly** (comma-wrapped `LIKE … ESCAPE`). Upgrade path behind the same seam: PostgreSQL `pg_trgm`/FTS | Contract stays stable when the engine is swapped |
+| Search & related | Search isolated behind `searchVideos()`: escaped `ILIKE '%…%'` over title, tags, description and channel name/handle, each backed by a `pg_trgm` GIN index (tags through the indexed `video_tags_text(tags)`, the comma-joined text[]); video and channel predicates are separate `UNION` arms so each is a bitmap OR of index scans. Relevance = title > tag > description/channel, ties by recency. Related videos match whole tags with array overlap (`tags && …`, GIN index). Full-text search would slot in behind the same seam | Contract stays stable when the engine is swapped; substring search does not scan the catalog |
 | Recommendations | Optional for ordinary feeds (≤ 2000 candidates per call), required for recommender experiments. Bounded payloads contain already-visible candidates and interaction signals; responses contain ranked IDs, finite final scores, and bounded warnings. The API ignores unknown IDs and hydrates valid rows itself. Research ranking is capped per experiment and replica (`RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT`, default 2) so one heavy study cannot starve the shared recommender, and every attempt is stored as a ranking event (`python` / `fallback` + reason) | Researchers can replace ranking logic without handling auth, media, SQL visibility, or frontend contracts; fallbacks are measurable instead of silent |
 | Research background work | **Synthetic runs** hold a DB lease (`syntheticRunLeaseId` + heartbeat on every model attempt); a supervisor (boot + every 60 s, safe on N replicas) fails runs whose heartbeat is older than 5 min with `Interrupted: …`; graceful shutdown aborts local runs. **Invitation emails** are sent after the HTTP response with bounded concurrency; per-invitation delivery status is persisted. **Video enrichment** claims rows (`pending → enriching` with a claim id, stale claims recovered after 10 min) in bounded batches shared by the worker and the route | No duplicate execution across replicas, no run stuck in `queued`, no multi-minute HTTP request |
 | Uploads | Multipart **streamed to a temp file** (never buffered in memory) → size + extension + declared-MIME + **magic-byte** checks (MP4 `ftyp` brand allowlist, WebM EBML DocType) → renamed into storage under a random UUID key (copy only across filesystems); rejects are deleted. Per-user storage quota (env, default 2 GB) + 10/hour/user rate limit. ffmpeg/ffprobe run with `execFile` (no shell), `-threads 1` (ffmpeg also `-nostdin`), hard timeout, at most two at a time, on our own stored file only; probe failure degrades to `durationSec 0` / no thumb | Large files can't exhaust memory; disk exhaustion capped; no shell/arg injection surface |
@@ -138,13 +138,55 @@ production behaviour.
   rotation, sync versions, run leases, enrichment claims) or first lock the row
   every competing writer touches (`lockRowForUpdate()` in `src/lib/prisma.ts`).
   List queries always end their `orderBy` with a unique key.
-- **Modelling today:** enum-like fields are strings validated by Zod at the
-  boundary, lists and structured configuration are JSON text (tags are a
-  normalized comma-separated string; a stored JSON value that fails to parse is
-  logged with the experiment id). This is inherited from the former
-  SQLite-compatible schema and is still correct on PostgreSQL. **Optional next
-  step:** native enums, `jsonb` columns and text arrays, each as an ordinary
-  migration (plus Zod/serializer changes) — not required for correctness.
+- **Native types.** Zod still validates every write at the boundary; the
+  database types then hold the same invariants (migration `native_types`):
+  - **Enums** for every column whose values are closed in the code (every
+    writer is a Zod enum or a server constant): account type, video
+    visibility, reaction type, experiment status / purpose / training-video
+    selection / participant mode / synthetic run status / assignment mode /
+    custom-algorithm mode, invitation delivery status, LLM call type / phase /
+    status / result status, ranking outcome / reason / source, environment
+    status. The API emits the same strings; the two empty-string values keep
+    the empty label in the database behind named Prisma members
+    (`RankingReason.none`, `InvitationDeliveryStatus.legacy`, `@map("")`),
+    translated where rows become payloads (`rankingReasonWire()`).
+  - **`jsonb`** for structured values: the experiment's participant emails,
+    personas, algorithms, published-algorithm snapshots, project files,
+    filter methods, feedback types and questions; ranking-event `warnings`;
+    environment `packages` — each CHECK-constrained to an array (project files:
+    an object), so readers need no parse or fallback. `metadataJson` (research
+    videos) and `parsedAnswer` (LLM calls) are nullable jsonb carried as JSON
+    text on the wire: SQL NULL is `""`, anything else must be JSON text
+    (`400 VALIDATION` otherwise). jsonb stores object keys in its own order;
+    draft objects (personas, questions, snapshots) are re-emitted in their
+    schema order, while free-form JSON text (`metadataJson`, `parsedAnswer`)
+    and project-file maps come back in jsonb's order (same JSON value).
+  - **`text[]`** for video tags (trimmed, lowercase, unique, non-empty; a CHECK
+    forbids empty elements) with a GIN index; the API still takes a
+    comma-separated string on upload/patch and returns `tags: string[]`.
+  - **CHECK constraints** (hand-written SQL; Prisma does not model them and
+    `db:check` ignores them): counters and sizes are never negative
+    (`viewCount`, `likeCount`, `dislikeCount`, `commentCount`, `fileSize`,
+    `subscriberCount`, `storageUsedBytes`, `authVersion`, comment
+    `likeCount`/`replyCount`, `participantCount`, `syncVersion`,
+    `nextAssignmentIndex`, synthetic run counters, ranking-event counts and
+    latency, environment `sizeBytes`, compute `cpuMs`), plus the jsonb shapes
+    above.
+  - **Extension:** the migration runs `CREATE EXTENSION IF NOT EXISTS
+    pg_trgm` (a trusted extension since PostgreSQL 13: the role running
+    `migrate deploy` needs `CREATE` on the database; managed services ship it).
+  - **Text on purpose:** columns the API contract leaves open stay `text`, since
+    an enum would turn accepted requests into `400`s or rewrite stored values:
+    `datasetMode` and `videoFormat` (any 1–40 characters in the draft schema;
+    imports use values such as `platform` or `imported`), research-video
+    `enrichmentStatus` (any string ≤ 80 in the sync schema) and `tags`
+    (imported `a|b` / `a,b` text echoed verbatim), feedback-question `type`
+    and questionnaire `questionType` (any string ≤ 80), participant `source` /
+    `assignmentSource`, interaction `eventType` / `source` / `metadata`
+    (imported rows carry any value; metadata is free-form client text), and
+    the experiment's raw import blobs (`videoIds`, `interactions`, `metadata`,
+    `userIds`). `rawAnswer` keeps the model output verbatim (it may not be
+    JSON).
 
 | | Development | Tests / CI | Production |
 |---|---|---|---|
