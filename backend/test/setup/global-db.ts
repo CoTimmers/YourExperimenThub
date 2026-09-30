@@ -7,8 +7,9 @@
 //      `postgres`) is only used to issue CREATE/DROP DATABASE. Query
 //      parameters (e.g. ?connection_limit=5) are carried to every test database.
 //   2. Docker — starts (or reuses) the disposable `yeh-test-postgres` container
-//      on 127.0.0.1:55433 with tmpfs storage and durability off. It is left
-//      running for the next run; `docker rm -f yeh-test-postgres` removes it.
+//      (the stack's pinned image from docker-compose.yml) on 127.0.0.1:55433
+//      with tmpfs storage and durability off. It is left running for the
+//      next run; `docker rm -f yeh-test-postgres` removes it.
 //   3. Otherwise the run fails with instructions.
 //
 // The template is built with `prisma migrate deploy` (the committed history,
@@ -16,7 +17,7 @@
 // so no session can ever block `CREATE DATABASE … TEMPLATE`. file-db.ts clones
 // it for every test file; teardown drops every database of the run.
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -33,12 +34,22 @@ const execFileAsync = promisify(execFile);
 
 const CONTAINER = 'yeh-test-postgres';
 const CONTAINER_PORT = 55433;
-const CONTAINER_IMAGE = 'postgres:16-alpine';
 const CONTAINER_URL = `postgresql://yeh_test:yeh_test@127.0.0.1:${CONTAINER_PORT}/postgres`;
 // Databases of runs that crashed before their teardown are swept after this.
 const STALE_RUN_MS = 3 * 60 * 60 * 1000;
 
 const backendRoot = resolve(import.meta.dirname, '../..');
+
+// The stack's PostgreSQL image, pinned by digest in ONE place — the postgres
+// service of docker-compose.yml (updated by Dependabot) — so the tests run on
+// exactly what production runs. Only used when the container is created.
+function stackPostgresImage(): string {
+  const compose = readFileSync(resolve(backendRoot, '../docker-compose.yml'), 'utf8');
+  const image = /^\s*image:\s*(postgres:[^\s#]+)/m.exec(compose)?.[1];
+  if (!image) throw new Error('docker-compose.yml names no postgres image; set TEST_DATABASE_URL instead.');
+  return image;
+}
+
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 function docker(args: string[]) {
@@ -62,7 +73,7 @@ async function startTestContainer(): Promise<string> {
       '--env', 'POSTGRES_USER=yeh_test',
       '--env', 'POSTGRES_PASSWORD=yeh_test',
       '--env', 'POSTGRES_DB=postgres',
-      CONTAINER_IMAGE,
+      stackPostgresImage(),
       // Throwaway data: trade durability for speed. Parallel test files each
       // hold a small connection pool.
       '-c', 'fsync=off',

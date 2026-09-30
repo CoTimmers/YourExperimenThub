@@ -31,6 +31,7 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
+# shellcheck disable=SC2016 # ${…} below is a JavaScript template literal
 node -e '
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (major < 20 || (major === 20 && minor < 19)) {

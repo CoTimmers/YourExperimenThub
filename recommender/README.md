@@ -521,8 +521,9 @@ allowlisted modules on one interpreter. Therefore:
   `scripts/setup-dev.sh` install with `--require-hashes`. Regenerate the file
   with `scripts/pin-recommender-requirements.sh <version>`; never edit it by
   hand.
-- The Docker image is pinned to a Python **patch** release
-  (`python:3.12.N-slim`); CI runs the same minor version.
+- The Docker image is pinned to a Python **patch** release and its image
+  digest (`python:3.12.N-slim@sha256:…`; Dependabot proposes digest and
+  patch updates, never a new minor); CI runs the same minor version.
 - `test_sandbox_surface.py` compares, for every module in
   `ALLOWED_IMPORT_MODULES`, the names that pass the runtime guard (and the
   kind of object behind each) against the committed

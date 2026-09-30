@@ -8,8 +8,10 @@
 # Prisma replays the committed migration history on a *shadow* database and
 # diffs the result against the schema (`prisma migrate diff --exit-code`).
 # SHADOW_DATABASE_URL names an EMPTY PostgreSQL database that Prisma may wipe;
-# when it is unset, a throwaway postgres:16-alpine container is started on a
-# random loopback port and removed on exit. Never touches any other database.
+# when it is unset, a throwaway container of the stack's pinned PostgreSQL
+# image (the `image:` of docker-compose.yml's postgres service, or
+# SHADOW_POSTGRES_IMAGE) is started on a random loopback port and removed on
+# exit. Never touches any other database.
 #
 # Fixing a failure: npm --prefix backend run db:migrate -- --name <change>,
 # review the generated SQL, commit it together with the schema change
@@ -22,13 +24,16 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 backend_dir="$repo_root/backend"
 prisma_bin="${PRISMA_BIN:-$backend_dir/node_modules/.bin/prisma}"
-shadow_image="${SHADOW_POSTGRES_IMAGE:-postgres:16-alpine}"
+# The production image, pinned by digest in one place (docker-compose.yml).
+compose_postgres_image="$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(postgres:[^[:space:]#]*\).*/\1/p' "$repo_root/docker-compose.yml" | head -n 1)"
+shadow_image="${SHADOW_POSTGRES_IMAGE:-$compose_postgres_image}"
 
 die() {
   echo "db:check: $*" >&2
   exit 1
 }
 
+[[ -n $shadow_image ]] || die "no postgres image in docker-compose.yml; set SHADOW_POSTGRES_IMAGE"
 [[ -x $prisma_bin ]] || die "Prisma CLI not found at $prisma_bin — run: npm --prefix backend ci"
 
 shadow_container=""
@@ -42,8 +47,9 @@ trap cleanup EXIT
 if [[ -n ${SHADOW_DATABASE_URL:-} ]]; then
   shadow_url="$SHADOW_DATABASE_URL"
 else
-  command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 \
-    || die "Docker is required for the throwaway shadow database (or set SHADOW_DATABASE_URL to an empty PostgreSQL database)"
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    die "Docker is required for the throwaway shadow database (or set SHADOW_DATABASE_URL to an empty PostgreSQL database)"
+  fi
   shadow_container="yeh-db-check-shadow-$$-$RANDOM"
   docker run -d --rm --name "$shadow_container" \
     --label com.yourexperimenthub.purpose=db-check-shadow \

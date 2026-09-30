@@ -31,6 +31,8 @@ GVISOR_KEY_URL="https://gvisor.dev/archive.key"
 GVISOR_KEY_FINGERPRINT="${GVISOR_KEY_FINGERPRINT:-6F1DF85E3A71C24918E727D56FC6D554E32BD943}"
 GVISOR_REPO_URL="https://storage.googleapis.com/gvisor/releases"
 GVISOR_RELEASE="${GVISOR_RELEASE:-release}"   # "release" (stable) or "nightly"
+# The smoke-test image, pinned by digest (docker.io/library/hello-world:latest).
+SMOKE_IMAGE="hello-world@sha256:5e23090353324d887c48ad5e5c56d294eab81588df9605b07d1afe895f9cc8f8"
 KEYRING=/usr/share/keyrings/gvisor-archive-keyring.gpg
 LIST=/etc/apt/sources.list.d/gvisor.list
 
@@ -43,7 +45,7 @@ verify() {
   runsc --version
   docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' \
     || die "Docker does not list the runsc runtime; check /etc/docker/daemon.json and restart Docker"
-  docker run --rm --runtime=runsc hello-world >/dev/null \
+  docker run --rm --runtime=runsc "$SMOKE_IMAGE" >/dev/null \
     || die "docker run --runtime=runsc hello-world failed (container-based VPS such as OpenVZ/LXC cannot run gVisor)"
   log "gVisor works: docker run --runtime=runsc hello-world succeeded (platform: $(runsc --version | head -n1); default platform systrap, no /dev/kvm needed)"
 }

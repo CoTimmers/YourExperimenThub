@@ -5,8 +5,9 @@
 #
 # 1. Resolves the full dependency closure of the exact top-level pins in
 #    requirements.in with pip's resolver, inside the SAME interpreter image the
-#    sandbox base is built from (python:3.12.14-slim, see sandbox/Dockerfile),
-#    restricted to binary wheels (`--only-binary=:all:`, no sdist builds).
+#    sandbox base is built from (the pinned python:3.12.14-slim@sha256:… of
+#    sandbox/Dockerfile), restricted to binary wheels (`--only-binary=:all:`,
+#    no sdist builds).
 #    Falls back to the local python3 when Docker is unavailable.
 # 2. For every resolved (name, version) fetches the release metadata from PyPI
 #    and writes `name==version` with the sha256 of EVERY published file of that
@@ -26,9 +27,10 @@ sandbox_dir="$repo_root/sandbox"
 input="$sandbox_dir/requirements.in"
 target="$sandbox_dir/requirements.lock"
 
-python_image="$(sed -n 's/^FROM \(python:[0-9.]*-slim\).*/\1/p' "$sandbox_dir/Dockerfile" | head -n 1)"
+# The exact image, digest included (FROM python:<version>-slim@sha256:<digest>).
+python_image="$(sed -n 's/^FROM \(python:[0-9.]*-slim\(@sha256:[0-9a-f]\{64\}\)\{0,1\}\).*/\1/p' "$sandbox_dir/Dockerfile" | head -n 1)"
 if [[ -z "$python_image" ]]; then
-  echo "could not read the python image tag from sandbox/Dockerfile" >&2
+  echo "could not read the python image from sandbox/Dockerfile" >&2
   exit 1
 fi
 

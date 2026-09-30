@@ -3,13 +3,17 @@
 # Stage 1 (build):  full deps, generate the Prisma client from
 #   prisma/schema.prisma (PostgreSQL, the same schema as development and CI),
 #   compile TS.
-# Stage 2 (runtime): node:22-alpine + ffmpeg, production deps + the Prisma CLI
-#   (pinned to the lockfile version — needed at container start for
-#   `prisma migrate deploy` of prisma/migrations/), non-root, exec-form
-#   entrypoint so SIGTERM reaches node.
+# Stage 2 (runtime): node:22-alpine + ffmpeg, production deps — including the
+#   Prisma CLI, a production dependency because the container runs
+#   `prisma migrate deploy` of prisma/migrations/ at start — non-root,
+#   exec-form entrypoint so SIGTERM reaches node.
+#
+# Base images are pinned by digest (tag kept for readability); Dependabot
+# proposes updates. Dependencies come from package-lock.json only (`npm ci`).
+# CONTRIBUTING.md "Dependencies and pins".
 
 # --- Stage 1: build ----------------------------------------------------------
-FROM node:22-alpine AS build
+FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -23,7 +27,7 @@ COPY src ./src
 RUN npm run build
 
 # --- Stage 2: runtime --------------------------------------------------------
-FROM node:22-alpine
+FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402
 # CHECKPOINT_DISABLE: the Prisma CLI's update check would try to reach the
 # network and write a cache file — pointless on a read-only, egress-less root.
 ENV NODE_ENV=production \
@@ -34,14 +38,17 @@ WORKDIR /app
 # musl engine (alpine ships libssl3, this keeps it explicit and future-proof).
 RUN apk add --no-cache ffmpeg openssl
 
-# Production dependencies, plus the Prisma CLI pinned to the exact version the
-# lockfile resolved (it is a devDependency, but the entrypoint needs it for
-# `prisma migrate deploy` — see docker-entrypoint.sh).
+# Production dependencies exactly as locked, the Prisma CLI among them (the
+# entrypoint runs `prisma migrate deploy` — see docker-entrypoint.sh). Then
+# the package managers the base image ships (npm, corepack, yarn) go: nothing
+# installs packages at run time, and their own dependency trees would only add
+# attack surface (and image-scan findings).
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev \
-    && npm install --no-save --no-audit --no-fund \
-       "prisma@$(node -p "require('./package-lock.json').packages['node_modules/prisma'].version")" \
-    && npm cache clean --force
+RUN npm ci --omit=dev --no-audit --no-fund \
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
+       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+       /root/.npm
 
 # Generated Prisma client (musl query engine) from build.
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma

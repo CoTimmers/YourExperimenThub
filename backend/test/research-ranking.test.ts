@@ -134,6 +134,14 @@ describe('participant ranking events and Python capacity', () => {
     return (response.json() as { items: RankingEvent[] }).items;
   }
 
+  /** The event of one ranking, found by its slateId: the table's time order
+   * is not a reliable "latest" when the API and database clocks drift. */
+  async function eventForSlate(slateId: string, experimentId = draft.id): Promise<RankingEvent> {
+    const event = (await ownerEvents(experimentId)).find((candidate) => candidate.slateId === slateId);
+    expect(event, `ranking event of slate ${slateId}`).toBeDefined();
+    return event!;
+  }
+
   it('records a python outcome with its slateId, maps fail-open stage warnings to stage_errors, and keeps participant warnings generic', async () => {
     const fetchMock = vi.fn(async () => pythonResponse({
       items: [{ videoId: 'video-3', score: 0.9 }, { videoId: 'video-1', score: 0.5 }],
@@ -153,7 +161,7 @@ describe('participant ranking events and Python capacity', () => {
     });
     expect(JSON.stringify(body)).not.toContain('ZeroDivisionError');
 
-    const [event] = await ownerEvents();
+    const event = await eventForSlate(body.slateId);
     expect(event).toMatchObject({
       participantId,
       algorithmId: 'popularity',
@@ -179,8 +187,8 @@ describe('participant ranking events and Python capacity', () => {
     const unusable = await rank();
     expect(unusable.json()).toMatchObject({ fallback: true, warnings: ['Python ranking returned an unusable result; the dataset order was used.'] });
 
-    const events = await ownerEvents();
-    expect(events.slice(0, 2).map((event) => [event.outcome, event.reason, event.returnedCount])).toEqual([
+    const events = [await eventForSlate(unusable.json().slateId), await eventForSlate(unavailable.json().slateId)];
+    expect(events.map((event) => [event.outcome, event.reason, event.returnedCount])).toEqual([
       ['fallback', 'unusable_result', 3],
       ['fallback', 'unavailable', 3],
     ]);
@@ -195,7 +203,7 @@ describe('participant ranking events and Python capacity', () => {
     )));
     const response = await rank();
     expect(response.json()).toMatchObject({ fallback: true, warnings: ['Python ranking is busy; the dataset order was used.'] });
-    const [event] = await ownerEvents();
+    const event = await eventForSlate(response.json().slateId);
     expect(event).toMatchObject({ outcome: 'fallback', reason: 'capacity', source: 'participant' });
     expect(JSON.parse(event!.warnings)[0]).toMatch(/busy/i);
   });
@@ -216,7 +224,7 @@ describe('participant ranking events and Python capacity', () => {
       expect(requests[0]!.candidates.map((candidate: { videoId: string }) => candidate.videoId)).toEqual(['video-2', 'video-1']);
       expect(requests[0]).not.toHaveProperty('sourceVideoId');
 
-      const [event] = await ownerEvents();
+      const event = await eventForSlate(body.slateId);
       expect(event).toMatchObject({ outcome: 'python', candidateCount: 2, slateId: body.slateId });
       const warnings = JSON.parse(event!.warnings) as string[];
       expect(warnings).toContain('The source video is not a video of this experiment; it was ignored.');

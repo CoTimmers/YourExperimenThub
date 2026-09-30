@@ -5,12 +5,20 @@
 # context (it is bundled so the executor can build the base image itself):
 #   docker build -t yeh-executor --build-context sandbox=./sandbox executor/
 # docker-compose.executor.yml passes it via `additional_contexts`.
-FROM python:3.12.14-slim
+#
+# Base images are pinned by digest (tag kept for readability); Dependabot
+# proposes updates (CONTRIBUTING.md "Dependencies and pins").
 
-# Static docker CLI, pinned. The executor talks to the daemon through the
-# mounted /var/run/docker.sock — see README.md "Security model": this makes the
-# executor the most privileged component of the stack.
-COPY --from=docker:29.7.2-cli /usr/local/bin/docker /usr/local/bin/docker
+# Static docker CLI, pinned. A named stage (not `COPY --from=<image>`) so the
+# pin is an ordinary FROM line that Dependabot updates.
+FROM docker:29.8.1-cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca AS docker-cli
+
+FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+
+# The executor talks to the daemon through the mounted /var/run/docker.sock —
+# see README.md "Security model": this makes the executor the most privileged
+# component of the stack.
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

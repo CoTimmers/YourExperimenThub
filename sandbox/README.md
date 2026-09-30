@@ -22,7 +22,7 @@ python3 -m unittest discover -s sandbox -p 'test_*.py' -v
 
 | | |
 |---|---|
-| Python | `python:3.12.14-slim` (pinned patch release) |
+| Python | `python:3.12.14-slim`, pinned patch release and image digest (`sandbox/Dockerfile`) |
 | Packages | numpy 2.5.3, scipy 1.18.1, pandas 3.0.6, scikit-learn 1.9.1 and their dependencies (joblib, threadpoolctl, python-dateutil, six, cloudpickle, narwhals) — CPU-only wheels, **hash-locked** in `requirements.lock` (`pip install --require-hashes`) |
 | `yeh` | the SDK below, in site-packages |
 | `/opt/yeh/agent.py`, `/opt/yeh/build.py` | the agent and the environment build step |

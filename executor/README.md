@@ -362,7 +362,7 @@ cgroup limits it found, or `resource_budget_exceeds_limits` (an error) and
 - **Readiness**: `/readyz` is `503` until the base image exists and the
   runtime canary passed, and while every execution slot is taken.
   `baseError` carries the tail of a failed base build (usually: no network to
-  pull `python:3.12.14-slim`/PyPI); `runtimeDetail` what the canary saw.
+  pull the pinned `python:3.12.14-slim@sha256:…` base or reach PyPI); `runtimeDetail` what the canary saw.
 - **Protocol upgrades**: the agent protocol is versioned (boot line
   `protocol: 2`, nonce echo). Environment images embed the base layers they
   were built on, agent included, so after an agent change they must be

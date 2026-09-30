@@ -122,9 +122,12 @@ docker-compose.yml          # postgres + one-shot migrate + recommender + API + 
 docker-compose.executor.yml # opt-in overlay: executor + egress proxy + API wiring
 docker-compose.tls.yml      # opt-in overlay: Caddy, the only public entrypoint (HTTPS)
 docker-compose.dev.yml      # development PostgreSQL only (127.0.0.1:55432)
-scripts/                    # setup, dev, checks (incl. db-check.sh), e2e journeys, dependency pinning,
+scripts/                    # setup, dev, checks (check.sh, lint.sh, check-pins.py, db-check.sh), e2e journeys,
+                            # dependency pinning, security scans (security-scan.sh, audit-deps.py, ci-tools.sh),
                             # backup.sh / restore.sh / backup-verify.sh / deletion-journal.sh (+ their e2e test)
 infra/backup/               # systemd timers + cron alternative: backups, verification, deletion journal (OPERATIONS.md)
+security/                   # scanner policies and reviewed exceptions (Trivy, gitleaks, npm/pip audit), pip-audit's lock
+.github/                    # CI workflow (ci.yml) and Dependabot configuration
 ```
 
 ## Key decisions & scalability rationale
@@ -240,7 +243,8 @@ production behaviour.
 
 | | Development | Tests / CI | Production |
 |---|---|---|---|
-| Server | `docker-compose.dev.yml` (`yeh-dev-postgres`, `127.0.0.1:55432`, volume `yeh-dev-pgdata`) | `TEST_DATABASE_URL` (CI: a `postgres:16-alpine` service), else the disposable `yeh-test-postgres` container (`127.0.0.1:55433`, tmpfs) | `postgres` service of `docker-compose.yml` on an internal network |
+| Server | `docker-compose.dev.yml` (`yeh-dev-postgres`, `127.0.0.1:55432`, volume `yeh-dev-pgdata`) | `TEST_DATABASE_URL` when set, else the disposable `yeh-test-postgres` container (`127.0.0.1:55433`, tmpfs; CI uses it too) | `postgres` service of `docker-compose.yml` on an internal network |
+| Image | the digest-pinned `postgres` image of `docker-compose.yml` (the single pin; the test harness and `db:check` read it from there) | same | same |
 | Schema | `db:deploy` on setup and each `dev.sh` start; `db:migrate` to author | `migrate deploy` into one template per run, cloned per test file | one-shot `migrate` service (`migrate deploy`) |
 | Data | seed on request (`--seed`) | dropped after each file / run | persistent `pgdata` volume |
 
@@ -394,7 +398,14 @@ production behaviour.
   256 MB). Replicas × pool size + the migrate service must stay below
   `max_connections`.
 - **Images:** `api` and `migrate` run the same image (`API_IMAGE`, built once
-  by the api service, never pulled).
+  by the api service, never pulled). Every base and third-party image is
+  pinned as `name:tag@sha256:digest` (one pin per image across the
+  repository, enforced by `scripts/check-pins.py`), dependencies install
+  only from lockfiles (`npm ci`, `pip install --require-hashes`), and the
+  runtime API image carries no package manager. Dependabot proposes updates
+  weekly; CI scans every image (Trivy), the lockfiles (npm audit,
+  pip-audit) and the git history (gitleaks) and publishes CycloneDX SBOMs
+  (CONTRIBUTING.md "Continuous integration", SECURITY.md).
 - **Graceful shutdown:** SIGTERM → stop background workers, supervisors (the
   account-deletion one included: an interrupted purge is resumed later) and
   the periodic view flush → abort this process's synthetic runs

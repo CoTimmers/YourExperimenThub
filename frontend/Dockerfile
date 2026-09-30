@@ -1,9 +1,12 @@
 # YourExperimenThub frontend — multi-stage build.
 #
 # Stage 1 (build):   node:22-alpine, npm ci + vite build -> static assets in dist/.
-# Stage 2 (runtime): nginx:alpine, unprivileged, serving the SPA and
-#                    reverse-proxying /api + /media to the API (config:
+# Stage 2 (runtime): nginx (mainline, alpine), unprivileged, serving the SPA
+#                    and reverse-proxying /api + /media to the API (config:
 #                    infra/nginx-main.conf + infra/nginx.conf).
+#
+# Base images are pinned by digest (tag kept for readability); Dependabot
+# proposes updates (CONTRIBUTING.md "Dependencies and pins").
 #
 # The nginx config lives OUTSIDE this build context (infra/nginx.conf is shared
 # ops-owned config), so it is pulled in via a named additional build context:
@@ -11,7 +14,7 @@
 #   - plain docker:   docker build --build-context infra=./infra -f frontend/Dockerfile ./frontend
 
 # --- Stage 1: build ----------------------------------------------------------
-FROM node:22-alpine AS build
+FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -25,7 +28,7 @@ RUN npm run build
 # Unprivileged: the image's `nginx` user (uid 101), port 8080, and nothing
 # written outside /tmp/nginx — docker-compose.yml runs it with a read-only
 # root filesystem, a tmpfs on /tmp and no capability.
-FROM nginx:alpine
+FROM nginx:1.31.6-alpine@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2
 
 # Process-level settings (pid, temp paths, workers; infra/nginx-main.conf) and
 # the site: SPA + proxy + security headers + limit_req + access-log format.

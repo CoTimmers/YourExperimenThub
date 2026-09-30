@@ -57,7 +57,7 @@ describe('deletion journal', () => {
   it('records each deletion without personal data, and the row outlives the account', async () => {
     const { participant } = await participantInStudy();
     const researcher = await createTestUser({ accountType: 'researcher' });
-    const before = new Date();
+    const before = Date.now();
     expect((await remove(participant, { password: PASSWORD, choice: 'anonymize' })).statusCode).toBe(204);
     expect((await remove(researcher, { password: PASSWORD })).statusCode).toBe(204);
     expect(await prisma.user.count({ where: { id: { in: [participant.id, researcher.id] } } })).toBe(0);
@@ -68,7 +68,9 @@ describe('deletion journal', () => {
         { accountId: participant.id, accountType: 'participant', choice: 'anonymize' },
         { accountId: researcher.id, accountType: 'researcher', choice: null },
       ]);
-    for (const row of rows) expect(row.requestedAt.getTime()).toBeGreaterThanOrEqual(before.getTime() - 1000);
+    // "About now", not a strict order: the wall clock can step backwards
+    // (NTP, WSL resyncs) between two readings.
+    for (const row of rows) expect(Math.abs(row.requestedAt.getTime() - before)).toBeLessThan(60_000);
     // Nothing else: no email, name or handle.
     expect(Object.keys(rows[0]!).sort()).toEqual(['accountId', 'accountType', 'choice', 'requestedAt']);
     const exported = journal.formatDeletionJournal(await journal.readDeletionJournal());

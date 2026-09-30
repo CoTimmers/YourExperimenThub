@@ -7,7 +7,11 @@
 # Pinned to a Python PATCH release on purpose; the scientific stack is
 # hash-locked (requirements.lock, regenerate with
 # scripts/pin-sandbox-requirements.sh). CPU-only wheels; no GPU support.
-FROM python:3.12.14-slim
+# The digest pins the exact image; Dependabot proposes digest and patch
+# updates (CONTRIBUTING.md "Dependencies and pins"). Any change to this file
+# changes the base content hash, so executors rebuild the base at their next
+# start.
+FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
 
 # PYTHON* variables are ignored by `python -I` (the agent runs isolated), they
 # are kept for the pip step below and for interactive debugging. The BLAS /

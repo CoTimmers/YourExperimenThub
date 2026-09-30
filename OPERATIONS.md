@@ -4,7 +4,8 @@ This guide is for the person who runs a YourExperimenThub installation: one
 VPS with the Docker Compose stack of [README.md](README.md#production-deployment-docker-compose)
 (optionally the executor overlay, gVisor without `/dev/kvm`), one operator.
 It covers the server itself (host setup, HTTPS with Let's Encrypt, security
-headers, container hardening, sizing), the logs and how long they are kept,
+headers, container hardening, sizing), updating a deployment, the logs and
+how long they are kept,
 what to back up, how backups run and are verified, how to restore
 (including onto a new server), the encryption keys, off-site copies, the
 deletion journal, and what backups mean for personal data (GDPR).
@@ -510,6 +511,78 @@ protection officer: long enough to investigate abuse, no longer.
 `LOG_DRIVER=json-file`: without the options the anchor cannot carry, it
 keeps everything forever.
 
+## Updating a deployment
+
+Updates are commits of this repository: code, migrations and — since every
+image is pinned by digest and every dependency by lockfile — the exact
+images and packages too. Nothing updates itself (no auto-pull, no
+`latest`); Dependabot's weekly pull requests, once merged and green in CI,
+are what you deploy. Deploy often: security fixes arrive the same way.
+
+**1. Decide what you deploy.** A commit of `main` whose CI run is green
+(the `images` job scanned exactly the images you are about to run). See
+what changes and whether it brings migrations or new settings:
+
+```bash
+cd /opt/yourexperimenthub
+git fetch origin
+git log --oneline HEAD..origin/main
+git diff --stat HEAD..origin/main -- backend/prisma/migrations .env.example docker-compose*.yml
+git rev-parse HEAD > /root/yeh-previous-commit    # for a rollback
+```
+
+New variables in `.env.example` have defaults unless the change says
+otherwise; read the changed Compose files and this guide's sections they
+point to.
+
+**2. Back up first.** A migration is applied at start and is not
+reversible otherwise:
+
+```bash
+sudo -i
+set -a; . /etc/yeh-backup.env; set +a
+cd /opt/yourexperimenthub
+bash scripts/backup.sh --tag before-upgrade && bash scripts/backup-verify.sh
+```
+
+**3. Update.**
+
+```bash
+git merge --ff-only origin/main          # or: git checkout <commit>
+python3 scripts/check-pins.py            # every image pinned by digest, lockfile installs only
+docker compose pull                      # the pinned third-party images (postgres, caddy)
+docker compose build                     # our images, from their pinned bases and lockfiles
+docker compose up -d --wait              # migrate runs first, then the API replicas
+docker compose ps; docker compose logs --tail 20 migrate
+```
+
+Docker checks every layer it pulls against the pinned digest, so a
+registry cannot substitute other content. With the executor overlay, a
+change of `sandbox/` makes the executor rebuild its base image at start
+(Python projects report "unavailable" for a few minutes; researcher
+environments keep working afterwards).
+
+**4. Check** as a user: open the site, sign in, play a video, open a study
+dashboard; `curl -fsS https://<host>/api/v1/readyz`. Then reclaim disk:
+`docker image prune -f && docker builder prune -f --filter until=168h`.
+
+**Rolling back.** Without a new migration: `git checkout "$(cat
+/root/yeh-previous-commit)" && docker compose build && docker compose up -d
+--wait`. With one, the old code cannot run on the migrated database:
+restore the `before-upgrade` backup after checking out the previous commit
+([Restore](#restore), `--force`) — everything written since the update is
+lost, so decide quickly, and prefer fixing forward when the problem is
+small.
+
+**PostgreSQL major versions** (16 → 17) are never proposed by Dependabot:
+the data directory of one major does not start under the next. The path is a
+dump and restore, which is what the backup tools do: take and verify a
+backup, stop the stack (`docker compose down`), remove the database volume
+(`docker volume rm <project>_pgdata` — only after the backup is verified
+and copied off-site), deploy the commit that pins the new major, then
+`bash scripts/restore.sh --force <backup>`. The project does not test this
+path; rehearse it on a copy of the server first.
+
 ## What to protect
 
 | What | Where | In the backups? | How it comes back |
@@ -647,9 +720,9 @@ bash scripts/backup.sh --prune-only           # apply the retention now (after l
 journalctl -u yeh-backup -n 50                # the last runs
 ```
 
-Take a tagged backup before every upgrade of the stack (`git pull` +
-`docker compose up -d --build`): the migration is applied at start and is not
-reversible otherwise.
+Take a tagged backup before every upgrade of the stack
+([Updating a deployment](#updating-a-deployment)): the migration is applied
+at start and is not reversible otherwise.
 
 ### Exit codes
 

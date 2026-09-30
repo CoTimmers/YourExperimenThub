@@ -20,6 +20,9 @@ development and tests, a Docker Compose stack in production.
 | Deploy the complete stack | [Production deployment](#production-deployment-docker-compose) |
 | Set up a VPS: HTTPS (Let's Encrypt), hardening, logs, sizing | [OPERATIONS.md](OPERATIONS.md#setting-up-the-server) |
 | Back up, restore, recover from a lost server | [OPERATIONS.md](OPERATIONS.md#backups) |
+| Update a deployment (and roll back) | [OPERATIONS.md](OPERATIONS.md#updating-a-deployment) |
+| Report a vulnerability; supply chain and scanning | [SECURITY.md](SECURITY.md) |
+| Understand CI, pins and Dependabot | [CONTRIBUTING.md](CONTRIBUTING.md#continuous-integration) |
 | Run it for real participants (GDPR) | [Privacy / GDPR](#privacy--gdpr) |
 
 ## Features
@@ -550,8 +553,13 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 node scripts/e2e-python-project.mjs http://localhost:8080
 ```
 
-CI runs the same checks plus an `e2e` job that builds the Compose stack (with
-`VIDEO_UPLOADS_ENABLED=true`) and runs both journeys.
+CI runs the same checks plus: the executor's real-Docker suite under gVisor;
+an `e2e` job that builds the production topology — base stack, executor
+overlay (gVisor) and TLS overlay (Caddy with its internal CA) — and runs the
+three journeys over HTTPS; the backup/restore test below; and the supply-chain
+jobs — pin policy, `npm audit`, `pip-audit`, gitleaks, and a Trivy scan plus
+SBOM of every image ([CONTRIBUTING.md](CONTRIBUTING.md#continuous-integration),
+[SECURITY.md](SECURITY.md)).
 
 The backup tools have their own end-to-end test on a throwaway Compose project
 (data through the API, backup, verification, an account deleted after the

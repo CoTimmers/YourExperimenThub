@@ -1,44 +1,73 @@
 name: CI
 
+# What each job proves, how long it takes and how to reproduce it locally:
+# CONTRIBUTING.md "Continuous integration". Every action is pinned to a
+# commit SHA and every image to a digest (scripts/check-pins.py); the tools
+# downloaded here are pinned by SHA-256 (scripts/ci-tools.sh). No secret is
+# needed: the stacks run with throwaway values generated per run.
+
 on:
   push:
+    branches-ignore:
+      # Dependabot's branches are checked by their pull request.
+      - "dependabot/**"
   pull_request:
+  workflow_dispatch:
+  schedule:
+    # Mondays: the dependency, secret and image scans of main catch advisories
+    # published since the last push (the other jobs are skipped).
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # A newer push supersedes a running check of the same branch or pull
+  # request; every commit of main is checked to the end.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  # PostgreSQL like every other environment. The service's `postgres` database
-  # is only the maintenance connection: the test harness creates one migrated
-  # template plus one clone per test file, and db:check replays the migration
-  # history on the separate, empty `shadow` database.
+  # Pins, shell scripts, workflows, Compose files (scripts/lint.sh).
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install the pinned ShellCheck and actionlint
+        run: |
+          bash scripts/ci-tools.sh install "$RUNNER_TEMP/bin" shellcheck actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Static checks (pins, shell, workflows, Compose)
+        run: bash scripts/lint.sh
+        env:
+          LINT_STRICT: "1"
+
+  # PostgreSQL like every other environment: the test harness starts the
+  # stack's pinned postgres image (docker-compose.yml) as yeh-test-postgres,
+  # builds one migrated template and clones it per test file; db:check replays
+  # the migration history in a throwaway container of the same image.
   backend:
-    runs-on: ubuntu-latest
+    name: backend
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: shadow
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d shadow"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 30
-    env:
-      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shadow
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
@@ -50,15 +79,20 @@ jobs:
       - run: npm run build
 
   frontend:
-    runs-on: ubuntu-latest
+    name: frontend
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
@@ -67,10 +101,15 @@ jobs:
       - run: npm run build
 
   recommender:
-    runs-on: ubuntu-latest
+    name: recommender
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
           cache: pip
@@ -84,10 +123,15 @@ jobs:
   # agent as a local subprocess) and the build egress proxy: standard library
   # only, no Docker daemon needed.
   executor-unit:
-    runs-on: ubuntu-latest
+    name: executor-unit
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s sandbox -p 'test_*.py' -v
@@ -100,11 +144,15 @@ jobs:
   # (GitHub's ubuntu runners are real VMs, so systrap works); if the install
   # step fails the suite falls back to runc with the insecure flag and says so.
   executor-integration:
-    runs-on: ubuntu-latest
+    name: executor-integration
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
       - name: Install gVisor (best effort)
@@ -112,8 +160,10 @@ jobs:
         continue-on-error: true
         run: sudo bash scripts/install-gvisor.sh
       - name: Choose the sandbox runtime
+        env:
+          GVISOR_OUTCOME: ${{ steps.gvisor.outcome }}
         run: |
-          if [ "${{ steps.gvisor.outcome }}" = "success" ]; then
+          if [ "$GVISOR_OUTCOME" = "success" ]; then
             echo "SANDBOX_RUNTIME=runsc" >> "$GITHUB_ENV"
             echo "EXECUTOR_ALLOW_INSECURE_RUNTIME=false" >> "$GITHUB_ENV"
             echo "::notice::executor integration suite runs under gVisor (runsc)"
@@ -136,48 +186,147 @@ jobs:
         run: |
           docker ps -aq --filter label=yeh.sandbox=1 | xargs -r docker rm -f
 
-  compose:
-    runs-on: ubuntu-latest
+  # Known vulnerabilities in the locked dependencies (npm audit: HIGH/CRITICAL
+  # of production dependencies block; pip-audit: any finding in the hash-locked
+  # Python files blocks) and secrets anywhere in the git history (gitleaks).
+  # Exceptions: security/ (CONTRIBUTING.md "Scanner findings").
+  audit:
+    name: audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - name: Development database compose file
-        run: docker compose -f docker-compose.dev.yml config --quiet
-      - run: docker compose config --quiet
-        env:
-          JWT_SECRET: 12345678901234567890123456789012
-          POSTGRES_PASSWORD: validation-only
-      - name: Compose configuration with the executor overlay
-        run: docker compose -f docker-compose.yml -f docker-compose.executor.yml config --quiet
-        env:
-          JWT_SECRET: 12345678901234567890123456789012
-          POSTGRES_PASSWORD: validation-only
-          EXECUTOR_TOKEN: 12345678901234567890123456789012
-          DOCKER_GID: "0"
-      - name: Compose configuration with the TLS overlay (and the executor)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # gitleaks scans every commit of every branch and tag.
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: security/pip-audit/requirements.txt
+      - name: Install pip-audit (hash-locked) and the pinned gitleaks
         run: |
-          docker compose -f docker-compose.yml -f docker-compose.tls.yml config --quiet
-          docker compose -f docker-compose.yml -f docker-compose.executor.yml -f docker-compose.tls.yml config --quiet
-        env:
-          JWT_SECRET: 12345678901234567890123456789012
-          POSTGRES_PASSWORD: validation-only
-          EXECUTOR_TOKEN: 12345678901234567890123456789012
-          DOCKER_GID: "0"
-          PUBLIC_HOSTNAME: yeh.example.org
-          ACME_EMAIL: ops@example.org
+          python -m pip install --require-hashes -r security/pip-audit/requirements.txt
+          bash scripts/ci-tools.sh install "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Dependency vulnerabilities (npm audit, pip-audit)
+        run: bash scripts/security-scan.sh deps
+      - name: Secrets in the git history (gitleaks)
+        if: success() || failure()
+        run: bash scripts/security-scan.sh secrets
 
-  # Full stack through the nginx ingress: build, boot (the one-shot migrate
-  # service applies backend/prisma/migrations to a fresh database), wait for
-  # readiness, then drive the real user journeys (scripts/e2e-*.mjs).
-  e2e:
-    runs-on: ubuntu-latest
-    needs: [backend, frontend, recommender, executor-unit, compose]
+  # Every image of the stack built from its pinned base, plus the third-party
+  # images the Compose files run (postgres, caddy), scanned with Trivy: a HIGH
+  # or CRITICAL vulnerability that has a fix fails the job (reviewed
+  # exceptions: security/trivyignore.yaml). CycloneDX SBOMs of every image and
+  # of the repository's lockfiles, and the full vulnerability reports, are
+  # uploaded as the `sbom-and-vulnerability-reports` artifact.
+  images:
+    name: images
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Trivy
+        run: |
+          bash scripts/ci-tools.sh install "$RUNNER_TEMP/bin" trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build every image from its pinned base
+        run: |
+          docker build -t yeh-ci/api:scan backend/
+          docker build -t yeh-ci/frontend:scan --build-context infra=./infra frontend/
+          docker build -t yeh-ci/recommender:scan recommender/
+          docker build -t yeh-ci/executor:scan --build-context sandbox=./sandbox executor/
+          docker build -t yeh-ci/egress-proxy:scan infra/egress-proxy/
+          docker build -t yeh-ci/sandbox-base:scan sandbox/
+      - name: Scan the images (fixable HIGH/CRITICAL fail)
+        run: |
+          # The digest-pinned third-party images of the Compose files.
+          mapfile -t third_party < <(sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]#]*@sha256:[0-9a-f]\{64\}\).*/\1/p' docker-compose*.yml | sort -u)
+          bash scripts/security-scan.sh images \
+            yeh-ci/api:scan yeh-ci/frontend:scan yeh-ci/recommender:scan yeh-ci/executor:scan \
+            yeh-ci/egress-proxy:scan yeh-ci/sandbox-base:scan "${third_party[@]}"
+        env:
+          REPORT_DIR: ${{ runner.temp }}/security-reports
+      - name: SBOM of the repository's lockfiles
+        if: success() || failure()
+        run: bash scripts/security-scan.sh sbom-source "$RUNNER_TEMP/security-reports"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: success() || failure()
+        with:
+          name: sbom-and-vulnerability-reports
+          path: ${{ runner.temp }}/security-reports/
+          retention-days: 30
+          if-no-files-found: warn
+
+  # scripts/test-backup-restore.sh: a throwaway stack, backups (plain and
+  # age-encrypted), verification, restores (refused, disaster, forced over a
+  # scaled stack), the deletion-journal replay, damaged/tampered backups,
+  # off-site hook, lock, retention. Compose logs are uploaded on failure.
+  backup-restore:
+    name: backup-restore
+    if: github.event_name != 'schedule'
+    needs: [lint, backend, frontend, recommender]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
-      - name: Generate throwaway secrets
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install age (covers the encrypted-backup path)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends age
+          age --version
+      - name: Backup / restore end-to-end test
+        run: bash scripts/test-backup-restore.sh
+        env:
+          TEST_LOG_DIR: ${{ runner.temp }}/backup-restore-logs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: backup-restore-logs
+          path: ${{ runner.temp }}/backup-restore-logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # The production topology: base stack + executor overlay (gVisor) + TLS
+  # overlay (Caddy with its internal CA instead of Let's Encrypt), reached over
+  # HTTPS by name. Builds, boots (the one-shot migrate service applies the
+  # migrations), then drives the real user journeys (scripts/e2e-*.mjs).
+  e2e:
+    name: e2e
+    if: github.event_name != 'schedule'
+    needs: [lint, backend, frontend, recommender, executor-unit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.executor.yml:docker-compose.tls.yml
+      E2E_HOST: yeh-ci.test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install gVisor (best effort)
+        id: gvisor
+        continue-on-error: true
+        run: sudo bash scripts/install-gvisor.sh
+      - name: Generate the throwaway configuration
+        env:
+          GVISOR_OUTCOME: ${{ steps.gvisor.outcome }}
         run: |
           code="ci-researcher-$(openssl rand -hex 8)"
           {
@@ -186,33 +335,92 @@ jobs:
             echo "RESEARCHER_SIGNUP_CODE=$code"
             # The smoke journey uploads a video (uploads are off by default).
             echo "VIDEO_UPLOADS_ENABLED=true"
+            echo "MEDIA_MIN_FREE_GB=1"
+            # TLS overlay: Caddy's internal CA, published on loopback only.
+            echo "PUBLIC_HOSTNAME=$E2E_HOST"
+            echo "ACME_EMAIL=ci@example.org"
+            echo "CADDY_TLS=internal"
+            echo "HTTP_PORT=127.0.0.1:80"
+            echo "HTTPS_PORT=127.0.0.1:443"
+            # Executor overlay, sized for a small runner.
+            echo "EXECUTOR_TOKEN=$(openssl rand -hex 32)"
+            echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)"
+            echo "MAX_WARM_SANDBOXES=2"
+            echo "MAX_CONCURRENT_VALIDATIONS=1"
+            if [ "$GVISOR_OUTCOME" = "success" ]; then
+              echo "SANDBOX_RUNTIME=runsc"
+            else
+              echo "SANDBOX_RUNTIME=runc"
+              echo "EXECUTOR_ALLOW_INSECURE_RUNTIME=true"
+              echo "ALLOW_INSECURE_EXECUTOR=true"
+            fi
           } > .env
           echo "RESEARCHER_SIGNUP_CODE=$code" >> "$GITHUB_ENV"
+          echo "127.0.0.1 $E2E_HOST" | sudo tee -a /etc/hosts
+          if [ "$GVISOR_OUTCOME" = "success" ]; then
+            echo "::notice::Python projects run under gVisor (runsc)"
+          else
+            echo "::warning::gVisor could not be installed on this runner; the executor runs sandboxes under runc (explicitly insecure)"
+          fi
       - name: Build and start the stack
-        run: docker compose up -d --build
-      - name: Wait for readiness
+        run: docker compose up -d --build --wait --wait-timeout 600
+      - name: Trust Caddy's internal CA
         run: |
-          for _ in $(seq 1 90); do
-            if curl -fsS http://localhost:8080/api/v1/readyz >/dev/null 2>&1; then
-              echo "stack ready"; exit 0
-            fi
+          root="$RUNNER_TEMP/caddy-root.crt"
+          for _ in $(seq 1 30); do
+            if docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$root" 2>/dev/null; then break; fi
             sleep 2
           done
-          echo "stack did not become ready in time" >&2
-          docker compose ps -a
-          exit 1
-      - name: Smoke journey (auth cookies, upload, stream, social, search)
-        run: node scripts/e2e-smoke.mjs http://localhost:8080
+          test -s "$root"
+          echo "NODE_EXTRA_CA_CERTS=$root" >> "$GITHUB_ENV"
+          curl -fsS --cacert "$root" "https://$E2E_HOST/api/v1/readyz"
+      - name: The HTTPS edge (redirect, TLS, security headers)
+        run: |
+          redirect="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "http://$E2E_HOST/")"
+          echo "http://$E2E_HOST/ -> $redirect"
+          [ "$redirect" = "308 https://$E2E_HOST/" ]
+          headers="$(curl -fsS -D - -o /dev/null --cacert "$NODE_EXTRA_CA_CERTS" "https://$E2E_HOST/")"
+          for header in strict-transport-security content-security-policy x-content-type-options \
+            x-frame-options referrer-policy permissions-policy cross-origin-opener-policy; do
+            grep -qi "^$header:" <<<"$headers" || { echo "missing $header"; echo "$headers"; exit 1; }
+          done
+      - name: Smoke journey (auth cookies, upload, stream, social, search, export, deletion)
+        run: node scripts/e2e-smoke.mjs "https://$E2E_HOST"
         env:
           # Fail instead of skipping the media steps if uploads were not enabled.
           EXPECT_VIDEO_UPLOADS: "true"
       - name: Researcher algorithm journey (custom numpy code in the sandbox)
-        run: node scripts/e2e-research-algorithm.mjs http://localhost:8080
-      - name: Dump compose state and logs
+        run: node scripts/e2e-research-algorithm.mjs "https://$E2E_HOST"
+      - name: Wait for the executor (its first start builds the sandbox base image)
+        timeout-minutes: 20
+        run: |
+          # /readyz needs the executor's bearer token (in the container's environment).
+          until docker compose exec -T executor python -c "import os, urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:7020/readyz', headers={'Authorization': 'Bearer ' + os.environ['EXECUTOR_TOKEN']}), timeout=10)" 2>/dev/null; do
+            if docker compose logs executor 2>&1 | grep -E 'base_image_build_failed|runtime_verification_failed' >/dev/null; then
+              docker compose logs --tail 40 executor
+              exit 1
+            fi
+            sleep 10
+          done
+      - name: Python-project journey (environment build through the egress proxy, sandboxes)
+        run: node scripts/e2e-python-project.mjs "https://$E2E_HOST"
+      - name: Collect the stack's state and logs
         if: failure()
         run: |
-          docker compose ps -a
-          docker compose logs --no-color --timestamps
+          logs="$RUNNER_TEMP/e2e-logs"
+          mkdir -p "$logs"
+          docker compose ps -a > "$logs/ps.txt" 2>&1 || true
+          for service in $(docker compose config --services); do
+            docker compose logs --no-color --timestamps "$service" > "$logs/$service.log" 2>&1 || true
+          done
+          docker ps -a --filter label=yeh.sandbox=1 > "$logs/sandboxes.txt" 2>&1 || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: e2e-logs
+          path: ${{ runner.temp }}/e2e-logs/
+          retention-days: 14
+          if-no-files-found: ignore
       - name: Tear down
         if: always()
         run: docker compose down -v --remove-orphans

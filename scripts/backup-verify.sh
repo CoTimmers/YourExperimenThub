@@ -114,7 +114,7 @@ remove_verify_resources() {
 }
 remove_verify_resources "label=yeh.backup-verify.scope=$scope"
 work="$(mktemp -d "${TMPDIR:-/tmp}/yeh-backup-verify.XXXXXX")"
-# shellcheck disable=SC2317 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
 cleanup() {
   remove_verify_resources "label=yeh.backup-verify=$run_id"
   rm -rf -- "$work"

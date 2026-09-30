@@ -1,0 +1,6 @@
+# pip-audit — CI's vulnerability scanner for the hash-locked Python files
+# (scripts/security-scan.sh deps). Installed with --require-hashes from
+# requirements.txt, which is generated from this file:
+#   cd security/pip-audit && pip-compile --generate-hashes --allow-unsafe --strip-extras requirements.in
+# (pip-tools on Python 3.12, like CI). Dependabot keeps both up to date.
+pip-audit==2.10.1

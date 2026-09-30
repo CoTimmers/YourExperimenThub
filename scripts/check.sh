@@ -43,70 +43,23 @@ echo "Checking executor…"
 echo "Checking egress proxy…"
 "$python_bin" -m unittest discover -s "$repo_root/infra/egress-proxy" -p 'test_*.py' -v
 
-# Backups (OPERATIONS.md): syntax always, shellcheck when installed. Their
+# Pins, every shell script (syntax, ShellCheck), the Node scripts, the
+# workflows (actionlint) and the Compose files — the same script as CI's
+# `lint` job; a missing shellcheck/actionlint/docker is skipped and named
+# (scripts/ci-tools.sh installs the pinned versions). The backup tools'
 # end-to-end test builds a whole stack: scripts/test-backup-restore.sh.
-echo "Checking the backup scripts…"
-backup_scripts=(
-  "$repo_root/scripts/backup-lib.sh" "$repo_root/scripts/backup.sh" "$repo_root/scripts/restore.sh"
-  "$repo_root/scripts/backup-verify.sh" "$repo_root/scripts/test-backup-restore.sh"
-  "$repo_root/scripts/deletion-journal.sh"
-  "$repo_root/infra/backup/offsite-rclone.sh" "$repo_root/infra/backup/alert.sh"
-)
-for script in "${backup_scripts[@]}"; do bash -n "$script"; done
-node --check "$repo_root/scripts/backup-test-data.mjs"
-if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -x "${backup_scripts[@]}"
-else
-  echo "shellcheck is not installed; only the syntax of the backup scripts was checked."
-fi
+echo "Checking pins, shell scripts, workflows and Compose files…"
+bash "$repo_root/scripts/lint.sh"
 
-if command -v docker >/dev/null 2>&1; then
-  echo "Validating Docker Compose configuration (development database)…"
-  docker compose --project-directory "$repo_root" -f "$repo_root/docker-compose.dev.yml" config --quiet
-  echo "Validating Docker Compose configuration (default stack)…"
-  env \
-    JWT_SECRET=12345678901234567890123456789012 \
-    POSTGRES_PASSWORD=validation-only \
-    docker compose --project-directory "$repo_root" config --quiet
-  echo "Validating Docker Compose configuration (with the executor overlay)…"
-  env \
-    JWT_SECRET=12345678901234567890123456789012 \
-    POSTGRES_PASSWORD=validation-only \
-    EXECUTOR_TOKEN=12345678901234567890123456789012 \
-    DOCKER_GID=0 \
-    docker compose --project-directory "$repo_root" \
-      -f "$repo_root/docker-compose.yml" -f "$repo_root/docker-compose.executor.yml" config --quiet
-  echo "Validating Docker Compose configuration (with the TLS overlay)…"
-  env \
-    JWT_SECRET=12345678901234567890123456789012 \
-    POSTGRES_PASSWORD=validation-only \
-    PUBLIC_HOSTNAME=yeh.example.org \
-    ACME_EMAIL=ops@example.org \
-    docker compose --project-directory "$repo_root" \
-      -f "$repo_root/docker-compose.yml" -f "$repo_root/docker-compose.tls.yml" config --quiet
-  echo "Validating Docker Compose configuration (executor and TLS overlays)…"
-  env \
-    JWT_SECRET=12345678901234567890123456789012 \
-    POSTGRES_PASSWORD=validation-only \
-    EXECUTOR_TOKEN=12345678901234567890123456789012 \
-    DOCKER_GID=0 \
-    PUBLIC_HOSTNAME=yeh.example.org \
-    ACME_EMAIL=ops@example.org \
-    docker compose --project-directory "$repo_root" \
-      -f "$repo_root/docker-compose.yml" -f "$repo_root/docker-compose.executor.yml" \
-      -f "$repo_root/docker-compose.tls.yml" config --quiet
-  # Real-daemon integration suite (builds the sandbox base image, runs real
-  # sandboxes and a tiny environment build). Opt in with EXECUTOR_INTEGRATION=1;
-  # without gVisor on this machine add SANDBOX_RUNTIME=runc
-  # EXECUTOR_ALLOW_INSECURE_RUNTIME=true.
-  if [[ "${EXECUTOR_INTEGRATION:-0}" == "1" ]]; then
-    echo "Running the executor integration suite against the Docker daemon…"
-    (cd "$repo_root/executor" && "$python_bin" -m unittest test_integration -v)
-  else
-    echo "Skipping the executor integration suite (set EXECUTOR_INTEGRATION=1 to run it)."
-  fi
+# Real-daemon integration suite (builds the sandbox base image, runs real
+# sandboxes and a tiny environment build). Opt in with EXECUTOR_INTEGRATION=1;
+# without gVisor on this machine add SANDBOX_RUNTIME=runc
+# EXECUTOR_ALLOW_INSECURE_RUNTIME=true.
+if [[ "${EXECUTOR_INTEGRATION:-0}" == "1" ]]; then
+  echo "Running the executor integration suite against the Docker daemon…"
+  (cd "$repo_root/executor" && "$python_bin" -m unittest test_integration -v)
 else
-  echo "Docker is not installed; skipping Compose validation."
+  echo "Skipping the executor integration suite (set EXECUTOR_INTEGRATION=1 to run it)."
 fi
 
 echo "All available checks passed."

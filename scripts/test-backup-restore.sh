@@ -30,7 +30,8 @@
 # Usage: scripts/test-backup-restore.sh
 # Environment: TEST_HTTP_PORT (default 18081), TEST_EDGE_SUBNET (default: a
 # free 10.24x.y.0/24), KEEP_TEST_IMAGES=1 (keep the yeh-backup-test-* images
-# for a faster rerun), TMPDIR. Needs Docker with Compose >= 2.24, Node >= 20,
+# for a faster rerun), TEST_LOG_DIR (on failure: the stack's Compose logs and
+# this test's output are copied there first — CI uploads them), TMPDIR. Needs Docker with Compose >= 2.24, Node >= 20,
 # flock, sha256sum; age is optional.
 
 set -euo pipefail
@@ -124,6 +125,14 @@ cleanup() {
   local status=$?
   set +e
   say "teardown"
+  # On failure, keep what explains it (CI uploads TEST_LOG_DIR as an artifact).
+  if ((status != 0)) && [[ -n ${TEST_LOG_DIR:-} ]]; then
+    mkdir -p "$TEST_LOG_DIR"
+    dc ps -a >"$TEST_LOG_DIR/compose-ps.txt" 2>&1
+    dc logs --no-color --timestamps >"$TEST_LOG_DIR/compose.log" 2>&1
+    cp "$work/output.log" "$TEST_LOG_DIR/output.log" 2>/dev/null
+    echo "logs kept in $TEST_LOG_DIR"
+  fi
   dc down -v --remove-orphans --timeout 20 >/dev/null 2>&1
   # Leftovers of an interrupted verification of this test's backups only.
   scope="$(printf '%s' "$BACKUP_DIR" | sha256sum | cut -c1-16)"
