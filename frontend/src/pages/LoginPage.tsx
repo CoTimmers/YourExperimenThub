@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import type { AccountType } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { participantAuthErrorMessage } from '../lib/authErrors.ts'
-import { languageFromSearch, participantStrings, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
+import { languageFromSearch, participantStrings, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { storedOutboxItemCount } from '../lib/experiments/outbox.ts'
 import { activeAccountStorageScope } from '../lib/experiments/storage.ts'
 import { redirectTarget } from '../lib/safeRedirect.ts'
@@ -48,7 +49,8 @@ export default function LoginPage() {
   const [searchParams] = useSearchParams()
   // Reached from a study link: the page speaks the study's language (`?lang=`, kept on the way to registration).
   const studyLanguage = languageFromSearch(location.search)
-  const t = studyLanguage ? participantStrings(studyLanguage) : null
+  const studyDictionary = useParticipantDictionary(studyLanguage)
+  const t = studyLanguage ? studyDictionary : null
   // Study answers of a session that ended without a logout (or kept at sign-out) wait for the same account.
   // Only the device owner's answers are kept (any other account's leftovers are purged at sign-in).
   const [keptStudyAnswers] = useState(() => {
@@ -97,6 +99,8 @@ export default function LoginPage() {
 
   // Already signed in (or just signed in): go where the user was headed.
   if (ready && user) return <Navigate to={signedInDest} replace />
+  // The study language's texts are on their way (no English flash).
+  if (studyLanguage && !studyDictionary) return <ParticipantLoading />
 
   function validate(): boolean {
     const errs: FieldErrors = {}

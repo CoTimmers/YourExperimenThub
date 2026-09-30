@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { requireResearcher } from '../../lib/authz.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
+import { studyPlatformVideosAvailable } from '../../lib/videos.js';
 import { isUniqueConstraintError, lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { forgetCompletionCaches } from './completion.js';
 import { enrichResearchExperimentVideoBatch, enrichResearchExperimentVideos } from './enrichment.js';
@@ -110,6 +111,20 @@ async function ownedExperimentOrThrow(id: string, ownerId: string): Promise<{ id
   return owned;
 }
 
+/**
+ * `shareData` after a PATCH: an explicit value wins; publishing a study that
+ * was not published applies the sharing choice saved with its draft
+ * (`shareDataOnPublish`); anything else keeps the stored flag.
+ */
+function sharingAfterPatch(
+  stored: { status: string; shareData: boolean; shareDataOnPublish: boolean },
+  body: { status?: string | undefined; shareData?: boolean | undefined },
+): boolean {
+  if (body.shareData !== undefined) return body.shareData;
+  const publishing = body.status === 'published' && stored.status !== 'published';
+  return publishing ? stored.shareDataOnPublish : stored.shareData;
+}
+
 /** onRequest guard: runs before the body is read. */
 async function researcherOnly(req: FastifyRequest): Promise<void> {
   requireResearcher(req);
@@ -138,6 +153,10 @@ export default async function syncRoutes(app: FastifyInstance) {
       // environment quotas the dashboard renders.
       pythonProjects: await pythonProjectsAvailable(),
       environments: environmentLimits(),
+      // The builder offers "Videos on this platform" when uploads are on
+      // (GET /capabilities) or when there already is a video to pick: a
+      // public one, or one of this researcher's unlisted uploads.
+      platformVideos: await studyPlatformVideosAvailable(req.user!.id),
     };
   });
 
@@ -323,6 +342,9 @@ export default async function syncRoutes(app: FastifyInstance) {
         recommendationLimit: experiment.recommendationLimit,
         endFormEnabled: experiment.endFormEnabled,
         questions: experiment.questions,
+        // The draft's sharing choice; `shareData` itself changes only when
+        // the study is published (below, and PATCH).
+        shareDataOnPublish: experiment.shareDataOnPublish,
         updatedAt: now,
       };
 
@@ -431,9 +453,11 @@ export default async function syncRoutes(app: FastifyInstance) {
                 id,
                 ...commonData,
                 status,
-                // A new experiment starts unshared, without run state or
-                // participants; its timestamps are the server's.
-                shareData: false,
+                // A new experiment is shared only when it is created
+                // published with the draft's sharing choice on; it starts
+                // without run state or participants; its timestamps are the
+                // server's.
+                shareData: status === 'published' && experiment.shareDataOnPublish,
                 shareAlgorithm: false,
                 syntheticRunStatus: 'idle',
                 syntheticRunCompleted: 0,
@@ -651,6 +675,7 @@ export default async function syncRoutes(app: FastifyInstance) {
       select: {
         status: true,
         shareData: true,
+        shareDataOnPublish: true,
         customAlgorithmMode: true,
         customAlgorithmName: true,
         customProjectFiles: true,
@@ -659,8 +684,7 @@ export default async function syncRoutes(app: FastifyInstance) {
     });
     if (!existing) throw notFound('Experiment not found');
     const resultingStatus = body.status ?? existing.status;
-    const resultingShareData = body.shareData ?? existing.shareData;
-    if (resultingShareData && resultingStatus !== 'published') {
+    if (sharingAfterPatch(existing, body) && resultingStatus !== 'published') {
       throw badRequest('Only published experiments can share a public dataset');
     }
     if (resultingStatus === 'published' && existing.status !== 'published') {
@@ -671,25 +695,32 @@ export default async function syncRoutes(app: FastifyInstance) {
         customProjectFiles: parseStoredProjectFiles(existing.customProjectFiles),
       }, req.user!.id);
     }
-    const data = {
-      ...(body.status !== undefined ? { status: body.status } : {}),
-      ...(body.shareData !== undefined ? { shareData: body.shareData } : {}),
-      ...(body.shareAlgorithm !== undefined ? { shareAlgorithm: body.shareAlgorithm } : {}),
-      updatedAt: new Date(),
-      syncVersion: { increment: 1 },
-    };
     await prisma.$transaction(async (tx) => {
       // Re-checked on the locked row: two concurrent PATCHes (archive and
-      // share) cannot both pass a check made on a pre-read (REVIEW-1B risk 4).
+      // share) cannot both pass a check made on a pre-read (REVIEW-1B risk 4),
+      // and publishing applies the sharing choice stored at that moment.
       await lockRowForUpdate(tx, 'ResearchExperiment', id);
       const current = await tx.researchExperiment.findFirst({
         where: { id, ownerId: req.user!.id },
-        select: { status: true, shareData: true },
+        select: { status: true, shareData: true, shareDataOnPublish: true },
       });
       if (!current) throw notFound('Experiment not found');
-      if ((body.shareData ?? current.shareData) && (body.status ?? current.status) !== 'published') {
+      const nextStatus = body.status ?? current.status;
+      const nextShareData = sharingAfterPatch(current, body);
+      if (nextShareData && nextStatus !== 'published') {
         throw badRequest('Only published experiments can share a public dataset');
       }
+      const data = {
+        ...(body.status !== undefined ? { status: body.status } : {}),
+        ...(nextShareData !== current.shareData ? { shareData: nextShareData } : {}),
+        // An explicit choice on a (still) published study becomes the study's
+        // choice; a withdrawal that comes with unpublishing or archiving
+        // keeps the choice for the next publication.
+        ...(body.shareData !== undefined && nextStatus === 'published' ? { shareDataOnPublish: body.shareData } : {}),
+        ...(body.shareAlgorithm !== undefined ? { shareAlgorithm: body.shareAlgorithm } : {}),
+        updatedAt: new Date(),
+        syncVersion: { increment: 1 },
+      };
       const result = await tx.researchExperiment.updateMany({ where: { id, ownerId: req.user!.id }, data });
       if (result.count === 0) throw notFound('Experiment not found');
       // The arm rows' `shared` flag follows the experiment's.

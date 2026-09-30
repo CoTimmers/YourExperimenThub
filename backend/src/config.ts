@@ -77,6 +77,13 @@ const EnvSchema = z.object({
     .default(''),
   ALLOW_OPEN_RESEARCHER_SIGNUP: BoolEnv,
   BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
+  // Video uploads (POST /videos) are off unless the operator turns them on:
+  // hosting media is an operational commitment (disk, quotas, moderation),
+  // so an open-source install does not accept any by default. Disabled, the
+  // upload route answers 403 UPLOADS_DISABLED before reading the body and
+  // GET /capabilities tells the web app to hide Upload and Studio; videos
+  // already stored stay playable. scripts/dev.sh turns it on for development.
+  VIDEO_UPLOADS_ENABLED: BoolEnv,
   UPLOAD_DIR: z.string().default('./uploads'),
   // Video.fileSize is a Prisma Int (PostgreSQL integer, signed 32-bit). Keep one upload
   // below that boundary so a successfully stored file can never fail only when
@@ -196,6 +203,7 @@ export const config = {
   // refresh cookie in clear.
   COOKIE_SECURE: parsed.data.COOKIE_SECURE ?? parsed.data.NODE_ENV === 'production',
   ALLOW_OPEN_RESEARCHER_SIGNUP: parsed.data.ALLOW_OPEN_RESEARCHER_SIGNUP ?? false,
+  VIDEO_UPLOADS_ENABLED: parsed.data.VIDEO_UPLOADS_ENABLED ?? false,
   ALLOW_PARTICIPANT_UPLOADS: parsed.data.ALLOW_PARTICIPANT_UPLOADS ?? false,
   ALLOW_INSECURE_EXECUTOR: parsed.data.ALLOW_INSECURE_EXECUTOR ?? false,
 };

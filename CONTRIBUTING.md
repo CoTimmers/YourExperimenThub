@@ -19,7 +19,10 @@ videos, thumbnails, and duration probing.
 ```
 
 Omit `--seed` for an empty database. The setup script is idempotent with
-respect to configuration and data: it never overwrites `backend/.env`, and it
+respect to configuration and data: it never overwrites `backend/.env` (it only
+appends `VIDEO_UPLOADS_ENABLED=true` to an older copy that does not name the
+switch — development accepts video uploads, a deployment does not by
+default), and it
 applies migrations with `prisma migrate deploy`, which never resets data. A
 database created before the migration history was reset on 2026-09-29 stops
 it with the command that recreates it ([History reset](#history-reset-2026-09-29)).

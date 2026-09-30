@@ -101,9 +101,16 @@ fi
 # JWT_SECRET required, researcher sign-up closed, Secure cookies). This script
 # is the development launcher, so it says so explicitly (backend/.env from
 # backend/.env.example sets the same value).
+# Video uploads are off unless enabled (VIDEO_UPLOADS_ENABLED); development
+# accepts them unless the shell or backend/.env (an older copy may not name
+# it) says otherwise.
+backend_env=(NODE_ENV="${NODE_ENV:-development}")
+if [[ -z "${VIDEO_UPLOADS_ENABLED:-}" ]] && ! grep -qE '^[[:space:]]*VIDEO_UPLOADS_ENABLED[[:space:]]*=' "$repo_root/backend/.env"; then
+  backend_env+=(VIDEO_UPLOADS_ENABLED=true)
+fi
 (
   cd "$repo_root/backend"
-  exec env NODE_ENV="${NODE_ENV:-development}" node_modules/.bin/tsx watch src/server.ts
+  exec env "${backend_env[@]}" node_modules/.bin/tsx watch src/server.ts
 ) &
 pids+=("$!")
 names+=("backend")

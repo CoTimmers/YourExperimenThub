@@ -19,7 +19,9 @@ clients, contexts, or shared components, and never call `fetch` directly.
   unsaved-changes guard). Page tests that use `useBlocker` render with
   `createMemoryRouter` + `RouterProvider`; the others keep `MemoryRouter`.
 - `/subscriptions /history /liked` are wrapped in `RequireAuth`; `/upload` and
-  `/studio` are researcher-only (`RoleGate`). Both redirect anonymous users to
+  `/studio` exist only where the server accepts uploads (`UploadsGate`, public
+  `GET /capabilities` → `videoUploads`; otherwise a page says uploads are
+  disabled) and are researcher-only (`RoleGate`). Both redirect anonymous users to
   `lib/loginRedirect.ts` `loginPathFor()` = `/login?role&from=<pathname+search>`
   (+ the page's `?lang=`), with `state.from` too. LoginPage/RegisterPage follow
   `from` only through `lib/safeRedirect.ts` (`isLocalPath`, `redirectTarget`):
@@ -73,6 +75,9 @@ Lists return `Page<T> = { items: T[]; nextCursor: string | null }` — pass
 `nextCursor` back verbatim as `cursor`; never parse it.
 
 ```ts
+// Server capabilities (public; lib/usePlatformCapabilities.ts caches it per page load)
+getPlatformCapabilities(options?): Promise<PlatformCapabilities>  // { videoUploads: boolean }
+
 // Auth (login/register start the in-memory session; logout ends it everywhere)
 getRegistrationOptions(options?): Promise<RegistrationOptions>   // { researcherSignup: 'open' | 'code' | 'closed' }
 register({ email, password, handle, displayName, accountType, researcherSignupCode? }): Promise<AuthResponse>

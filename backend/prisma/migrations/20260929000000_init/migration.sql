@@ -46,7 +46,7 @@ CREATE TYPE "ExperimentPurpose" AS ENUM ('recommender', 'training');
 CREATE TYPE "TrainingVideoSelection" AS ENUM ('random', 'predefined');
 
 -- CreateEnum
-CREATE TYPE "DatasetMode" AS ENUM ('existing', 'videoIds', 'interactions');
+CREATE TYPE "DatasetMode" AS ENUM ('existing', 'videoIds', 'interactions', 'platform');
 
 -- CreateEnum
 CREATE TYPE "VideoFormat" AS ENUM ('long', 'short');
@@ -294,6 +294,7 @@ CREATE TABLE "ResearchExperiment" (
     "endFormEnabled" BOOLEAN NOT NULL DEFAULT false,
     "questions" JSONB NOT NULL DEFAULT '[]',
     "shareData" BOOLEAN NOT NULL DEFAULT false,
+    "shareDataOnPublish" BOOLEAN NOT NULL DEFAULT false,
     "participantCount" INTEGER NOT NULL DEFAULT 0,
     "syncVersion" INTEGER NOT NULL DEFAULT 0,
     "dataEpoch" UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -350,6 +351,7 @@ CREATE TABLE "ResearchExperimentVideo" (
     "datasetName" TEXT NOT NULL,
     "position" INTEGER NOT NULL,
     "playable" BOOLEAN NOT NULL,
+    "inDataset" BOOLEAN NOT NULL DEFAULT true,
 
     CONSTRAINT "ResearchExperimentVideo_pkey" PRIMARY KEY ("experimentId","videoId")
 );

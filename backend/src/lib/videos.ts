@@ -58,3 +58,16 @@ export async function loadVisibleVideo(videoId: string, userId: string | undefin
   if (!video || !isVisibleTo(video, userId)) throw notFound('Video not found');
   return video;
 }
+
+/**
+ * Whether `userId` has a platform video to build a study on: a public video
+ * (anyone's), or one of their own unlisted uploads (unlisted videos play in
+ * studies; private ones never do). One indexed probe, no count.
+ */
+export async function studyPlatformVideosAvailable(userId: string): Promise<boolean> {
+  const video = await prisma.video.findFirst({
+    where: { OR: [{ visibility: 'public' }, { ownerId: userId, visibility: 'unlisted' }] },
+    select: { id: true },
+  });
+  return video !== null;
+}

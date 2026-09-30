@@ -7,7 +7,7 @@ import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
 import { config } from '../../config.js';
-import { AppError, badRequest, forbidden, notFound, payloadTooLarge, storageFull } from '../../lib/errors.js';
+import { AppError, badRequest, forbidden, notFound, payloadTooLarge, storageFull, uploadsDisabled } from '../../lib/errors.js';
 import {
   clampLimit,
   cursorDate,
@@ -238,6 +238,15 @@ async function loadVideosSharingTags(excludeId: string, tags: string[]) {
     take: RELATED_MAX,
     include: { owner: { select: CARD_OWNER_SELECT } },
   });
+}
+
+/**
+ * onRequest guard of the upload route: with VIDEO_UPLOADS_ENABLED off the
+ * request is refused before authentication, before any byte of the body is
+ * read and before any capacity check (403 UPLOADS_DISABLED for everyone).
+ */
+async function rejectWhenUploadsDisabled(): Promise<void> {
+  if (!config.VIDEO_UPLOADS_ENABLED) throw uploadsDisabled();
 }
 
 const isMultipartFileTooLarge = (err: unknown) =>
@@ -487,7 +496,9 @@ export default async function videoRoutes(app: FastifyInstance) {
     return { items: merged.map((v) => toVideoCard(v)) };
   });
 
-  // Upload. Researcher accounts only (participants when
+  // Upload. Only when the operator enabled uploads (VIDEO_UPLOADS_ENABLED;
+  // 403 UPLOADS_DISABLED before anything else otherwise). Researcher accounts
+  // only (participants when
   // ALLOW_PARTICIPANT_UPLOADS=true) → early capacity check (platform cap,
   // free-space floor) before any byte is spooled. Multipart is then streamed
   // to a temp file (never buffered in memory) while text fields are collected
@@ -495,7 +506,7 @@ export default async function videoRoutes(app: FastifyInstance) {
   // allowlist → truncation check → field validation → magic bytes → free
   // space → quota + platform cap (atomic) → move into storage → probe/thumb
   // → DB row. Any failure deletes what was written.
-  app.post('/videos', { ...uploadLimit, preHandler: [app.authenticate] }, async (req, reply) => {
+  app.post('/videos', { ...uploadLimit, onRequest: [rejectWhenUploadsDisabled], preHandler: [app.authenticate] }, async (req, reply) => {
     const me = req.user!.id;
     // Participants register themselves without any vetting; hosting public
     // media is reserved to researcher accounts unless the operator opts in.

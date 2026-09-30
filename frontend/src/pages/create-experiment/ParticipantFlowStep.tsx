@@ -104,12 +104,16 @@ export default function ParticipantFlowStep({
                 onChange={(event) => setWarmupVideoIds(event.currentTarget.value)}
                 placeholder={datasetMode === 'existing'
                   ? 'Platform video ID, one per line'
-                  : 'YouTube ID, YouTube URL, or direct video URL, one per line'}
+                  : datasetMode === 'platform'
+                    ? 'Picked video ID, YouTube ID or URL, or direct video URL, one per line'
+                    : 'YouTube ID, YouTube URL, or direct video URL, one per line'}
               />
               <span className="muted">
                 {datasetMode === 'existing'
                   ? 'Use IDs from the selected platform dataset.'
-                  : 'Warmup videos are added automatically and excluded from recommendations.'}
+                  : datasetMode === 'platform'
+                    ? 'Name picked videos by the ID shown under their title (step 2); YouTube and direct videos are added for the warmup only.'
+                    : 'Warmup videos are added automatically and excluded from recommendations.'}
               </span>
             </div>
             <div className="field">
@@ -181,7 +185,7 @@ export default function ParticipantFlowStep({
             disabled={shareDataTiming === 'archived'}
             title="Share data after completion"
             hint={shareDataTiming === 'onPublish'
-              ? 'Publish anonymized interaction logs and feedback for reuse. Applied when you publish the study (the choice of a saved draft is kept in this browser until then): a draft is never shared.'
+              ? 'Publish anonymized interaction logs and feedback for reuse. Saved with the draft and applied when the study is published, here or from the dashboard: a draft is never shared.'
               : shareDataTiming === 'published'
                 ? 'Publish anonymized interaction logs and feedback for reuse. Applied when you save your changes.'
                 : 'This study is archived: unarchive it from the dashboard to change sharing.'}

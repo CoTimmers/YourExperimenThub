@@ -2,17 +2,24 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
-import { PARTICIPANT_LANGUAGES } from '../experimentContract'
-import { en } from './en'
+import { PARTICIPANT_LANGUAGES, type ParticipantLanguage } from '../experimentContract'
+import { de } from './de'
+import { en, type ParticipantStrings } from './en'
+import { fr } from './fr'
+import { nl } from './nl'
 import {
-  PARTICIPANT_STRINGS,
   formatTimeAgo,
   joinList,
   languageFromSearch,
+  loadParticipantStrings,
   participantStrings,
+  useParticipantDictionary,
   useStudyLanguage,
   withLanguageParam,
 } from './participant'
+
+/** Every dictionary, imported directly (the app loads fr/nl/de on demand). */
+const PARTICIPANT_STRINGS: Readonly<Record<ParticipantLanguage, ParticipantStrings>> = { en, fr, nl, de }
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean
@@ -141,10 +148,66 @@ describe('participant dictionaries (contract C20)', () => {
     const container = document.createElement('div')
     const root = createRoot(container)
     await act(async () => root.render(<Page language="fr" />))
+    await act(async () => {
+      await loadParticipantStrings('fr')
+    })
     expect(document.documentElement.lang).toBe('fr')
     await act(async () => root.render(<Page language="de" />))
+    await act(async () => {
+      await loadParticipantStrings('de')
+    })
     expect(document.documentElement.lang).toBe('de')
     await act(async () => root.unmount())
     expect(document.documentElement.lang).toBe('en')
+  })
+})
+
+describe('participant dictionaries are loaded on demand', () => {
+  it('keeps only English in the main module graph (fr, nl and de are dynamic imports)', () => {
+    const source = Object.values(import.meta.glob('./participant.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)[0]!
+    const staticImports = Array.from(source.matchAll(/^import\s[^;]*?from\s+'([^']+)'/gm), (match) => match[1])
+    expect(staticImports).toContain('./en.ts')
+    expect(staticImports.filter((path) => /\/(fr|nl|de)(\.ts)?$/.test(path!))).toEqual([])
+    for (const language of ['fr', 'nl', 'de']) expect(source).toContain(`import('./${language}.ts')`)
+    // No other module of the app imports them statically.
+    const modules = import.meta.glob(['../../**/*.{ts,tsx}', '!../../**/*.test.{ts,tsx}'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+    const offenders = Object.entries(modules)
+      .filter(([path]) => !/\/i18n\/(fr|nl|de)\.ts$/.test(path))
+      .filter(([, text]) => /^import\s[^;]*?from\s+'[^']*i18n\/(fr|nl|de)(\.ts)?'/m.test(text) || /^import\s[^;]*?from\s+'\.\/(fr|nl|de)(\.ts)?'/m.test(text))
+      .map(([path]) => path)
+    expect(offenders).toEqual([])
+  })
+
+  it('renders nothing of a language before its dictionary arrived, then the language itself (never English first)', async () => {
+    const seen: Array<string | null> = []
+    function Screen({ language }: { language: ParticipantLanguage }) {
+      const strings = useParticipantDictionary(language)
+      seen.push(strings ? strings.start.title : null)
+      return null
+    }
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    // nl was not loaded by any earlier test of this file.
+    expect(participantStrings('nl')).toBe(en)
+    await act(async () => root.render(<Screen language="nl" />))
+    await act(async () => {
+      await loadParticipantStrings('nl')
+    })
+    expect(seen[0]).toBeNull()
+    expect(seen.filter((title) => title !== null)).toEqual(seen.slice(seen.indexOf(nl.start.title)).map(() => nl.start.title))
+    expect(seen).not.toContain(en.start.title)
+    expect(participantStrings('nl')).toBe(nl)
+    // English and "no study language" need no loading.
+    seen.length = 0
+    await act(async () => root.render(<Screen language="en" />))
+    expect(seen[0]).toBe(en.start.title)
+    await act(async () => root.unmount())
+  })
+
+  it('loads a language once, whoever asks for it', async () => {
+    const [first, second] = await Promise.all([loadParticipantStrings('de'), loadParticipantStrings('de')])
+    expect(first).toBe(de)
+    expect(second).toBe(de)
+    expect(await loadParticipantStrings('en')).toBe(en)
   })
 })

@@ -121,6 +121,7 @@ function draftOf(row: ExperimentSummaryRow, raw: RawImports | null) {
     endFormEnabled: row.endFormEnabled,
     questions: jsonArray(row.questions).map((question) => inKeyOrder(question, QUESTION_KEY_ORDER)),
     shareData: row.shareData,
+    shareDataOnPublish: row.shareDataOnPublish,
     participantCount: row.participantCount,
     syncVersion: row.syncVersion,
     createdAt: row.createdAt.toISOString(),
@@ -192,10 +193,11 @@ export const videoSummarySelect = {
   datasetName: true,
   position: true,
   playable: true,
+  inDataset: true,
 } satisfies Prisma.ResearchExperimentVideoSelect;
 export type VideoSummaryRow = Prisma.ResearchExperimentVideoGetPayload<{ select: typeof videoSummarySelect }>;
 
-/** A video without `metadataJson` (summaries, participant payloads). */
+/** A video without `metadataJson` (owner and shared summaries; participants get `participantVideoPayload`). */
 export function videoSummaryPayload(video: VideoSummaryRow) {
   return {
     experimentId: video.experimentId,
@@ -220,12 +222,13 @@ export function videoSummaryPayload(video: VideoSummaryRow) {
     datasetName: video.datasetName,
     position: video.position,
     playable: video.playable,
+    inDataset: video.inDataset,
   };
 }
 
 /** The full video row (tables endpoint, exports, enrichment answers). */
 export function videoRowPayload(video: ResearchExperimentVideoRow) {
-  const { enrichmentStatus, enrichedAt, enrichmentError, datasetName, position, playable, ...head } = videoSummaryPayload(video);
+  const { enrichmentStatus, enrichedAt, enrichmentError, datasetName, position, playable, inDataset, ...head } = videoSummaryPayload(video);
   return {
     ...head,
     metadataJson: jsonText(video.metadataJson),
@@ -235,6 +238,7 @@ export function videoRowPayload(video: ResearchExperimentVideoRow) {
     datasetName,
     position,
     playable,
+    inDataset,
   };
 }
 
@@ -409,6 +413,7 @@ export function toParticipantDraft(row: ExperimentSummaryRow & Pick<ResearchExpe
     endFormEnabled: row.endFormEnabled,
     questions: jsonArray(row.questions).map((question) => inKeyOrder(question, QUESTION_KEY_ORDER)),
     shareData: false,
+    shareDataOnPublish: false,
     syncVersion: row.syncVersion,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -522,6 +527,7 @@ export function toSharedExperiment(row: ExperimentSummaryRow & Pick<ResearchExpe
     endFormEnabled: row.endFormEnabled,
     questions: jsonArray(row.questions).map((question) => inKeyOrder(question, QUESTION_KEY_ORDER)),
     shareData: true,
+    shareDataOnPublish: true,
     participantCount: row.participantCount,
     syncVersion: row.syncVersion,
     createdAt: row.createdAt.toISOString(),

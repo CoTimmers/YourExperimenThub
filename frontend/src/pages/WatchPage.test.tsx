@@ -66,7 +66,7 @@ function payload(overrides: Partial<ExperimentDraft> = {}) {
     customProjectFiles: {}, customProjectEnvironmentId: '', participantLanguage: 'en', preFilterMethods: [], postFilterMethods: [],
     customPreFilterName: '', customPreFilterCode: '', customPostFilterName: '', customPostFilterCode: '', shareAlgorithm: false,
     trainBeforeStart: false, warmupInteractions: 0, warmupVideoIds: '', warmupMinWatchSeconds: 5, feedbackTypes: ['rating'], interactionDepth: 2,
-    recommendationLimit: 5, endFormEnabled: false, questions: [], shareData: false, participantCount: 0, syncVersion: 1,
+    recommendationLimit: 5, endFormEnabled: false, questions: [], shareData: false, shareDataOnPublish: false, participantCount: 0, syncVersion: 1,
     createdAt: 'x', updatedAt: 'x', ...overrides,
   } as ExperimentDraft
   return {

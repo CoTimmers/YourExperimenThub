@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExperimentFeedbackStatus, RecordFeedbackEvent } from '../lib/experimentFeedback'
 import type { FeedbackType } from '../lib/experiments'
-import { ParticipantLanguageContext } from '../lib/i18n/participant'
+import { ParticipantLanguageContext, loadParticipantStrings } from '../lib/i18n/participant'
 import ExperimentFeedbackPanel, { CHOICE_COMMIT_DELAY_MS } from './ExperimentFeedbackPanel'
 
 declare global {
@@ -15,6 +15,11 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 let root: Root | null = null
 let container: HTMLDivElement | null = null
 const onRecord = vi.fn<RecordFeedbackEvent>()
+
+// A study page provides the language only once its dictionary is loaded (lib/i18n/participant.ts).
+beforeAll(async () => {
+  await loadParticipantStrings('fr')
+})
 
 function Harness({ types }: { types: FeedbackType[] }) {
   const [status, setStatus] = useState<ExperimentFeedbackStatus>({})

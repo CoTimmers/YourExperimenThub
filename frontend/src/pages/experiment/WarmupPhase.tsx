@@ -14,7 +14,7 @@ import {
   type ExperimentFeedbackStatus,
 } from '../../lib/experimentFeedback.ts'
 import { useCompletedVideoSet, useExperimentParticipant, useExperimentRecorder } from '../../lib/experimentParticipant.ts'
-import { impressionInteractionId, type ExperimentDisplayVideoItem, type ExperimentDraft } from '../../lib/experiments.ts'
+import { impressionInteractionId, isStoredDatasetMode, type ExperimentDisplayVideoItem, type ExperimentDraft } from '../../lib/experiments.ts'
 import { useParticipantLanguage, useParticipantStrings } from '../../lib/i18n/participant.ts'
 import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime, watchEventMetadata, watchThresholdForDuration, type WatchReport } from '../../lib/watchTime.ts'
 import { warmupWatchRequirementMs } from '../../lib/experimentContract.ts'
@@ -197,9 +197,11 @@ export default function MandatoryWarmupPhase({
     ],
   )
 
+  // A video that is not an external item is a platform video of a stored dataset (existing or platform study).
+  const platformDataset = isStoredDatasetMode(experiment.datasetMode)
   const { onNotPlaying: onPlatformNotPlaying, mediaHandlers: platformMediaHandlers } = usePlaybackWatchTime({
-    videoId: experiment.datasetMode === 'existing' && !externalItem ? activeId : '',
-    enabled: experiment.datasetMode === 'existing' && !externalItem && Boolean(platformVideo) && requiresImplicit,
+    videoId: platformDataset && !externalItem ? activeId : '',
+    enabled: platformDataset && !externalItem && Boolean(platformVideo) && requiresImplicit,
     thresholdMs: requestedWatchMs,
     // The study row's duration wins over the platform's (the server caps with the row, contract `watchRequirementDurationMs`).
     durationSeconds: studyRowDurationSeconds || platformVideo?.durationSec,
@@ -208,7 +210,7 @@ export default function MandatoryWarmupPhase({
   })
 
   useEffect(() => {
-    if (experiment.datasetMode !== 'existing' || !activeId || externalItem) {
+    if (!platformDataset || !activeId || externalItem) {
       setPlatformVideo(null)
       setPlatformError(false)
       return
@@ -239,7 +241,7 @@ export default function MandatoryWarmupPhase({
     return () => {
       cancelled = true
     }
-  }, [activeId, experiment.datasetMode, externalItem, platformAttempt])
+  }, [activeId, externalItem, platformAttempt, platformDataset])
 
   useEffect(() => {
     if (!participant.ready || !activeId || seenImpressions.current.has(activeId)) return

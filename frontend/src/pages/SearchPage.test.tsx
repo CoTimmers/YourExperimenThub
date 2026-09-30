@@ -13,6 +13,7 @@ import SearchPage from './SearchPage'
 
 vi.mock('../api/endpoints', () => ({
   search: vi.fn(),
+  getPlatformCapabilities: vi.fn(async () => ({ videoUploads: false })),
 }))
 
 declare global {

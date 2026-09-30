@@ -28,9 +28,14 @@ import {
   isExperimentStatus,
 } from '../experimentContract.ts'
 import { parseUserRows } from './algorithms.ts'
-import { buildExperimentDatabase, buildExperimentDatabaseFromExistingDataset, isExperimentDefinitionTables } from './database.ts'
+import {
+  buildExperimentDatabase,
+  buildExperimentDatabaseFromExistingDataset,
+  existingDatasetVideosAfterListEdit,
+  isExperimentDefinitionTables,
+} from './database.ts'
 import { isExperimentDraft, normalizeExperimentDraft, normalizeSyncVersion } from './drafts.ts'
-import { clearDraftShareIntent, loadExperiments, readDraftShareIntent, saveExperiments } from './storage.ts'
+import { loadExperiments, saveExperiments } from './storage.ts'
 import type {
   ExistingDatasetSource,
   ExperimentDefinitionTables,
@@ -174,6 +179,7 @@ export function identityVideoRow(video: ExperimentVideoRow | ExperimentSyncVideo
     datasetName: video.datasetName,
     position: video.position,
     playable: video.playable,
+    inDataset: video.inDataset,
     // An unsupported or platform-feed row is never enriched.
     ...(video.enrichmentStatus === 'skipped' ? { enrichmentStatus: 'skipped' } : {}),
   }
@@ -260,11 +266,6 @@ function derivedUserRows(experiment: ExperimentDraft): string {
   return JSON.stringify(syncUsers(parseUserRows(experiment.userIds, experiment)))
 }
 
-/** Video ids the warm-up/training lists add to an "existing dataset" study. */
-function configuredVideoIds(experiment: ExperimentDraft): Set<string> {
-  return new Set(buildExperimentDatabase(experiment).videos.map((video) => video.videoId).filter((id) => id !== 'platform-feed'))
-}
-
 /**
  * The body of a save (API-CONTRACT.md "Saving a study"): a new experiment
  * sends every import; an existing one only the tables whose inputs changed
@@ -292,16 +293,13 @@ export async function buildSaveBody(experiment: ExperimentDraft, options: SaveOp
   const videoListsChanged = videoListInputs(experiment) !== videoListInputs(saved)
   if (experiment.datasetMode === 'existing') {
     // The dataset's rows stay as stored; only a changed warm-up/training list
-    // adds video rows — then every video goes as an identity (a sent table replaces the stored one).
+    // changes the video table — then every video goes as an identity (a sent
+    // table replaces the stored one). The stored rows say which videos are
+    // the dataset's (`inDataset`): those stay; a video only the lists added
+    // leaves once no list names it (it must not stay a ranking candidate,
+    // REVIEW-3B R5), even when it was named together with a dataset video.
     if (videoListsChanged && options.readStoredVideos) {
-      // A warm-up/training video removed from the lists leaves the study (it
-      // must not stay a ranking candidate, REVIEW-3B R5): the stored rows are
-      // the dataset's plus the lists' of the last save.
-      const now = configuredVideoIds(experiment)
-      const removed = new Set(Array.from(configuredVideoIds(saved)).filter((id) => !now.has(id)))
-      const stored = (await options.readStoredVideos()).filter((video) => !removed.has(video.videoId))
-      const tables = buildExperimentDatabaseFromExistingDataset(experiment, { videos: stored, users: [], interactions: [] })
-      database.videos = tables.videos.map(identityVideoRow)
+      database.videos = existingDatasetVideosAfterListEdit(experiment, await options.readStoredVideos()).map(identityVideoRow)
     }
     return { experiment: toSaveDraft(experiment, { isNew: false }), database }
   }
@@ -429,8 +427,10 @@ export function readStudyVideoRows(experimentId: string): Promise<ExperimentVide
 /**
  * Safe field-level update (status / sharing flags, strict PATCH). The server
  * answers with the updated draft summary (new syncVersion), which replaces the
- * local copy. A 404 means the experiment was deleted elsewhere: the local copy
- * is dropped and the error propagates.
+ * local copy. Publishing without an explicit `shareData` applies the sharing
+ * choice saved with the draft (`shareDataOnPublish`, server-side, in the same
+ * update), whichever browser publishes. A 404 means the experiment was
+ * deleted elsewhere: the local copy is dropped and the error propagates.
  */
 export async function updateExperiment(
   researcherId: string,
@@ -438,12 +438,10 @@ export async function updateExperiment(
   patch: Pick<Partial<ExperimentDraft>, 'status' | 'shareData' | 'shareAlgorithm'>,
 ): Promise<ExperimentDraft> {
   let updated: ExperimentDraft
-  // Publishing a draft applies the sharing choice saved with it (the builder's "Share data").
-  const shareIntent = patch.status === 'published' && patch.shareData === undefined ? readDraftShareIntent(researcherId, id) : null
   try {
     const response = await patchResearchExperiment(id, {
       status: patch.status,
-      shareData: patch.shareData ?? shareIntent ?? undefined,
+      shareData: patch.shareData,
       shareAlgorithm: patch.shareAlgorithm,
     })
     if (!isExperimentDraft(response?.experiment)) throw new Error('The server returned an invalid experiment.')
@@ -455,7 +453,6 @@ export async function updateExperiment(
     }
     throw error
   }
-  if (updated.status !== 'draft') clearDraftShareIntent(researcherId, id)
   const cached = loadExperiments(researcherId)
   saveExperiments(
     cached.some((item) => item.id === id) ? cached.map((item) => (item.id === id ? updated : item)) : [updated, ...cached],

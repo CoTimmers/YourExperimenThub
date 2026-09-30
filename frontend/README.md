@@ -57,15 +57,22 @@ at http://localhost:3001.
   rules identical to the API's, quota formatting) back the Python-project
   editor (`pages/create-experiment/PythonProjectEditor.tsx`) and the dashboard
   Environments section (`pages/dashboard/Environment*.tsx`);
-  `researchCapabilities.ts` tells whether the server runs the executor.
+  `researchCapabilities.ts` tells whether the server runs the executor and
+  has platform videos to pick; `platformCapabilities.ts` +
+  `usePlatformCapabilities.ts` read the public `GET /capabilities` once per
+  page load (`videoUploads`: the Upload/Studio menu entries and
+  `components/UploadsGate.tsx` on `/upload` and `/studio`).
 - Participant runtime (study pages): `src/lib/experiments/outbox.ts` delivers
   every interaction and the final questionnaire (per-item back-off with jitter,
   `Retry-After`, request timeouts, no head-of-line blocking, resume at startup
   and on `online`, `keepalive` flush when the tab is hidden or unloaded, drop +
   count of permanent 4xx); the questionnaire and the completion screen wait for
   it to drain. `src/lib/i18n/` holds the participant dictionaries (`en` is the
-  reference; `fr`/`nl`/`de` implement `ParticipantStrings`, so a missing key
-  fails `tsc`) driven by `experiment.participantLanguage`; `lib/studyShell.ts`
+  reference and the only one in the main bundle; `fr`/`nl`/`de` implement
+  `ParticipantStrings`, so a missing key fails `tsc`, and are loaded on demand:
+  a screen in their language renders `components/ParticipantLoading.tsx` until
+  `useParticipantDictionary()` has the dictionary — never English first)
+  driven by `experiment.participantLanguage`; `lib/studyShell.ts`
   marks the study routes whose platform chrome is hidden; `lib/studySlates.ts`
   verifies the slate context a study card hands the watch page;
   `lib/watchTime.ts` counts playback only while the page is visible and focused;
@@ -89,7 +96,11 @@ at http://localhost:3001.
   order either: a failed ranking shows a retry state (the owner preview may
   show the flagged dataset order).
 - Every participant-facing string goes through `useParticipantStrings()`
-  (add the key to all four dictionaries); researcher-facing text (preview bar,
+  (add the key to all four dictionaries); a page that picks a participant
+  language itself (study, watch, sign-in, code entry, invitation) uses
+  `useParticipantDictionary(language)` and waits while it is null. Never
+  import `fr`/`nl`/`de` statically outside tests (a test checks it): they are
+  separate chunks. Researcher-facing text (preview bar,
   diagnostics) stays English. Study pages ignore query overrides (`?video=`,
   `?rank=`) and never link to channels.
 - Add reusable UI to `components/`; keep route orchestration in `pages/` and

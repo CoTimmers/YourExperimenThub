@@ -125,11 +125,14 @@ export const RESEARCH_SAVE_WARNING_CODES = {
 } as const;
 
 /**
- * Where the study's videos come from: `existing` the platform's own videos
- * (shared/seeded), `videoIds` imported video ids or URLs, `interactions` an
- * imported interaction log. Native enum `DatasetMode`.
+ * Where the study's videos come from: `existing` a copy of a shared dataset
+ * (the rows the save sends are the study's imports), `videoIds` imported video
+ * ids or URLs, `interactions` an imported interaction log, `platform` videos
+ * hosted on this platform (listed by id in the draft's `videoIds`). The
+ * server stores the video rows each save sends whatever the mode; the mode
+ * tells the web app how to edit and present them. Native enum `DatasetMode`.
  */
-export const DATASET_MODES = ['existing', 'videoIds', 'interactions'] as const;
+export const DATASET_MODES = ['existing', 'videoIds', 'interactions', 'platform'] as const;
 export type DatasetMode = typeof DATASET_MODES[number];
 
 /** Video format participants watch. Native enum `VideoFormat`. */
@@ -256,8 +259,10 @@ export const ExperimentQuestionSchema = z.object({
  * Server-owned, never accepted here: the owner (`researcherId`), run state
  * (`syntheticRun*`), `participantCount`, `createdAt`/`updatedAt` (stamped by
  * the server), and the sharing flags `shareData`/`shareAlgorithm` (PATCH
- * only; a save keeps the stored values, a new experiment starts unshared).
- * `status` is required when the save creates the experiment (draft or
+ * only; a save keeps the stored values). `shareDataOnPublish` is the draft's
+ * sharing choice: saved with the draft and applied to `shareData` when the
+ * study is published (a PATCH to `published`, or a save creating a published
+ * study). `status` is required when the save creates the experiment (draft or
  * published) and refused on a save of an existing one (the stored status is
  * kept; PATCH changes it) — checked by the route, which knows which it is.
  * `syncVersion` is the optimistic-concurrency token (0 to create).
@@ -328,6 +333,7 @@ export const ExperimentDraftSchema = z.object({
   recommendationLimit: z.number().int().min(1).max(500).default(20),
   endFormEnabled: z.boolean().default(false),
   questions: z.array(ExperimentQuestionSchema).max(MAX_QUESTIONS).default([]),
+  shareDataOnPublish: z.boolean().default(false),
   syncVersion: z.number().int().min(0).max(1_000_000_000),
 }).strict().superRefine((experiment, ctx) => {
   // Question ids key the questionnaire rows and the answers.
@@ -475,7 +481,9 @@ const importedParticipantIdField = z.string().min(1).max(MAX_PARTICIPANT_ID_LENG
  * stored values are kept whatever the row says (enrichment runs in the
  * background and a builder's copy can be stale), so a client may send
  * identity fields only. They are used for new video ids (e.g. a study built
- * on a shared dataset). See imported-tables.ts.
+ * on a shared dataset). `inDataset` is the researcher's: false for a video
+ * the study has only because its warm-up or training list names it. See
+ * imported-tables.ts.
  */
 export const SyncVideoRowSchema = z.object({
   videoId: videoIdField(z.string().min(1).max(500)),
@@ -488,6 +496,7 @@ export const SyncVideoRowSchema = z.object({
   datasetName: z.string().max(300).default(''),
   position: z.number().int().min(0).max(1_000_000),
   playable: z.boolean(),
+  inDataset: z.boolean().default(true),
   description: z.string().max(10000).default(''),
   channelTitle: z.string().max(1000).default(''),
   publishedAt: z.string().max(80).default(''),

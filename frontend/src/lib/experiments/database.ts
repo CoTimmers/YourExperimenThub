@@ -16,6 +16,9 @@ import { YOUTUBE_VIDEO_ID_PATTERN } from '../experimentContract.ts'
 import {
   extractYouTubeId,
   parseExternalVideoIds,
+  parsePlatformVideoSelection,
+  platformThumbnailPath,
+  platformWatchPath,
   safeExternalStreamUrl,
   youtubeEmbedUrl,
   youtubeThumbnailUrl,
@@ -66,23 +69,65 @@ function videoEnrichmentDefaults(status = 'pending'): Pick<
 }
 
 /**
+ * Video rows the warm-up and training lists name by YouTube or direct
+ * reference (`inDataset: false`: they belong to the study only while a list
+ * names them). Lines naming a dataset video by id add nothing here.
+ */
+function listVideoRows(experiment: ExperimentDraft, firstPosition: number): ExperimentVideoRow[] {
+  const trainingVideoIds = experiment.experimentPurpose === 'training' ? experiment.trainingVideoIds : ''
+  const listed = parseExternalVideoIds(`${experiment.warmupVideoIds}\n${trainingVideoIds}`)
+    .filter((video) => video.source !== 'unsupported')
+  return Array.from(new Map(listed.map((video) => [video.id, video])).values()).map((video, index) => ({
+    experimentId: experiment.id,
+    videoId: video.id,
+    source: video.source,
+    sourceId: video.sourceId,
+    title: video.title,
+    url: video.streamUrl ?? video.embedUrl ?? video.raw,
+    ...videoEnrichmentDefaults('pending'),
+    providerUrl: video.raw,
+    thumbnailUrl: video.thumbnailUrl ?? '',
+    datasetName: experiment.datasetName,
+    position: firstPosition + index,
+    playable: true,
+    inDataset: false,
+  }))
+}
+
+/** The platform videos picked for a `platform` study, in study order (`inDataset: true`). */
+function platformVideoRows(experiment: ExperimentDraft): ExperimentVideoRow[] {
+  return parsePlatformVideoSelection(experiment.videoIds).map((video, index) => ({
+    experimentId: experiment.id,
+    videoId: video.id,
+    source: 'platform',
+    sourceId: video.id,
+    title: video.title || `Platform video ${index + 1}`,
+    url: platformWatchPath(video.id),
+    // The platform's catalog fills the rest (background enrichment after the save).
+    ...videoEnrichmentDefaults('pending'),
+    thumbnailUrl: '',
+    datasetName: experiment.datasetName,
+    position: index + 1,
+    playable: true,
+    inDataset: true,
+  }))
+}
+
+/**
  * Video rows derived from the draft. They carry no enrichment: the server
  * keeps the stored enrichment (and playability) of every video id it already
  * has (`preserveExistingEnrichment`), so a save never wipes provider metadata
- * the client did not load.
+ * the client did not load. `inDataset` marks the dataset's own videos (the
+ * video list, the interaction log, the platform selection): a video that only
+ * a warm-up or training list names is `false` and leaves the study when the
+ * list stops naming it, while a dataset video a list also names stays.
  */
 function videoRowsForExperiment(
   experiment: ExperimentDraft,
   interactions: ExperimentInteractionRow[],
 ): ExperimentVideoRow[] {
-  const trainingVideoIds = experiment.experimentPurpose === 'training'
-    ? experiment.trainingVideoIds
-    : ''
-  const configuredVideos = parseExternalVideoIds(
-    `${experiment.warmupVideoIds}\n${trainingVideoIds}`,
-  )
-
   if (experiment.datasetMode === 'existing') {
+    // The dataset's rows come from the shared dataset (buildExperimentDatabaseFromExistingDataset).
     return [
       {
         experimentId: experiment.id,
@@ -96,29 +141,29 @@ function videoRowsForExperiment(
         datasetName: experiment.datasetName || 'Platform dataset',
         position: 1,
         playable: true,
+        inDataset: true,
       },
-      ...configuredVideos
-        .filter((video) => video.source !== 'unsupported')
-        .map((video, index) => ({
-          experimentId: experiment.id,
-          videoId: video.id,
-          source: video.source,
-          sourceId: video.sourceId,
-          title: video.title,
-          url: video.streamUrl ?? video.embedUrl ?? video.raw,
-          ...videoEnrichmentDefaults('pending'),
-          providerUrl: video.raw,
-          thumbnailUrl: video.thumbnailUrl ?? '',
-          datasetName: experiment.datasetName,
-          position: index + 2,
-          playable: true,
-        })),
+      ...listVideoRows(experiment, 2),
     ]
   }
 
+  if (experiment.datasetMode === 'platform') {
+    const selected = platformVideoRows(experiment)
+    const selectedIds = new Set(selected.map((video) => video.videoId))
+    // A list line naming a picked video by id is that dataset video already.
+    const listed = listVideoRows(experiment, 0).filter((video) => !selectedIds.has(video.videoId))
+    return [...selected, ...listed.map((video, index) => ({ ...video, position: selected.length + index + 1 }))]
+  }
+
+  const trainingVideoIds = experiment.experimentPurpose === 'training'
+    ? experiment.trainingVideoIds
+    : ''
   const importedInteractionVideoIds = experiment.datasetMode === 'interactions'
     ? interactions.map((interaction) => interaction.videoId).filter(Boolean).join('\n')
     : ''
+  const datasetVideoIds = new Set(
+    parseExternalVideoIds(`${experiment.videoIds}\n${importedInteractionVideoIds}`).map((video) => video.id),
+  )
   const videos = parseExternalVideoIds(
     `${experiment.warmupVideoIds}\n${trainingVideoIds}\n${experiment.videoIds}\n${importedInteractionVideoIds}`,
   )
@@ -136,19 +181,21 @@ function videoRowsForExperiment(
     datasetName: experiment.datasetName,
     position: index + 1,
     playable: video.source !== 'unsupported',
+    inDataset: datasetVideoIds.has(video.id),
   }))
 }
 
 /**
  * The researcher imports of a save, derived from a complete draft: videos
- * from the video lists, imported participants from `userIds`, imported
- * interactions from the interaction CSV. Only researcher imports are sent —
- * arm and questionnaire rows are derived by the server from the draft, and
- * participant, questionnaire, LLM and ranking rows are written by the server
- * alone.
+ * from the video lists (or the platform selection), imported participants
+ * from `userIds`, imported interactions from the interaction CSV (an
+ * interaction log is a dataset of its own: a `platform` study imports none).
+ * Only researcher imports are sent — arm and questionnaire rows are derived
+ * by the server from the draft, and participant, questionnaire, LLM and
+ * ranking rows are written by the server alone.
  */
 export function buildExperimentDatabase(experiment: ExperimentDraft): ExperimentImportTables {
-  const interactions = parseInteractionRows(experiment.interactions, experiment)
+  const interactions = experiment.datasetMode === 'platform' ? [] : parseInteractionRows(experiment.interactions, experiment)
   return {
     videos: videoRowsForExperiment(experiment, interactions),
     users: parseUserRows(experiment.userIds, experiment),
@@ -157,11 +204,11 @@ export function buildExperimentDatabase(experiment: ExperimentDraft): Experiment
 }
 
 /**
- * The `database` of an "existing dataset" study: the source's videos (plus the
- * configured warm-up/training videos), its human participants and all its
- * interactions, stored as this study's researcher imports. The source is a
- * shared dataset's tables on creation, or this study's own imported rows when
- * it is edited (so a save never drops rows the builder did not load).
+ * The `database` of an "existing dataset" study created from (or switched
+ * to) a shared dataset: every video of the source is a dataset video of the
+ * study (`inDataset`), followed by the videos only its warm-up/training
+ * lists add; the source's human participants and all its interactions become
+ * the study's researcher imports.
  */
 export function buildExperimentDatabaseFromExistingDataset(
   experiment: ExperimentDraft,
@@ -184,12 +231,15 @@ export function buildExperimentDatabaseFromExistingDataset(
     ...video,
     experimentId: experiment.id,
     datasetName: experiment.datasetName,
+    inDataset: true,
   }))
-  const configuredVideos = base.videos.filter((video) => video.videoId !== 'platform-feed')
+  const sourceIds = new Set(sourceVideos.map((video) => video.videoId))
+  // A list naming a dataset video keeps the dataset's row (and its metadata).
+  const listedOnly = base.videos.filter((video) => video.videoId !== 'platform-feed' && !sourceIds.has(video.videoId))
 
   return {
     ...base,
-    videos: mergeRows(sourceVideos, configuredVideos, (row) => row.videoId).map((video, index) => ({
+    videos: [...sourceVideos, ...listedOnly].map((video, index) => ({
       ...video,
       position: index + 1,
     })),
@@ -202,6 +252,31 @@ export function buildExperimentDatabaseFromExistingDataset(
       source: 'imported' as const,
     })),
   }
+}
+
+/**
+ * The video table of an "existing dataset" study whose warm-up or training
+ * lists changed, from its stored rows (the dataset itself is never read
+ * again): the dataset's own videos stay whatever the lists say, a video only
+ * the lists added leaves once no list names it, and videos the lists newly
+ * name by YouTube or direct reference are appended (`inDataset: false`).
+ */
+export function existingDatasetVideosAfterListEdit(
+  experiment: ExperimentDraft,
+  stored: readonly ExperimentVideoRow[],
+): ExperimentVideoRow[] {
+  const listed = listVideoRows(experiment, 0)
+  const listedIds = new Set(listed.map((video) => video.videoId))
+  const kept = stored
+    .filter((video) => video.inDataset !== false || listedIds.has(video.videoId))
+    .slice()
+    .sort((left, right) => left.position - right.position)
+  const keptIds = new Set(kept.map((video) => video.videoId))
+  return [...kept, ...listed.filter((video) => !keptIds.has(video.videoId))].map((video, index) => ({
+    ...video,
+    experimentId: experiment.id,
+    position: index + 1,
+  }))
 }
 
 /** Later rows win on equal keys; rows without a key are dropped. */
@@ -252,7 +327,10 @@ export function existingDatasetVideoItems(videos: readonly ExperimentVideoSummar
         sourceId: row.sourceId,
         raw: providerValue,
         title: row.title || `Dataset video ${index + 1}`,
-        thumbnailUrl: safeExternalStreamUrl(row.thumbnailUrl) ?? (youtubeId ? youtubeThumbnailUrl(youtubeId) : null),
+        thumbnailUrl: safeExternalStreamUrl(row.thumbnailUrl)
+          ?? (youtubeId ? youtubeThumbnailUrl(youtubeId) : null)
+          // A platform video's own thumbnail (same origin), as its enrichment wrote it.
+          ?? (row.source === 'platform' && row.thumbnailUrl === platformThumbnailPath(row.sourceId) ? row.thumbnailUrl : null),
         embedUrl,
         streamUrl,
         providerUrl: row.providerUrl,

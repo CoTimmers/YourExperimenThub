@@ -1,10 +1,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
 import { DEFAULT_PARTICIPANT_LANGUAGE, isParticipantLanguage, type ParticipantLanguage } from '../experimentContract.ts'
 import { activeAccountStorageScope } from '../experiments/storage.ts'
-import { de } from './de.ts'
 import { en, type ParticipantStrings } from './en.ts'
-import { fr } from './fr.ts'
-import { nl } from './nl.ts'
 
 export type { ParticipantStrings } from './en.ts'
 
@@ -14,15 +11,85 @@ export type { ParticipantStrings } from './en.ts'
  * study-mode shell (navbar) and the sign-in / registration pages reached from
  * a study link (`?lang=` carried through the redirect). `<html lang>` follows
  * while a study language is active.
+ *
+ * English (the platform's own language and every fallback) is part of the
+ * main bundle; French, Dutch and German are separate chunks, loaded on demand
+ * (each implements `ParticipantStrings`, so a missing key still fails `tsc`).
+ * A screen in one of those languages waits for its dictionary
+ * (`useParticipantDictionary` → null meanwhile: pages show a neutral loader,
+ * never English text), and a study language is registered for the shell and
+ * `<html lang>` only once its dictionary is there.
  */
 
-export const PARTICIPANT_STRINGS: Readonly<Record<ParticipantLanguage, ParticipantStrings>> = { en, fr, nl, de }
+type LazyParticipantLanguage = Exclude<ParticipantLanguage, 'en'>
 
-export function participantStrings(language: ParticipantLanguage | null | undefined): ParticipantStrings {
-  return PARTICIPANT_STRINGS[language ?? DEFAULT_PARTICIPANT_LANGUAGE] ?? en
+const DICTIONARY_LOADERS: Readonly<Record<LazyParticipantLanguage, () => Promise<ParticipantStrings>>> = {
+  fr: () => import('./fr.ts').then((module) => module.fr),
+  nl: () => import('./nl.ts').then((module) => module.nl),
+  de: () => import('./de.ts').then((module) => module.de),
 }
 
-/** The study language provided by the study page to everything it renders. */
+const dictionaries: Partial<Record<ParticipantLanguage, ParticipantStrings>> = { en }
+/** Languages whose chunk failed to load (offline, a deploy replaced it): English is shown until a retry succeeds. */
+const failedDictionaries = new Set<ParticipantLanguage>()
+const dictionaryLoads = new Map<ParticipantLanguage, Promise<ParticipantStrings>>()
+const dictionaryListeners = new Set<() => void>()
+
+function subscribeDictionaries(listener: () => void): () => void {
+  dictionaryListeners.add(listener)
+  return () => dictionaryListeners.delete(listener)
+}
+
+/** Fetches the dictionary of `language` once (concurrent callers share the request). */
+export function loadParticipantStrings(language: ParticipantLanguage): Promise<ParticipantStrings> {
+  const known = dictionaries[language]
+  if (known) return Promise.resolve(known)
+  const pending = dictionaryLoads.get(language)
+  if (pending) return pending
+  const load = DICTIONARY_LOADERS[language as LazyParticipantLanguage]()
+    .then(
+      (strings) => {
+        dictionaries[language] = strings
+        failedDictionaries.delete(language)
+        return strings
+      },
+      (error: unknown) => {
+        failedDictionaries.add(language)
+        throw error
+      },
+    )
+    .finally(() => {
+      dictionaryLoads.delete(language)
+      for (const listener of dictionaryListeners) listener()
+    })
+  dictionaryLoads.set(language, load)
+  return load
+}
+
+/** The dictionary of `language` if it is loaded, English otherwise (non-React callers and already-loaded screens). */
+export function participantStrings(language: ParticipantLanguage | null | undefined): ParticipantStrings {
+  return dictionaries[language ?? DEFAULT_PARTICIPANT_LANGUAGE] ?? en
+}
+
+function dictionarySnapshot(language: ParticipantLanguage): ParticipantStrings | null {
+  return dictionaries[language] ?? (failedDictionaries.has(language) ? en : null)
+}
+
+/**
+ * The dictionary of a participant screen in `language` (none: English).
+ * Null while its chunk loads — render a neutral loader then, not English
+ * text; English when the chunk could not be loaded.
+ */
+export function useParticipantDictionary(language: ParticipantLanguage | null | undefined): ParticipantStrings | null {
+  const wanted = language ?? DEFAULT_PARTICIPANT_LANGUAGE
+  const strings = useSyncExternalStore(subscribeDictionaries, () => dictionarySnapshot(wanted), () => dictionarySnapshot(wanted))
+  useEffect(() => {
+    if (!dictionaries[wanted]) loadParticipantStrings(wanted).catch(() => { /* English is shown (failedDictionaries). */ })
+  }, [wanted])
+  return strings
+}
+
+/** The study language provided by the study page to everything it renders (its dictionary is loaded). */
 export const ParticipantLanguageContext = createContext<ParticipantLanguage>(DEFAULT_PARTICIPANT_LANGUAGE)
 
 export function useParticipantLanguage(): ParticipantLanguage {
@@ -96,13 +163,18 @@ function applyShellLanguage(): void {
 
 /**
  * Makes `language` the language of the page chrome and of `<html lang>` while
- * the calling component is mounted (null: nothing to register). The platform
- * itself is English, so `<html lang>` returns to `en` afterwards.
+ * the calling component is mounted (null: nothing to register), from the
+ * moment its dictionary is loaded (the chrome never switches to a language it
+ * cannot speak yet). The platform itself is English, so `<html lang>`
+ * returns to `en` afterwards.
  */
 export function useStudyLanguage(language: ParticipantLanguage | null): void {
+  const strings = useParticipantDictionary(language)
+  // A dictionary that failed to load reads as English: nothing to register then.
+  const registered = language && strings && (language === DEFAULT_PARTICIPANT_LANGUAGE || strings !== en) ? language : null
   useEffect(() => {
-    if (!language) return
-    const registration = { language }
+    if (!registered) return
+    const registration = { language: registered }
     registrations.push(registration)
     applyShellLanguage()
     return () => {
@@ -110,7 +182,7 @@ export function useStudyLanguage(language: ParticipantLanguage | null): void {
       if (index >= 0) registrations.splice(index, 1)
       applyShellLanguage()
     }
-  }, [language])
+  }, [registered])
 }
 
 /** The language a study page registered, or null outside a study. */

@@ -34,6 +34,16 @@ applies the same check as `GET /videos/:id`:
 - `private`: owner only; everyone else gets **404** (never 403 — existence is
   not revealed). Non-visible videos are silently filtered out of list results.
 
+## Capabilities
+| Method | Path | Auth | Returns |
+|---|---|---|---|
+| GET | /capabilities | – | `{ videoUploads: boolean }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload and Studio (a direct visit explains it); videos already stored stay playable, editable and deletable, and studies can still use them |
+
+Researcher-only integrations are `GET /research/capabilities` (below). The web
+app reads both field by field (frontend `lib/platformCapabilities.ts` and
+`lib/researchCapabilities.ts`; a backend test compares their fields with these
+answers).
+
 ## Auth
 | Method | Path | Auth | Body | Returns |
 |---|---|---|---|---|
@@ -106,7 +116,7 @@ cards still carry the public author/channel shape.)
 | GET | /videos/mine | ✓ | studio shape, all visibilities, `latest` cursor |
 | GET | /videos/:id | opt | `{ video }` full shape; visibility enforced |
 | GET | /videos/:id/related | opt | public related videos ranked by the Python recommender when configured; fallback is exact tag overlap + same channel, max 20 |
-| POST | /videos | ✓ researcher | multipart: `file` + text fields `title, description?, tags?, visibility?` (tags = one comma-separated string, ≤ 10 tags, each ≤ 30 chars). Researcher accounts only: a participant account gets `403 FORBIDDEN` "Only researcher accounts can upload videos" before the body is read, unless the server sets `ALLOW_PARTICIPANT_UPLOADS=true`. Accepts real MP4 (`ftyp` brands on an allowlist — HEIC/3GP/QuickTime are rejected) and WebM (EBML DocType `webm` — other Matroska is rejected). Returns `201 { video }` (full shape — metadata probe runs inline; on ffmpeg failure `durationSec: 0`, `thumbnailUrl: null`). Over `MAX_UPLOAD_MB` → `413 PAYLOAD_TOO_LARGE`; per-user storage quota (`USER_QUOTA_MB`) → `413 QUOTA_EXCEEDED`; platform-wide media cap (`MEDIA_TOTAL_MAX_GB`, all users together) reached, or less than `MEDIA_MIN_FREE_GB` free on the media volume after the upload → `507 STORAGE_FULL` "Media storage is full; uploads are temporarily disabled" (checked before the body is streamed when already evident, and again atomically once the size is known) |
+| POST | /videos | ✓ researcher | multipart: `file` + text fields `title, description?, tags?, visibility?` (tags = one comma-separated string, ≤ 10 tags, each ≤ 30 chars). Only on a server with uploads enabled (`VIDEO_UPLOADS_ENABLED=true`, [Capabilities](#capabilities)): otherwise `403 UPLOADS_DISABLED` "Video uploads are disabled on this server", for every caller, before authentication and before any byte of the body is read. Researcher accounts only: a participant account gets `403 FORBIDDEN` "Only researcher accounts can upload videos" before the body is read, unless the server sets `ALLOW_PARTICIPANT_UPLOADS=true`. Accepts real MP4 (`ftyp` brands on an allowlist — HEIC/3GP/QuickTime are rejected) and WebM (EBML DocType `webm` — other Matroska is rejected). Returns `201 { video }` (full shape — metadata probe runs inline; on ffmpeg failure `durationSec: 0`, `thumbnailUrl: null`). Over `MAX_UPLOAD_MB` → `413 PAYLOAD_TOO_LARGE`; per-user storage quota (`USER_QUOTA_MB`) → `413 QUOTA_EXCEEDED`; platform-wide media cap (`MEDIA_TOTAL_MAX_GB`, all users together) reached, or less than `MEDIA_MIN_FREE_GB` free on the media volume after the upload → `507 STORAGE_FULL` "Media storage is full; uploads are temporarily disabled" (checked before the body is streamed when already evident, and again atomically once the size is known) |
 | PATCH | /videos/:id | ✓ owner | body: any of `title, description, tags, visibility`; returns updated `{ video }` |
 | DELETE | /videos/:id | ✓ owner | `204`; deletes media through the storage adapter |
 | POST | /videos/:id/view | opt | `200 { counted: boolean }` — `counted` is true when this call counted a new view, false when the viewer's view was already counted in the current 6 h window (clients reconcile an optimistic increment with it). Counts a view deduped per viewer per 6 h (viewer key = userId, else server-derived hash of IP+UA — best-effort for anon). When authenticated, **always** upserts the watch-history row (`watchedAt = now`) — this is the single history write path. Counted views are buffered by the API replica and added to `viewCount` in batches every `VIEW_FLUSH_INTERVAL_MS` (default 5 s) and on graceful shutdown, so `viewCount` in any response may lag by that much (a crashed replica loses at most that interval's increments) |
@@ -170,7 +180,7 @@ owner routes (existence is not revealed).
 ### Authoring and synchronization
 | Method | Path | Auth | Body → Returns / notes |
 |---|---|---|---|
-| GET | /research/capabilities | researcher | `{ emailDelivery, pythonProjects, environments: { maxEnvironments, maxTotalBytes, maxEnvironmentBytes, dailyComputeSeconds } }` — `emailDelivery`: invitation email delivery configured; `pythonProjects`: the sandbox executor is configured and ready and — in production — its runtime proved kernel isolation (`insecureRuntime: false`) unless the operator set `ALLOW_INSECURE_EXECUTOR=true`; while it is false for that reason, project validation and environment builds answer `400 VALIDATION` and project arms fall back (reason `unavailable`) (there are no platform OpenRouter/YouTube keys) |
+| GET | /research/capabilities | researcher | `{ emailDelivery, pythonProjects, environments: { maxEnvironments, maxTotalBytes, maxEnvironmentBytes, dailyComputeSeconds }, platformVideos }` — `platformVideos`: there is a platform video the caller can build a study on (a public video, or one of the caller's own unlisted uploads; private videos never play in studies) — the builder offers "Videos on this platform" when it is true or uploads are enabled; `emailDelivery`: invitation email delivery configured; `pythonProjects`: the sandbox executor is configured and ready and — in production — its runtime proved kernel isolation (`insecureRuntime: false`) unless the operator set `ALLOW_INSECURE_EXECUTOR=true`; while it is false for that reason, project validation and environment builds answer `400 VALIDATION` and project arms fall back (reason `unavailable`) (there are no platform OpenRouter/YouTube keys) |
 | POST | /research/python-filters/validate | researcher | `{ stage: "pre" \| "algorithm" \| "post", source, samples[] }` → `{ valid, error?, results? }`; expects `pre_filter`, `score_candidate` or `post_filter` respectively; the recommender unreachable or answering malformed results → `503 PYTHON_RECOMMENDER_UNAVAILABLE` |
 | GET | /research/experiments/mine | researcher | `?limit&cursor` → `{ items: draftSummary[], nextCursor }`. A *draft summary* is the draft without the raw import fields `videoIds`, `interactions`, `metadata`, `userIds` (they can reach ~5 MB per experiment); it includes `researcherId` and `syncVersion`. The complete draft is `GET …/database` |
 | PUT | /research/experiments/:id/database | owner | `{ experiment, database }` → `{ syncVersion, status, createdAt, updatedAt, warnings }` — see [Saving a study](#saving-a-study) for the exact body (strict: any unknown or server-owned field is `400 VALIDATION`). Creates or replaces the definition and the researcher-imported tables; the arm and questionnaire rows are derived by the server. A save never changes the status of an existing experiment: `experiment.status` is required when the save creates it (`draft` or `published`; missing or `archived` → `400 VALIDATION`) and refused on a save of an existing one (`400 VALIDATION` "experiment.status: A save keeps the status of an existing experiment; change it with PATCH") — publishing, unpublishing and archiving are PATCH only, and `status` in the answer is the stored one. `experiment.syncVersion` must equal the stored value (0 for a new experiment): mismatch `409 CONFLICT`, code used by another experiment `409 CODE_TAKEN`, a structural change after data collection started or any save while a synthetic run is queued/running `409 EXPERIMENT_LOCKED` (see [Structural lock](#structural-lock)). Body ≤ 32 MiB (`413 PAYLOAD_TOO_LARGE` beyond; `503 SAVE_BUSY` + `retry-after` when too many large saves are parsed at once); authentication is checked before the body is read. Custom Python (filters, a function-mode arm) is validated by the recommender first: `400 VALIDATION` when invalid, `503 PYTHON_RECOMMENDER_UNAVAILABLE` when the recommender cannot be reached. `warnings[]` (`{ code, message }`, non-blocking): `GUESSABLE_PARTICIPANT_IDS` (see [Participant identity](#participant-identity)). Emails removed from `participantEmails` lose their invitation in the same save |
@@ -178,7 +188,7 @@ owner routes (existence is not revealed).
 | GET | /research/experiments/:id/tables/:table | owner | `?limit=1–500 (100)&cursor=` → `{ items, nextCursor, total }` for `table` ∈ `videos \| users \| interactions \| questionnaireResponses \| syntheticLlmCalls \| rankingEvents \| algorithms \| feedbackQuestions` (unknown table `400 VALIDATION`). A page holds at most `limit` rows **and** about 8 MiB of rows (at least one): pages of large rows — LLM calls keep prompts and answers of up to 200 000 characters each — are shorter than `limit`; follow `nextCursor` until it is `null`. Cursors (≤ 8 000 characters) are sealed and bound to the read they came from: the experiment (and its incarnation: an id deleted and created again does not match), the scope (the owner's tables or the [shared dataset](#published-algorithms-and-shared-datasets)), the table and the `source` filter — any other cursor is `400 VALIDATION` "Invalid cursor". Rows are the [table row shapes](#table-rows); keyset order: videos `(position, videoId)`, users `participantId`, interactions `interactionId`, questionnaire responses `(participantId, questionId)`, LLM calls `(createdAt, callId)`, ranking events newest first `(createdAt, id)`, algorithms `algorithmId`, questions `(position, questionId)`. `total` is the table's row count. `?source=imported\|runtime\|synthetic` (interactions only; any other table or value `400 VALIDATION`) reads the interactions of that source, newest first `(createdAt, interactionId)` descending — the order of the `(experimentId, source, createdAt DESC, interactionId DESC)` index; its cursors resume only that filtered view (another view's cursor `400`) and `total` counts the filtered rows |
 | GET | /research/experiments/:id/ranking-summary | owner | `{ total, firstAt, lastAt, groups: [{ algorithmId, source, outcome, reason, count, withWarnings, latencyMsTotal }], topWarnings: [{ message, count }] }` — every [ranking event](#ranking-events) of the experiment aggregated server-side (no row limit): one group per (arm, `source`, `outcome`, `reason`) with its event count, the events whose `warnings` list is not empty and the sum of `latencyMs` (average = `latencyMsTotal / count`), groups sorted by those four keys (code-point order); `firstAt`/`lastAt` the oldest/newest `createdAt` (ISO, `null` without events); `topWarnings` the five most frequent trimmed non-blank warning texts (occurrences over all events, most frequent first, ties by text). Rate limit as the tables endpoint |
 | GET | /research/experiments/:id/export | owner | `?format=csv\|json&table=<table>` → streamed attachment (`content-disposition: attachment; filename="<CODE>-<table>.<ext>"`, `cache-control: no-store`), read in keyset batches of at most 1 000 rows and about 8 MiB (at least one row) and written in chunks of about 1 MiB, so memory stays bounded whatever the rows hold. `format=json` + `table` → JSON array of rows; `format=json` without `table` → the whole study `{ experiment: <complete draft>, tables: { videos, users, interactions, questionnaireResponses, syntheticLlmCalls, rankingEvents, algorithms, feedbackQuestions } }`; `format=csv` requires `table` (`400` otherwise). `&source=imported\|runtime\|synthetic` (with `table=interactions` only, `400` otherwise) exports the interactions of that source in the filtered order of the tables endpoint (`filename="<CODE>-interactions-<source>.<ext>"`). CSV: UTF-8 BOM, header line, CRLF line ends, RFC 4180 quoting (cells with `,` `"` CR or LF are quoted, `"` doubled), cells starting with `=` `+` `-` `@` TAB or CR are prefixed with `'` (spreadsheet formula injection) |
-| PATCH | /research/experiments/:id | owner | `{ status?, shareData?, shareAlgorithm? }` (any other field → `400`) → `{ experiment: draftSummary }` (bumps `syncVersion`; raw import fields left out like `mine`). The only way to change the sharing flags (a save keeps them): `shareData` requires the resulting status to be `published` (`400` otherwise); `shareAlgorithm` also sets `shared` on the built-in and researcher arm rows The `shareData ⇒ published` rule is checked on the locked row, so concurrent PATCHes (archive + share) cannot both pass |
+| PATCH | /research/experiments/:id | owner | `{ status?, shareData?, shareAlgorithm? }` (any other field → `400`) → `{ experiment: draftSummary }` (bumps `syncVersion`; raw import fields left out like `mine`). The only way to change the sharing flags (a save keeps them): `shareData` requires the resulting status to be `published` (`400` otherwise); `shareAlgorithm` also sets `shared` on the built-in and researcher arm rows. **Publishing applies the draft's sharing choice**: a PATCH that makes a non-published study `published` without `shareData` sets `shareData` to the stored `shareDataOnPublish` (saved with the draft) in the same update, whichever client publishes; an explicit `shareData` wins. An explicit `shareData` on a study that stays published also becomes its `shareDataOnPublish` (the researcher's current choice); leaving `published` (unpublish, archive — which must withdraw a shared dataset with `shareData: false`) keeps the choice for the next publication. These rules and `shareData ⇒ published` are checked on the locked row, so concurrent PATCHes (archive + share) cannot both pass |
 | DELETE | /research/experiments/:id | owner | `204` |
 | POST | /research/experiments/:id/videos/enrich | owner | `{ force? = false, limit? 1–25 (25), youtubeApiKey? }` (any other field → `400`) → `{ summary: { scanned, enriched, partial, skipped, failed, remaining }, videos: [videoRow] }` where `videos` are the full rows (≤ 200) this call enriched plus rows another claimant finished while it waited. One bounded batch per request; `force: true` first re-marks every video for enrichment. When another claimant (the batch started by a save, the worker, another replica) holds the videos, the call waits for it (≤ 20 s) and `remaining` counts every video not enriched yet, including those in flight. Clients loop with `force: false` until `remaining === 0` or a batch makes no progress. Without the researcher's `youtubeApiKey` only public oEmbed fields are resolved |
 
@@ -271,20 +281,33 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   customPostFilterName, customPostFilterCode, trainBeforeStart,
   warmupInteractions, warmupVideoIds, warmupMinWatchSeconds, feedbackTypes,
   interactionDepth, recommendationLimit, endFormEnabled, questions,
-  syncVersion`. Server-owned and refused: `researcherId`, `syntheticRun*`,
+  shareDataOnPublish, syncVersion`. Server-owned and refused: `researcherId`, `syntheticRun*`,
   `participantCount`, `createdAt`/`updatedAt` (the server stamps `createdAt`
   once and `updatedAt` on every save; both are in the answer), and the
   sharing flags `shareData`/`shareAlgorithm` (PATCH only: a save keeps the
-  stored values, a new experiment starts unshared). Limits: `videoIds` ≤
+  stored values). `shareDataOnPublish` (boolean, default `false`) is the
+  draft's "Share data" choice: stored with the draft (never in the browser)
+  and applied to `shareData` when the study is published — by a publish PATCH
+  from any client, or at once by the save that creates a `published` study (a
+  new draft starts unshared). Owner drafts and summaries carry it; the
+  participant draft carries `false`. Limits: `videoIds` ≤
   1 000 000, `interactions` ≤ 2 000 000, `metadata` ≤ 1 500 000, `userIds` ≤
   500 000 characters; ≤ 50 personas with unique ids, `runCount` ≤ 100 each and
   ≤ 500 in total; ≤ 1 000 `questions` `{ id, text, type }` with unique ids. The
   raw import fields are optional: omitted on an existing experiment, the stored
-  value is kept. `datasetMode` is one of `existing` (the platform's own
-  videos), `videoIds` (imported video ids or URLs) or `interactions` (an
-  imported interaction log); `videoFormat` is `long` or `short` (frontend
+  value is kept. `datasetMode` is one of `existing` (a copy of a shared
+  dataset: the rows the save sends are the study's imports — the API also
+  takes any rows there, e.g. platform videos), `videoIds` (imported video ids
+  or URLs), `interactions` (an imported interaction log) or `platform` (videos
+  hosted on this platform: the draft's `videoIds` lists the picked platform
+  video ids, one `id | title` line each, and the video rows are
+  `{ videoId: <id>, source: "platform", sourceId: <id>, url: "/watch/<id>" }`
+  in that order); `videoFormat` is `long` or `short` (frontend
   `DATASET_MODES` / `VIDEO_FORMATS`, drift-tested; native enums in the
-  database). Any other value is `400 VALIDATION`.
+  database). Any other value is `400 VALIDATION`. The server stores the rows
+  a save sends whatever the mode; the mode tells the web app how to edit and
+  present them (a platform study plays its platform videos in the platform's
+  feed and watch pages, like a shared-dataset copy of platform videos).
 - `database` holds the researcher imports only, each table optional:
   `{ videos?, users?, interactions? }` (≤ 25 000 rows each, ids unique within a
   table — `400` otherwise). A table left out of the save of an existing
@@ -297,20 +320,26 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   from `experiment.questions` (positions 1…n); participant, answer, LLM-call and
   ranking rows are the server's. The row shapes carry no `experimentId`:
   - `videos[]`: `{ videoId, source, sourceId, title, url, providerUrl?,
-    thumbnailUrl?, datasetName?, position, playable }` plus the optional
+    thumbnailUrl?, datasetName?, position, playable, inDataset? }` plus the optional
     enrichment fields `description, channelTitle, publishedAt,
     durationSeconds, viewCount, likeCount, commentCount, tags, metadataJson
     ("" or JSON text), enrichmentStatus, enrichedAt, enrichmentError`. For a
     video id the experiment already has, only the researcher's fields are
-    written (`source, sourceId, url, datasetName, position`, and `title`,
+    written (`source, sourceId, url, datasetName, position, inDataset`, and `title`,
     `providerUrl`, `thumbnailUrl` while the stored row was never enriched —
     `enrichedAt` empty): `playable`, every enrichment field and, once enrichment
     wrote them, `title`, `providerUrl`, `thumbnailUrl` stay as stored
     (background enrichment writes them; a builder's copy can be stale), and an
     enrichment in flight is not interrupted. Enrichment fields are used
     for new video ids only (e.g. a study built on a shared dataset); new videos
-    are enriched in the background after the save. Videos no longer listed
-    are deleted.
+    are enriched in the background after the save (a `platform` row from the
+    platform's own catalog: title, thumbnail, duration, channel, counts, tags;
+    a deleted or private platform video is noted in `enrichmentError` and served
+    `playable: false` to participants while it stays so). Videos no longer listed
+    are deleted. `inDataset` (default `true`) is the video's membership of
+    the study's dataset: `false` for a video the study has only because its
+    warm-up or training list names it, so the web app drops it when the list
+    stops naming it — while a dataset video that a list also names stays.
   - `users[]` (imported participants, stored with `source: "imported"`):
     `{ userId (1–500 characters, no surrounding whitespace), profile?,
     algorithmId?, assignmentSource?: "manual" | "unassigned", joinedAt? }`.
@@ -351,7 +380,7 @@ algorithm versions, custom algorithm/filter code and names, filter methods,
 project files, environment), the video list (ids in position order), the
 imported participants (id → arm) or the imported interactions (ids) — nor
 the **content** of the imports: a provided video row whose `source`,
-`sourceId`, `url`, `datasetName`, `position` (or, while enrichment has not
+`sourceId`, `url`, `datasetName`, `position`, `inDataset` (or, while enrichment has not
 written them, `title`, `providerUrl`, `thumbnailUrl`) differ, an unbound
 imported participant whose `profile`, `assignmentSource` or `joinedAt` differ
 (a claimed row is the participant's: only its id and arm are compared), an
@@ -381,7 +410,7 @@ are never deleted by a save.
 
 #### Table rows
 Owner rows (tables endpoint, exports):
-- `videos`: `{ experimentId, videoId, source, sourceId, title, url, providerUrl, thumbnailUrl, description, channelTitle, publishedAt, durationSeconds, viewCount, likeCount, commentCount, tags, metadataJson, enrichmentStatus, enrichedAt, enrichmentError, datasetName, position, playable }` (summaries omit `metadataJson`)
+- `videos`: `{ experimentId, videoId, source, sourceId, title, url, providerUrl, thumbnailUrl, description, channelTitle, publishedAt, durationSeconds, viewCount, likeCount, commentCount, tags, metadataJson, enrichmentStatus, enrichedAt, enrichmentError, datasetName, position, playable, inDataset }` (summaries omit `metadataJson`; participant video rows are the allow-list of `GET …/code/:code`, without `inDataset`)
 - `users`: `{ experimentId, userId, externalId, source, profile, contactAgain, algorithmId, assignmentSource, joinedAt, skippedVideoCount }` — `source` ∈ `imported | open | invited | owner | synthetic`; `skippedVideoCount` (read-only, computed) = the distinct study videos the participant reported `video_unavailable` (see [Completion](#completion): owners can exclude participants who skipped a lot)
 - `interactions`: `{ experimentId, interactionId, userId, videoId, eventType, rating, liked, watchTimeMs, algorithmId, rank, recommendationSetId, recommendedVideoIds, recommendationLatencyMs, textFeedback, createdAt, source, metadata }` — `source` ∈ `imported` (researcher import) `| runtime` (a participant's event) `| synthetic` (a persona run); `videoId` and the `|`-separated `recommendedVideoIds` are [video ids](#video-ids)
 - `questionnaireResponses`: `{ experimentId, participantId, questionId, questionText, questionType, answerText, answerValue, submissionId, submittedAt }`
@@ -627,10 +656,16 @@ accepted invitation, so a removed invitee loses access at once. Email
 identities are study-specific opaque participant IDs; raw emails and tokens
 never appear in participant or public-dataset responses.
 
-Emails are sent from the platform (`EMAIL_FROM`) with the fixed subject
-"You're invited to a research study" (subject and body are English whatever the
-study language; the link carries the language); the only researcher-controlled text is
-the study name, quoted in the body (HTML-escaped) — no researcher display name.
+Emails are sent from the platform (`EMAIL_FROM`) in the study's
+`participantLanguage`, with a subject fixed per language that never names the
+study — en "You're invited to a research study", fr "Invitation à participer à
+une étude de recherche", nl "Uitnodiging voor een wetenschappelijk onderzoek",
+de "Einladung zur Teilnahme an einer wissenschaftlichen Studie" — and a body
+in the same language (plain text and HTML, `<div lang="…">`; the link also
+carries the language). The only researcher-controlled text is the study name
+(one line, ≤ 200 characters), quoted in the body with the language's
+quotation marks (HTML-escaped) — no researcher display name
+(`backend/src/modules/research/invitation-email.ts`).
 Each researcher may hand at most `RESEARCH_MAX_INVITATION_EMAILS_PER_DAY`
 (default 500) emails to the provider per UTC day (re-sends count; links
 returned without delivery do not).
@@ -899,7 +934,8 @@ client stops reading Python responses after 2 MiB.
   Fastify trusts forwarded headers only from the proxy addresses listed in
   `TRUST_PROXY`.
 - Status codes: validation `400 VALIDATION` · auth `401 UNAUTHORIZED` ·
-  ownership/CSRF `403 FORBIDDEN` · missing-or-private `404 NOT_FOUND` ·
+  ownership/CSRF `403 FORBIDDEN` · uploads disabled on this server
+  `403 UPLOADS_DISABLED` · missing-or-private `404 NOT_FOUND` ·
   conflicts `409 CONFLICT` (plus `CODE_TAKEN`, `EXPERIMENT_LOCKED`,
   `SYNTHETIC_RESULTS_EXIST`, `SYNTHETIC_RUN_ACTIVE`, `ENVIRONMENT_QUOTA_EXCEEDED`,
   `ENVIRONMENT_IN_USE`, `COMPUTE_QUOTA_EXCEEDED`, `QUESTIONNAIRE_ALREADY_SUBMITTED`,

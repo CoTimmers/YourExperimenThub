@@ -52,7 +52,9 @@ export default function TrainingSelectionStep({
             onChange={(event) => setTrainingVideoIds(event.currentTarget.value)}
             placeholder={datasetMode === 'existing'
               ? 'Video ID from the selected dataset, one per line'
-              : 'YouTube ID, YouTube URL, or direct video URL, one per line'}
+              : datasetMode === 'platform'
+                ? 'Picked video ID (shown in step 2), YouTube ID or URL, or direct video URL, one per line'
+                : 'YouTube ID, YouTube URL, or direct video URL, one per line'}
           />
           <span className="muted">
             {trainingVideoCount} video{trainingVideoCount === 1 ? '' : 's'} configured.

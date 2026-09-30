@@ -57,7 +57,7 @@ describe('research save contract', () => {
 
   it('takes only the canonical dataset modes and video formats (the web app opens nothing else)', async () => {
     for (const [field, value] of [
-      ['datasetMode', 'platform'],
+      ['datasetMode', 'shared'],
       ['datasetMode', 'imported'],
       ['datasetMode', ''],
       ['videoFormat', 'medium'],
@@ -70,7 +70,7 @@ describe('research save contract', () => {
       expect(refused.json().error.message).toContain(`experiment.${field}`);
       expect(await prisma.researchExperiment.findUnique({ where: { id: draft.id } })).toBeNull();
     }
-    for (const datasetMode of ['existing', 'videoIds', 'interactions'] as const) {
+    for (const datasetMode of ['existing', 'videoIds', 'interactions', 'platform'] as const) {
       for (const videoFormat of ['long', 'short'] as const) {
         const draft = experimentDraft({ datasetMode, videoFormat });
         const saved = await putExperiment(app, owner, draft);
@@ -109,6 +109,109 @@ describe('research save contract', () => {
       .toEqual([false]);
     // Sharing still requires a published study.
     expect((await patch(study.id, { status: 'draft' })).statusCode).toBe(400);
+  });
+
+  it('saves the draft\'s sharing choice and applies it when the study is published, from any client', async () => {
+    const shared = (id: string) => stored(id).then((row) => [row.status, row.shareData, row.shareDataOnPublish]);
+    // A draft stores the choice; it does not share yet.
+    const { draft } = await createExperiment(app, owner, { shareDataOnPublish: true });
+    expect(await shared(draft.id)).toEqual(['draft', false, true]);
+    const read = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/database`, headers: owner.headers });
+    expect(read.json().experiment).toMatchObject({ shareData: false, shareDataOnPublish: true });
+    // A later save changes the choice like any draft field.
+    const off = await putExperiment(app, owner, { ...draft, shareDataOnPublish: false });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(await shared(draft.id)).toEqual(['draft', false, false]);
+    const on = await putExperiment(app, owner, { ...draft, syncVersion: 2, shareDataOnPublish: true });
+    expect(on.statusCode, on.body).toBe(200);
+
+    // Publishing (a bare status PATCH, e.g. from another browser) applies the choice in the same update.
+    const published = await patch(draft.id, { status: 'published' });
+    expect(published.statusCode, published.body).toBe(200);
+    expect(published.json().experiment).toMatchObject({ status: 'published', shareData: true, shareDataOnPublish: true });
+    expect(await shared(draft.id)).toEqual(['published', true, true]);
+    const library = await app.inject({ method: 'GET', url: '/api/v1/research/shared-datasets', headers: owner.headers });
+    expect(library.json().items.map((item: { id: string }) => item.id)).toContain(draft.id);
+
+    // Unpublishing withdraws the dataset but keeps the choice; publishing again re-applies it.
+    expect((await patch(draft.id, { status: 'draft', shareData: false })).statusCode).toBe(200);
+    expect(await shared(draft.id)).toEqual(['draft', false, true]);
+    expect((await patch(draft.id, { status: 'published' })).statusCode).toBe(200);
+    expect(await shared(draft.id)).toEqual(['published', true, true]);
+
+    // An explicit choice on a published study wins and becomes the study's choice.
+    expect((await patch(draft.id, { shareData: false })).statusCode).toBe(200);
+    expect(await shared(draft.id)).toEqual(['published', false, false]);
+    expect((await patch(draft.id, { status: 'draft' })).statusCode).toBe(200);
+    expect((await patch(draft.id, { status: 'published' })).statusCode).toBe(200);
+    expect(await shared(draft.id)).toEqual(['published', false, false]);
+    // An explicit value in the publishing PATCH wins over the stored choice.
+    const { draft: other } = await createExperiment(app, owner, { shareDataOnPublish: true });
+    expect((await patch(other.id, { status: 'published', shareData: false })).statusCode).toBe(200);
+    expect(await shared(other.id)).toEqual(['published', false, false]);
+    // Re-publishing a published study changes nothing.
+    expect((await patch(other.id, { status: 'published' })).statusCode).toBe(200);
+    expect(await shared(other.id)).toEqual(['published', false, false]);
+
+    // A study created published applies the choice at once; a draft never shares.
+    const { draft: direct } = await createExperiment(app, owner, { status: 'published', shareDataOnPublish: true });
+    expect(await shared(direct.id)).toEqual(['published', true, true]);
+    // Archiving a shared study still needs the explicit withdrawal.
+    expect((await patch(direct.id, { status: 'archived' })).statusCode).toBe(400);
+    expect((await patch(direct.id, { status: 'archived', shareData: false })).statusCode).toBe(200);
+    expect(await shared(direct.id)).toEqual(['archived', false, true]);
+    // Restoring an archived study as a draft does not share it.
+    expect((await patch(direct.id, { status: 'draft' })).statusCode).toBe(200);
+    expect(await shared(direct.id)).toEqual(['draft', false, true]);
+
+    // Participants never see the choice.
+    const participantView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${direct.code}` });
+    expect(participantView.statusCode).toBe(404);
+    const { draft: open } = await createExperiment(app, owner, { status: 'published', shareDataOnPublish: true });
+    const payload = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${open.code}`, headers: owner.headers });
+    expect(payload.json().experiment).toMatchObject({ shareData: false, shareDataOnPublish: false });
+  });
+
+  it('stores whether a video belongs to the dataset (inDataset) and locks it with the other video fields', async () => {
+    const { draft } = await createExperiment(app, owner, { status: 'published' }, {
+      videos: [
+        videoRow('placeholder', 'video-1', { position: 1 }),
+        videoRow('placeholder', 'warmup-only', { position: 2, inDataset: false }),
+      ],
+    });
+    const rows = await prisma.researchExperimentVideo.findMany({ where: { experimentId: draft.id }, orderBy: { position: 'asc' } });
+    expect(rows.map((row) => [row.videoId, row.inDataset])).toEqual([['video-1', true], ['warmup-only', false]]);
+    const table = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/tables/videos`, headers: owner.headers });
+    expect(table.json().items.map((row: { videoId: string; inDataset: boolean }) => [row.videoId, row.inDataset]))
+      .toEqual([['video-1', true], ['warmup-only', false]]);
+    const summary = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/database`, headers: owner.headers });
+    expect(summary.json().database.videos.map((row: { inDataset: boolean }) => row.inDataset)).toEqual([true, false]);
+    const csv = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/export?format=csv&table=videos`, headers: owner.headers });
+    expect(csv.body.split('\r\n')[0]).toMatch(/,playable,inDataset$/);
+    // Participants do not get it (their video rows are an allow-list).
+    const participantView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${draft.code}` });
+    expect(participantView.json().database.videos[0]).not.toHaveProperty('inDataset');
+
+    // Once collection started, flipping it is a content change of the imports.
+    const participant = await createTestUser({ accountType: 'participant' });
+    expect((await app.inject({
+      method: 'POST', url: `/api/v1/research/experiments/${draft.id}/assignment`, headers: participant.headers, payload: {},
+    })).statusCode).toBe(200);
+    const flipped = await putExperiment(app, owner, draft, experimentDatabase(draft, {
+      videos: [
+        videoRow('placeholder', 'video-1', { position: 1 }),
+        videoRow('placeholder', 'warmup-only', { position: 2, inDataset: true }),
+      ],
+    }));
+    expect(flipped.statusCode).toBe(409);
+    expect(flipped.json().error.message).toContain('dataset membership');
+    const same = await putExperiment(app, owner, draft, experimentDatabase(draft, {
+      videos: [
+        videoRow('placeholder', 'video-1', { position: 1 }),
+        videoRow('placeholder', 'warmup-only', { position: 2, inDataset: false }),
+      ],
+    }));
+    expect(same.statusCode, same.body).toBe(200);
   });
 
   it('keeps "shared ⇒ published" under concurrent PATCHes (REVIEW-1B risk 4)', async () => {

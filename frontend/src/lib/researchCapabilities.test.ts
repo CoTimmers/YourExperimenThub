@@ -33,11 +33,14 @@ describe('normalizeResearchCapabilities', () => {
       emailDelivery: true,
       pythonProjects: true,
       environments: { maxEnvironments: 3, maxTotalBytes: 1_073_741_824, maxEnvironmentBytes: 524_288_000, dailyComputeSeconds: 7_200 },
+      platformVideos: true,
     })).toEqual({
       emailDelivery: true,
       pythonProjects: true,
       environments: { maxEnvironments: 3, maxTotalBytes: 1_073_741_824, maxEnvironmentBytes: 524_288_000, dailyComputeSeconds: 7_200 },
+      platformVideos: true,
     })
+    expect(normalizeResearchCapabilities({ platformVideos: 'true' }).platformVideos).toBe(false)
     expect(normalizeResearchCapabilities({ pythonProjects: true, environments: { maxEnvironments: -1, dailyComputeSeconds: 'x' } }).environments)
       .toEqual({ maxEnvironments: 0, maxTotalBytes: 0, maxEnvironmentBytes: 0, dailyComputeSeconds: 0 })
   })

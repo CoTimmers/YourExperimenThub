@@ -509,9 +509,14 @@ export default function StudioPage() {
       <style>{STUDIO_CSS}</style>
       <div className="studio-head">
         <h1 className="studio-title">Channel content</h1>
-        <Link to="/researcher/experiments/new" className="btn btn-primary">
-          Create experiment
-        </Link>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Link to="/upload" className="btn btn-primary">
+            Upload video
+          </Link>
+          <Link to="/researcher/experiments/new" className="btn">
+            Create experiment
+          </Link>
+        </div>
       </div>
 
       {error !== null && videos === null ? (
@@ -527,10 +532,10 @@ export default function StudioPage() {
       ) : videos !== null && videos.length === 0 ? (
         <EmptyState
           title="No videos yet"
-          message="Videos from configured datasets will show up here after they are connected to experiments."
+          message="Videos you upload appear here. Public and unlisted uploads can be used in your studies (Create experiment → Videos on this platform)."
           action={
-            <Link to="/researcher/experiments/new" className="btn btn-primary">
-              Create experiment
+            <Link to="/upload" className="btn btn-primary">
+              Upload video
             </Link>
           }
         />

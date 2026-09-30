@@ -196,6 +196,10 @@ services:
       # Required, >= 32 chars, no default — generate with: openssl rand -hex 48
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required in .env — generate one with openssl rand -hex 48}
       UPLOAD_DIR: /app/uploads
+      # Video uploads are off unless enabled: POST /videos answers 403
+      # UPLOADS_DISABLED and the web app hides Upload and Studio; stored
+      # videos stay playable. The limits below apply once they are on.
+      VIDEO_UPLOADS_ENABLED: ${VIDEO_UPLOADS_ENABLED:-false}
       # Uploads. Above 500 MB, also raise client_max_body_size in
       # infra/nginx.conf (MAX_UPLOAD_MB + ~20 MB of multipart framing).
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-500}

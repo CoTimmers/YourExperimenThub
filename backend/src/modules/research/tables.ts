@@ -491,7 +491,7 @@ export const OWNER_TABLE_COLUMNS: Record<ResearchTable, readonly string[]> = {
   videos: [
     'experimentId', 'videoId', 'source', 'sourceId', 'title', 'url', 'providerUrl', 'thumbnailUrl', 'description',
     'channelTitle', 'publishedAt', 'durationSeconds', 'viewCount', 'likeCount', 'commentCount', 'tags', 'metadataJson',
-    'enrichmentStatus', 'enrichedAt', 'enrichmentError', 'datasetName', 'position', 'playable',
+    'enrichmentStatus', 'enrichedAt', 'enrichmentError', 'datasetName', 'position', 'playable', 'inDataset',
   ],
   users: [
     'experimentId', 'userId', 'externalId', 'source', 'profile', 'contactAgain', 'algorithmId', 'assignmentSource', 'joinedAt',

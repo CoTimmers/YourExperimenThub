@@ -342,6 +342,8 @@ describe('synthetic run routes and lease', () => {
         maxEnvironmentBytes: config.RESEARCH_MAX_ENVIRONMENT_MB * 1024 * 1024,
         dailyComputeSeconds: config.RESEARCH_DAILY_COMPUTE_SECONDS,
       },
+      // No platform video exists in this file's database.
+      platformVideos: false,
     });
 
     const researcherRun = await start(draft.id, { openRouterApiKey: 'sk-researcher' });

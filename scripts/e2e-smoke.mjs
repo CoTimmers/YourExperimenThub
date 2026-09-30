@@ -2,10 +2,16 @@
 // YourExperimenThub end-to-end smoke test — plain Node (>= 20), zero deps.
 //
 // Exercises the REAL stack over HTTP through the nginx ingress:
-//   registration-options -> register -> login -> upload mp4 -> fetch video
-//   -> Range-stream (206) -> comment -> like -> subscribe (from a 2nd user)
-//   -> view counting ({ counted }) -> search -> refresh (HttpOnly cookie +
-//   CSRF header) -> logout.
+//   capabilities -> registration-options -> register -> login -> upload mp4
+//   -> fetch video -> Range-stream (206) -> comment -> like -> subscribe
+//   (from a 2nd user) -> view counting ({ counted }) -> search -> refresh
+//   (HttpOnly cookie + CSRF header) -> logout.
+//
+// Video uploads are off unless the server sets VIDEO_UPLOADS_ENABLED=true.
+// On such a server the script checks that an upload is refused (403
+// UPLOADS_DISABLED) and skips the media steps; EXPECT_VIDEO_UPLOADS=true (or
+// false) makes the run fail when the server's switch is not the expected one
+// (CI sets true, so the media journey is never skipped silently).
 //
 // Usage:
 //   docker compose up -d --build          # or any running deployment
@@ -33,6 +39,7 @@ import { join } from 'node:path';
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
+const EXPECT_VIDEO_UPLOADS = (process.env.EXPECT_VIDEO_UPLOADS ?? '').trim().toLowerCase();
 const REFRESH_COOKIE = 'yeh_refresh';
 const SESSION_HEADERS = { 'x-yeh-session': '1' };
 
@@ -47,6 +54,7 @@ const TINY_MP4_BASE64 =
 
 const green = (s) => `\x1b[32m${s}\x1b[0m`;
 const red = (s) => `\x1b[31m${s}\x1b[0m`;
+const yellow = (s) => `\x1b[33m${s}\x1b[0m`;
 const dim = (s) => `\x1b[2m${s}\x1b[0m`;
 
 let failures = 0;
@@ -177,6 +185,19 @@ async function main() {
   const uniq = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const title = `Smoke test video ${uniq}`;
 
+  const uploadsEnabled = await step('GET /capabilities says whether this server accepts video uploads', async () => {
+    const { res, json } = await api('GET', '/api/v1/capabilities');
+    expectStatus(res, json, 200, 'capabilities');
+    assert(typeof json?.videoUploads === 'boolean', `capabilities: videoUploads must be a boolean, got ${JSON.stringify(json)}`);
+    if (EXPECT_VIDEO_UPLOADS === 'true' || EXPECT_VIDEO_UPLOADS === 'false') {
+      assert(
+        String(json.videoUploads) === EXPECT_VIDEO_UPLOADS,
+        `EXPECT_VIDEO_UPLOADS=${EXPECT_VIDEO_UPLOADS} but the server reports videoUploads=${json.videoUploads} (VIDEO_UPLOADS_ENABLED on the api service)`,
+      );
+    }
+    return json.videoUploads;
+  });
+
   await step('GET /auth/registration-options reports the researcher sign-up mode', async () => {
     const { res, json } = await api('GET', '/api/v1/auth/registration-options');
     expectStatus(res, json, 200, 'registration-options');
@@ -206,63 +227,75 @@ async function main() {
     alice.cookie = sessionCookieFrom(setCookies, 'login');
   });
 
-  const mp4 = await makeTinyMp4();
-  let video;
-  try {
-    video = await step(`upload tiny mp4 (${mp4.source}, ${mp4.bytes.length} bytes)`, async () => {
+  let video = null;
+  if (!uploadsEnabled) {
+    await step('an upload is refused with 403 UPLOADS_DISABLED before the body is read', async () => {
       const form = new FormData();
       form.append('title', title);
-      form.append('description', 'Uploaded by scripts/e2e-smoke.mjs');
-      form.append('tags', 'smoke,e2e');
-      form.append('visibility', 'public');
-      form.append('file', new Blob([mp4.bytes], { type: 'video/mp4' }), 'smoke.mp4');
+      form.append('file', new Blob([Buffer.from(TINY_MP4_BASE64, 'base64')], { type: 'video/mp4' }), 'smoke.mp4');
       const { res, json } = await api('POST', '/api/v1/videos', { token: alice.token, body: form });
-      expectStatus(res, json, 201, 'upload');
-      assert(json?.video?.id, 'upload: missing video.id');
-      return json.video;
+      expectStatus(res, json, 403, 'upload on a server without uploads');
+      assert(json?.error?.code === 'UPLOADS_DISABLED', `expected UPLOADS_DISABLED, got ${json?.error?.code}`);
     });
-  } finally {
-    await mp4.cleanup().catch(() => {});
-  }
-
-  video = await step('poll GET /videos/:id until available', async () => {
-    let lastStatus = 0;
-    for (let attempt = 0; attempt < 15; attempt++) {
-      const { res, json } = await api('GET', `/api/v1/videos/${video.id}`, { token: alice.token });
-      lastStatus = res.status;
-      if (res.status === 200 && json?.video?.streamUrl) return json.video;
-      await new Promise((r) => setTimeout(r, 1000));
+    console.log(`${yellow('SKIP')}  upload, stream, comment, like, view and search steps: this server has video uploads disabled (VIDEO_UPLOADS_ENABLED)`);
+  } else {
+    const mp4 = await makeTinyMp4();
+    try {
+      video = await step(`upload tiny mp4 (${mp4.source}, ${mp4.bytes.length} bytes)`, async () => {
+        const form = new FormData();
+        form.append('title', title);
+        form.append('description', 'Uploaded by scripts/e2e-smoke.mjs');
+        form.append('tags', 'smoke,e2e');
+        form.append('visibility', 'public');
+        form.append('file', new Blob([mp4.bytes], { type: 'video/mp4' }), 'smoke.mp4');
+        const { res, json } = await api('POST', '/api/v1/videos', { token: alice.token, body: form });
+        expectStatus(res, json, 201, 'upload');
+        assert(json?.video?.id, 'upload: missing video.id');
+        return json.video;
+      });
+    } finally {
+      await mp4.cleanup().catch(() => {});
     }
-    throw new Error(`video never became available (last status ${lastStatus})`);
-  });
 
-  await step('byte-range request on the stream returns 206', async () => {
-    const streamUrl = video.streamUrl.startsWith('http') ? video.streamUrl : `${BASE_URL}${video.streamUrl}`;
-    const res = await fetch(streamUrl, { headers: { range: 'bytes=0-99' } });
-    await res.arrayBuffer();
-    assert(res.status === 206, `expected 206 Partial Content, got ${res.status}`);
-    assert(res.headers.get('content-range')?.startsWith('bytes 0-99/'),
-      `bad Content-Range: ${res.headers.get('content-range')}`);
-  });
-
-  await step('post a comment', async () => {
-    const { res, json } = await api('POST', `/api/v1/videos/${video.id}/comments`, {
-      token: alice.token,
-      body: { text: `Smoke comment ${uniq}` },
+    video = await step('poll GET /videos/:id until available', async () => {
+      let lastStatus = 0;
+      for (let attempt = 0; attempt < 15; attempt++) {
+        const { res, json } = await api('GET', `/api/v1/videos/${video.id}`, { token: alice.token });
+        lastStatus = res.status;
+        if (res.status === 200 && json?.video?.streamUrl) return json.video;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      throw new Error(`video never became available (last status ${lastStatus})`);
     });
-    expectStatus(res, json, 201, 'comment');
-    assert(json?.comment?.id, 'comment: missing comment.id');
-  });
 
-  await step('like the video', async () => {
-    const { res, json } = await api('PUT', `/api/v1/videos/${video.id}/reaction`, {
-      token: alice.token,
-      body: { type: 'like' },
+    await step('byte-range request on the stream returns 206', async () => {
+      const streamUrl = video.streamUrl.startsWith('http') ? video.streamUrl : `${BASE_URL}${video.streamUrl}`;
+      const res = await fetch(streamUrl, { headers: { range: 'bytes=0-99' } });
+      await res.arrayBuffer();
+      assert(res.status === 206, `expected 206 Partial Content, got ${res.status}`);
+      assert(res.headers.get('content-range')?.startsWith('bytes 0-99/'),
+        `bad Content-Range: ${res.headers.get('content-range')}`);
     });
-    expectStatus(res, json, 200, 'reaction');
-    assert(json?.myReaction === 'like', `expected myReaction "like", got ${json?.myReaction}`);
-    assert(json?.likeCount >= 1, `expected likeCount >= 1, got ${json?.likeCount}`);
-  });
+
+    await step('post a comment', async () => {
+      const { res, json } = await api('POST', `/api/v1/videos/${video.id}/comments`, {
+        token: alice.token,
+        body: { text: `Smoke comment ${uniq}` },
+      });
+      expectStatus(res, json, 201, 'comment');
+      assert(json?.comment?.id, 'comment: missing comment.id');
+    });
+
+    await step('like the video', async () => {
+      const { res, json } = await api('PUT', `/api/v1/videos/${video.id}/reaction`, {
+        token: alice.token,
+        body: { type: 'like' },
+      });
+      expectStatus(res, json, 200, 'reaction');
+      assert(json?.myReaction === 'like', `expected myReaction "like", got ${json?.myReaction}`);
+      assert(json?.likeCount >= 1, `expected likeCount >= 1, got ${json?.likeCount}`);
+    });
+  }
 
   const bob = await step('register user 2 (subscriber)', () => registerUser('b'));
 
@@ -276,7 +309,7 @@ async function main() {
     assert(json?.subscriberCount >= 1, `expected subscriberCount >= 1, got ${json?.subscriberCount}`);
   });
 
-  await step('view counting answers { counted } (true once per viewer and 6 h window)', async () => {
+  if (video) await step('view counting answers { counted } (true once per viewer and 6 h window)', async () => {
     const first = await api('POST', `/api/v1/videos/${video.id}/view`, { token: bob.token });
     expectStatus(first.res, first.json, 200, 'first view');
     assert(first.json?.counted === true, `first view: expected counted true, got ${JSON.stringify(first.json)}`);
@@ -285,7 +318,7 @@ async function main() {
     assert(repeat.json?.counted === false, `repeated view: expected counted false, got ${JSON.stringify(repeat.json)}`);
   });
 
-  await step('search finds the uploaded title', async () => {
+  if (video) await step('search finds the uploaded title', async () => {
     const { res, json } = await api('GET', `/api/v1/videos/search?q=${encodeURIComponent(uniq)}`);
     expectStatus(res, json, 200, 'search');
     assert(Array.isArray(json?.items), 'search: missing items array');

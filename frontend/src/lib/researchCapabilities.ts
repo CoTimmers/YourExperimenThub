@@ -5,7 +5,8 @@
  * with the request that uses them and never stored. `GET /research/capabilities`
  * reports the operator-provided email delivery and, since contract P5, whether
  * the sandbox executor for Python projects is configured and ready together
- * with the per-researcher environment quotas. Pure; no network here.
+ * with the per-researcher environment quotas, and whether a platform video
+ * can be picked for a study. Pure; no network here.
  */
 export interface ResearchEnvironmentQuotas {
   maxEnvironments: number
@@ -20,12 +21,19 @@ export interface ResearchCapabilities {
   /** Full Python projects can be validated and ranked in gVisor sandboxes (executor configured and ready). */
   pythonProjects: boolean
   environments: ResearchEnvironmentQuotas
+  /**
+   * There is a platform video this researcher can build a study on (a public
+   * one, or one of their own unlisted uploads). With uploads enabled
+   * (`GET /capabilities`) the builder offers "Videos on this platform" anyway.
+   */
+  platformVideos: boolean
 }
 
 export const DEFAULT_RESEARCH_CAPABILITIES: ResearchCapabilities = {
   emailDelivery: false,
   pythonProjects: false,
   environments: { maxEnvironments: 0, maxTotalBytes: 0, maxEnvironmentBytes: 0, dailyComputeSeconds: 0 },
+  platformVideos: false,
 }
 
 function nonNegativeNumber(value: unknown): number {
@@ -52,6 +60,7 @@ export function normalizeResearchCapabilities(value: unknown): ResearchCapabilit
       maxEnvironmentBytes: nonNegativeNumber(quotas.maxEnvironmentBytes),
       dailyComputeSeconds: nonNegativeNumber(quotas.dailyComputeSeconds),
     },
+    platformVideos: candidate.platformVideos === true,
   }
 }
 

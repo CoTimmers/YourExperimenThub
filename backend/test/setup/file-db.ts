@@ -15,6 +15,11 @@ await withAdminClient(adminUrl, (client) =>
 );
 process.env.DATABASE_URL = databaseUrl(adminUrl, database);
 process.env.UPLOAD_DIR ??= uploadDir;
+// Uploads are off by default (VIDEO_UPLOADS_ENABLED); most suites upload
+// fixtures through POST /videos, so they run with uploads on. The default
+// and the disabled server are covered by uploads-disabled.test.ts, which
+// removes the variable before it imports the app.
+process.env.VIDEO_UPLOADS_ENABLED ??= 'true';
 
 // Registered first, so it runs after every afterAll of the test file itself
 // (vitest's default "stack" hook order).

@@ -202,6 +202,10 @@ export default function ExperimentTable({
               {experiment.feedbackTypes.map((type) => <span key={type}>{feedbackLabel(type)}</span>)}
             </div>
             {experiment.shareData && <div className="dash-share-note">Shared in library</div>}
+            {/* The draft's saved choice, applied by the server when the study is published (from any browser). */}
+            {!experiment.shareData && experiment.shareDataOnPublish && experiment.status !== 'published' && (
+              <div className="dash-share-note">Shared when published</div>
+            )}
           </td>
           <td>
             <div>{formatDate(experiment.updatedAt)}</div>

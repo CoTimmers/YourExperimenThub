@@ -29,7 +29,8 @@ development and tests, a Docker Compose stack in production.
   Participants get a generated `participant_…` handle and the neutral name
   "Participant" and have no public channel, so a study id never becomes a
   public identity.
-- **Videos** — mp4/webm uploads by researcher accounts (streamed, size +
+- **Videos** — mp4/webm uploads by researcher accounts, **off by default**
+  (`VIDEO_UPLOADS_ENABLED=true` turns them on; streamed, size +
   magic-byte checked, per-user quota, platform-wide cap and free-disk floor),
   ffmpeg thumbnail + duration extraction, HTTP Range streaming, deduplicated
   and batched view counting, like/dislike, public / unlisted / private
@@ -39,12 +40,14 @@ development and tests, a Docker Compose stack in production.
   video owner), Top/Newest sort.
 - **Experiment builder** — researcher/participant entry point, private
   researcher dashboard, experiment drafts, generated participant codes,
-  dataset import choices, baseline/custom algorithm configuration, synthetic
+  dataset choices (shared datasets, videos hosted on the platform, imported
+  video ids, imported interaction logs), baseline/custom algorithm configuration, synthetic
   user settings, optional pre-ranking candidate filters and post-ranking
   re-rankers (including isolated researcher-defined Python methods with live
   validation and sample previews), feedback signals, interaction depth, end questionnaire, preview
   mode, experiment deletion, JSON/schema exports, and data/algorithm sharing
-  toggles.
+  toggles (a draft's "Share data" choice is saved with it and applied when it
+  is published, from any browser).
 - **Python projects** (optional executor) — multi-file Python with classes,
   pandas / scipy / scikit-learn, and the researcher's own pinned packages,
   executed in gVisor sandboxes with a validation console (stage, traceback,
@@ -116,7 +119,12 @@ or a participant. With `--seed`, log in using
 **demo1@example.com … demo8@example.com**, password **password123**.
 
 To start from an empty database, omit `--seed` and register your first account
-in the app. See [CONTRIBUTING.md](CONTRIBUTING.md) for manual component commands,
+in the app. Development accepts video uploads (researcher account menu →
+Upload video; the development `backend/.env` sets `VIDEO_UPLOADS_ENABLED=true`,
+and `scripts/dev.sh` turns them on when an older `backend/.env` does not say),
+whereas a deployment does not unless configured (see
+[Production deployment](#production-deployment-docker-compose)). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for manual component commands,
 common change paths, and troubleshooting.
 
 The researcher workspace keeps a local working copy for responsive editing and
@@ -178,7 +186,9 @@ bypassing a researcher's configured method.
 **Optional participant integrations**
 
 - Email invitation delivery uses Resend. Set `PUBLIC_APP_URL`,
-  `RESEND_API_KEY`, and a verified `EMAIL_FROM`. Emails are sent in the
+  `RESEND_API_KEY`, and a verified `EMAIL_FROM`. The email (subject and
+  body) is written in the study's participant language (English, French,
+  Dutch or German). Emails are sent in the
   background after the request returns; the dashboard shows each invitation's
   delivery status and can re-send pending ones. Every newly issued link is also
   returned to the researcher once, so it can be distributed manually (and it is
@@ -266,6 +276,21 @@ node scripts/e2e-smoke.mjs
 node scripts/e2e-research-algorithm.mjs http://localhost:8080
 ```
 
+**Video uploads are off by default.** A fresh deployment accepts no uploads:
+`POST /api/v1/videos` answers `403 UPLOADS_DISABLED`, the web app hides
+Upload and Studio, and researchers build studies on imported YouTube or
+direct-URL videos, shared datasets, or videos already on the platform. To host
+videos, add `VIDEO_UPLOADS_ENABLED=true` to `.env` and run
+`docker compose up -d` again; the storage limits then apply — `MAX_UPLOAD_MB`
+per file (default 500; above it also raise `client_max_body_size` in
+`infra/nginx.conf`), `USER_QUOTA_MB` per account (2048), `MEDIA_TOTAL_MAX_GB`
+for the whole platform (50), `MEDIA_MIN_FREE_GB` kept free on the media volume
+(5), researcher accounts only unless `ALLOW_PARTICIPANT_UPLOADS=true`, 10
+uploads per hour per account. Turning uploads off again keeps every stored
+video playable. The smoke journey above uploads a video when the server
+accepts uploads and otherwise checks the `403` and skips its media steps
+(`EXPECT_VIDEO_UPLOADS=true` makes it fail instead).
+
 Every knob (cookie security, invitation TTL, trusted upstream proxies,
 upload and media limits, database pool and PostgreSQL settings, recommender
 budgets, Python-project executor, container memory) is documented in
@@ -304,7 +329,8 @@ Operational notes:
   characters), keeps researcher sign-up closed and hides error details. Only
   an explicit `NODE_ENV=development` (backend/.env, `scripts/dev.sh`) or `test`
   accepts the development secret.
-- **Media storage** — uploads are for researcher accounts
+- **Media storage** — uploads are off unless `VIDEO_UPLOADS_ENABLED=true`
+  (see above); then they are for researcher accounts
   (`ALLOW_PARTICIPANT_UPLOADS=true` opens them to participants). Besides the
   per-user quota (`USER_QUOTA_MB`), all stored media together may not exceed
   `MEDIA_TOTAL_MAX_GB` (default 50) and an upload may not leave less than
@@ -360,8 +386,10 @@ Operational notes:
 ./scripts/check.sh
 
 # End-to-end journeys against a RUNNING stack (default http://localhost:8080):
-# registration options -> register -> login -> cookie refresh/logout -> upload
-# -> stream (Range/206) -> comment -> like -> subscribe -> search, then a
+# capabilities -> registration options -> register -> login -> upload (needs
+# VIDEO_UPLOADS_ENABLED=true on the server; otherwise the 403 is checked and
+# the media steps are skipped) -> stream (Range/206) -> comment -> like ->
+# subscribe -> search -> cookie refresh/logout, then a
 # researcher publishing and ranking a custom Python algorithm, then (with the
 # executor overlay) a Python project with its own environment
 node scripts/e2e-smoke.mjs                 # or: BASE_URL=... node scripts/e2e-smoke.mjs
@@ -369,8 +397,8 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 node scripts/e2e-python-project.mjs http://localhost:8080
 ```
 
-CI runs the same checks plus an `e2e` job that builds the Compose stack and
-runs both journeys.
+CI runs the same checks plus an `e2e` job that builds the Compose stack (with
+`VIDEO_UPLOADS_ENABLED=true`) and runs both journeys.
 
 ## API overview
 
@@ -379,9 +407,10 @@ Base path `/api/v1` — full contract with shapes and conventions in
 
 | Area | Endpoints |
 |---|---|
+| Capabilities | `GET /capabilities` (public: `videoUploads`) |
 | Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` |
 | Channels | `GET /channels/:handle` · `GET /channels/:handle/videos` · `PATCH /channels/me` |
-| Videos | `GET /videos` (feed: `recommended` / `latest` / `popular`) · `GET /videos/search` · `GET /videos/liked` · `GET /videos/mine` · `GET /videos/:id` · `GET /videos/:id/related` · `POST /videos` (upload) · `PATCH /videos/:id` · `DELETE /videos/:id` · `POST /videos/:id/view` · `PUT /videos/:id/reaction` |
+| Videos | `GET /videos` (feed: `recommended` / `latest` / `popular`) · `GET /videos/search` · `GET /videos/liked` · `GET /videos/mine` · `GET /videos/:id` · `GET /videos/:id/related` · `POST /videos` (upload, when enabled) · `PATCH /videos/:id` · `DELETE /videos/:id` · `POST /videos/:id/view` · `PUT /videos/:id/reaction` |
 | Media | `GET /media/videos/:id/stream` (Range/206) · `GET /media/videos/:id/thumb` |
 | Comments | `GET /videos/:id/comments` · `GET /comments/:id/replies` · `POST /videos/:id/comments` · `PATCH /comments/:id` · `DELETE /comments/:id` · `PUT /comments/:id/like` |
 | Subscriptions & library | `PUT /subscriptions/:handle` · `GET /subscriptions` · `GET /subscriptions/feed` · `GET /history` · `DELETE /history` |

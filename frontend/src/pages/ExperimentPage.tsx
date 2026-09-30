@@ -17,6 +17,7 @@ import {
   experimentQuestionnaireSessionKey,
   experimentVideoPhaseSessionKey,
   experimentWarmupVideoIds,
+  isStoredDatasetMode,
   loadPublishedStudyByCode,
   readSessionFlag,
   studySessionPrefix,
@@ -28,6 +29,7 @@ import {
   participantStrings,
   rememberStudyLanguage,
   rememberedStudyLanguage,
+  useParticipantDictionary,
   useStudyLanguage,
   withLanguageParam,
 } from '../lib/i18n/participant.ts'
@@ -42,6 +44,7 @@ import {
   resumeStage,
   type StudyLookup,
 } from '../lib/studySession.ts'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import HomePage from './HomePage.tsx'
 import ExternalIdForm from './experiment/ExternalIdForm.tsx'
 import ExternalSequenceView from './experiment/ExternalSequenceView.tsx'
@@ -172,7 +175,9 @@ export default function ExperimentPage() {
     ?? languageFromSearch(location.search)
     ?? (code ? rememberedStudyLanguage(code) : null)
     ?? DEFAULT_PARTICIPANT_LANGUAGE
-  const t = participantStrings(language)
+  // Nothing of the study renders before its language's dictionary is loaded (no English flash).
+  const dictionary = useParticipantDictionary(language)
+  const t = dictionary ?? participantStrings(null)
   useStudyLanguage(language)
   useEffect(() => {
     if (experiment) rememberStudyLanguage(experiment.code, experiment.participantLanguage)
@@ -266,6 +271,7 @@ export default function ExperimentPage() {
     <ParticipantLanguageContext.Provider value={language}>{node}</ParticipantLanguageContext.Provider>
   )
 
+  if (!dictionary) return <ParticipantLoading />
   if (!ready || (user && code && !currentLookup)) return wrap(<PageSpinner label={t.study.preparing} />)
 
   if (!user) {
@@ -430,7 +436,9 @@ export default function ExperimentPage() {
     )
   }
 
-  if (experiment.datasetMode !== 'existing' || externalStudyVideos.some((item) => !warmupIdSet.has(item.id))) {
+  // Platform videos of a shared-dataset copy or of a platform-video study live
+  // in the platform's own feed; any other study plays its videos in sequence.
+  if (!isStoredDatasetMode(experiment.datasetMode) || externalStudyVideos.some((item) => !warmupIdSet.has(item.id))) {
     if (sequentialVideos.length === 0) {
       return frame(
         <EmptyState

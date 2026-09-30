@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
+import { createTestVideo } from './helpers/media.js';
 import { experimentDraft, jsonResponse, type ExperimentDraft } from './helpers/research.js';
 
 type Summary = {
@@ -210,6 +211,67 @@ describe('research video enrichment', () => {
     // Rows another claimant finished while the call waited come back too.
     const videos = response.json().videos as Array<{ enrichmentStatus: string; title: string }>;
     expect(videos.map((video) => [video.enrichmentStatus, video.title])).toEqual([['partial', 'Done'], ['partial', 'Done']]);
+  });
+
+  it('fills platform video rows from the platform catalog, without any network call', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({}, 500));
+    vi.stubGlobal('fetch', fetchMock);
+    const channel = await createTestUser({ accountType: 'researcher' });
+    const { id: publicId } = await createTestVideo({
+      ownerId: channel.id, title: 'Stimulus A', description: 'About A', tags: 'art,music', withThumb: true, viewCount: 42,
+    });
+    const { id: unlistedId } = await createTestVideo({ ownerId: channel.id, title: 'Stimulus B', visibility: 'unlisted' });
+    const { id: privateId } = await createTestVideo({ ownerId: channel.id, title: 'Hidden', visibility: 'private' });
+    await prisma.video.update({ where: { id: publicId }, data: { durationSec: 37, likeCount: 5, commentCount: 1 } });
+    const draft = experimentDraft({ datasetMode: 'platform' });
+    const now = new Date();
+    await prisma.researchExperiment.create({
+      data: {
+        id: draft.id, ownerId: owner.id, code: draft.code, name: draft.name, status: 'draft', datasetMode: 'platform',
+        datasetName: 'Platform', videoFormat: 'long', createdAt: now, updatedAt: now,
+      },
+    });
+    const platformRow = (videoId: string, position: number) => ({
+      experimentId: draft.id, videoId, source: 'platform', sourceId: videoId, title: `Platform video ${position}`,
+      url: `/watch/${videoId}`, thumbnailUrl: '', datasetName: 'Platform', position, playable: true, enrichmentStatus: 'pending',
+    });
+    await prisma.researchExperimentVideo.createMany({
+      data: [
+        platformRow(publicId, 1),
+        platformRow(unlistedId, 2),
+        platformRow(privateId, 3),
+        { ...platformRow('platform-feed', 4), sourceId: 'platform-feed' },
+        platformRow('00000000-0000-4000-8000-000000000000', 5),
+      ],
+    });
+
+    const response = await enrich(draft.id, {});
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().summary).toMatchObject({ scanned: 5, enriched: 2, partial: 2, skipped: 1, failed: 0, remaining: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    const rows = new Map((await prisma.researchExperimentVideo.findMany({ where: { experimentId: draft.id } }))
+      .map((row) => [row.videoId, row]));
+    expect(rows.get(publicId)).toMatchObject({
+      enrichmentStatus: 'complete',
+      title: 'Stimulus A',
+      description: 'About A',
+      channelTitle: `Test ${channel.handle}`,
+      thumbnailUrl: `/media/videos/${publicId}/thumb`,
+      providerUrl: `/watch/${publicId}`,
+      durationSeconds: 37,
+      viewCount: '42',
+      likeCount: '5',
+      commentCount: '1',
+      tags: 'art|music',
+      playable: true,
+    });
+    expect(rows.get(unlistedId)).toMatchObject({ enrichmentStatus: 'complete', title: 'Stimulus B', thumbnailUrl: '' });
+    // Deleted or private: noted for the researcher; playability follows the live visibility when the study is read.
+    for (const id of [privateId, '00000000-0000-4000-8000-000000000000']) {
+      expect(rows.get(id)).toMatchObject({ enrichmentStatus: 'partial', playable: true, title: expect.stringMatching(/^Platform video/) });
+      expect(rows.get(id)!.enrichmentError).toMatch(/deleted or made private/);
+    }
+    expect(rows.get('platform-feed')).toMatchObject({ enrichmentStatus: 'skipped', enrichmentError: '' });
   });
 
   it('records failures per row and the global worker shares the claim logic', async () => {

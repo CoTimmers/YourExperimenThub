@@ -69,9 +69,13 @@ export {
   experimentTrainingVideoIds,
   experimentWarmupVideoIds,
   extractYouTubeId,
+  isStoredDatasetMode,
   parseExternalVideoIds,
+  parsePlatformVideoSelection,
   safeExternalStreamUrl,
+  serializePlatformVideoSelection,
   youtubeEmbedUrl,
+  type PlatformVideoSelection,
 } from './experiments/videoSources.ts'
 export {
   INTERACTION_IMPORT_TEMPLATE,

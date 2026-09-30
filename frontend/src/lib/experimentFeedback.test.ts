@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { anchorLeavesPage, experimentFeedbackRequirementMessage, isExperimentFeedbackComplete, requiredFeedbackTypes } from './experimentFeedback'
 import type { FeedbackType } from './experimentContract'
+import { fr } from './i18n/fr'
 import { participantStrings } from './i18n/participant'
 
 describe('isExperimentFeedbackComplete', () => {
@@ -33,9 +34,9 @@ describe('isExperimentFeedbackComplete', () => {
     const experiment = { feedbackTypes: ['rating', 'text'] as FeedbackType[] }
     expect(experimentFeedbackRequirementMessage(experiment, { textDraft: 'draft' }, participantStrings('en'), 'en'))
       .toBe('Please give a rating and save your comment before continuing.')
-    expect(experimentFeedbackRequirementMessage(experiment, {}, participantStrings('fr'), 'fr'))
-      .toBe(participantStrings('fr').feedback.requirementSentence(
-        `${participantStrings('fr').feedback.requirement.rating} et ${participantStrings('fr').feedback.requirement.textEnter}`,
+    expect(experimentFeedbackRequirementMessage(experiment, {}, fr, 'fr'))
+      .toBe(fr.feedback.requirementSentence(
+        `${fr.feedback.requirement.rating} et ${fr.feedback.requirement.textEnter}`,
       ))
   })
 })

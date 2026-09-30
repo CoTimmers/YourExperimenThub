@@ -149,34 +149,3 @@ export function loadExperiments(researcherId: string): ExperimentDraft[] {
 export function saveExperiments(experiments: ExperimentDraft[], researcherId: string): boolean {
   return writeStorage(storageKey(researcherId), JSON.stringify(withResearcherId(experiments, researcherId)))
 }
-
-/* ---------- the data-sharing choice of a draft (applied when it is published) ---------- */
-
-const SHARE_INTENT_PREFIX = 'yeh.researcher.shareIntent.'
-
-function shareIntentKey(researcherId: string, experimentId: string): string {
-  return `${SHARE_INTENT_PREFIX}${encodeURIComponent(researcherId)}.${encodeURIComponent(experimentId)}`
-}
-
-/**
- * The "Share data" choice saved with a draft. The server only shares a
- * published study (`shareData ⇒ published`), so the choice is kept here and
- * sent with the publish PATCH — from the builder or the dashboard. Null when
- * no choice was saved for the draft.
- */
-export function readDraftShareIntent(researcherId: string, experimentId: string): boolean | null {
-  const value = readStorage(shareIntentKey(researcherId, experimentId))
-  return value === 'true' ? true : value === 'false' ? false : null
-}
-
-export function writeDraftShareIntent(researcherId: string, experimentId: string, shareData: boolean): void {
-  writeStorage(shareIntentKey(researcherId, experimentId), String(shareData))
-}
-
-export function clearDraftShareIntent(researcherId: string, experimentId: string): void {
-  try {
-    localStorage.removeItem(shareIntentKey(researcherId, experimentId))
-  } catch {
-    /* Nothing stored. */
-  }
-}

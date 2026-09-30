@@ -44,8 +44,9 @@ import {
   type StudyParticipantIdentity,
 } from './experiments'
 import { normalizeExperimentDraft } from './experiments/drafts'
-import { readDraftShareIntent, writeDraftShareIntent } from './experiments/storage'
-import { SAVE_GATE_MIN_BYTES, buildSaveBody, mergeRecentExperiments, putWithBusyRetry } from './experiments/sync'
+import { SAVE_GATE_MIN_BYTES, buildSaveBody, mergeRecentExperiments, putWithBusyRetry, toSaveDraft } from './experiments/sync'
+import { buildExperimentDatabaseFromExistingDataset } from './experiments/database'
+import { parsePlatformVideoSelection, serializePlatformVideoSelection } from './experiments/videoSources'
 import { resetParticipantOutbox } from './experiments/outbox'
 import { EXPERIMENT_SAVE_FIELDS, PARTICIPANT_LIMITS, SYNC_LIMITS } from './experimentContract'
 
@@ -119,6 +120,7 @@ function draft(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     endFormEnabled: false,
     questions: [],
     shareData: false,
+    shareDataOnPublish: false,
     participantCount: 0,
     syncVersion: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -152,6 +154,7 @@ function videoRow(overrides: Partial<ExperimentVideoRow>): ExperimentVideoRow {
     datasetName: 'dataset',
     position: 1,
     playable: true,
+    inDataset: true,
     ...overrides,
   }
 }
@@ -433,7 +436,7 @@ describe('upsertExperiment / updateExperiment / deleteExperiment', () => {
     expect(Object.keys(body.database).sort()).toEqual(['interactions', 'users', 'videos'])
     expect(body.database.videos!.map((video) => video.videoId)).toEqual([YT])
     // Identity only: the server owns the enrichment (REVIEW-3 C7).
-    expect(Object.keys(body.database.videos![0]!).sort()).toEqual(['datasetName', 'playable', 'position', 'providerUrl', 'source', 'sourceId', 'thumbnailUrl', 'title', 'url', 'videoId'])
+    expect(Object.keys(body.database.videos![0]!).sort()).toEqual(['datasetName', 'inDataset', 'playable', 'position', 'providerUrl', 'source', 'sourceId', 'thumbnailUrl', 'title', 'url', 'videoId'])
     expect(saved.syncVersion).toBe(1)
     expect(loadExperiments('r1')[0]?.syncVersion).toBe(1)
   })
@@ -886,20 +889,145 @@ describe('slim save and publish follow-ups (REVIEW-3B)', () => {
     const stored = draft({ datasetMode: 'existing', videoIds: '', warmupVideoIds: YT, syncVersion: 3 })
     const readStoredVideos = vi.fn(async () => [
       videoRow({ videoId: 'v-1', source: 'platform', sourceId: 'v-1', position: 1 }),
-      videoRow({ videoId: YT, source: 'youtube', sourceId: YT, position: 2 }),
+      videoRow({ videoId: YT, source: 'youtube', sourceId: YT, position: 2, inDataset: false }),
     ])
     await upsertExperiment({ ...stored, warmupVideoIds: '' }, 'r1', { saved: stored, readStoredVideos })
     expect(save.mock.calls[0]![1].database.videos!.map((video) => video.videoId)).toEqual(['v-1'])
   })
 
-  it('applies the sharing choice saved with a draft when it is published from anywhere (R4)', async () => {
-    const summary = { ...draft({ status: 'published', shareData: true, syncVersion: 5 }) }
+  it('keeps a dataset video in the study when the warm-up list stops naming it; only list-only videos leave (FIX-2B edge)', async () => {
+    const YT2 = 'aBcDeFgHiJk'
+    const YT3 = 'zYxWvUtSrQp'
+    // A study built on a shared dataset holding YT and YT2; the warm-up list names YT (a dataset video) and YT3 (list only).
+    const created = draft({ datasetMode: 'existing', videoIds: '', warmupVideoIds: `${YT}\n${YT3}` })
+    const createdTables = buildExperimentDatabaseFromExistingDataset(created, {
+      videos: [
+        videoRow({ videoId: YT, sourceId: YT, title: 'Dataset A', enrichmentStatus: 'complete', position: 1 }),
+        videoRow({ videoId: YT2, sourceId: YT2, title: 'Dataset B', position: 2, inDataset: false }),
+      ],
+      users: [],
+      interactions: [],
+    })
+    // The dataset keeps its own row for YT (not the list's placeholder); every source video is a dataset video here.
+    expect(createdTables.videos.map((video) => [video.videoId, video.title, video.inDataset, video.position])).toEqual([
+      [YT, 'Dataset A', true, 1],
+      [YT2, 'Dataset B', true, 2],
+      [YT3, `Study video 2 (${YT3})`, false, 3],
+    ])
+
+    // Later edit: the warm-up list drops both. The stored rows say which videos are the dataset's.
+    const save = vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 4, status: 'draft', createdAt: 'x', updatedAt: 'x', warnings: [] })
+    const saved = { ...created, syncVersion: 3 }
+    const readStoredVideos = vi.fn(async () => createdTables.videos)
+    await upsertExperiment({ ...saved, warmupVideoIds: '' }, 'r1', { saved, readStoredVideos })
+    const sent = save.mock.calls[0]![1].database.videos!
+    expect(sent.map((video) => [video.videoId, video.inDataset, video.position])).toEqual([[YT, true, 1], [YT2, true, 2]])
+
+    // Naming a new list-only video adds it after the dataset; naming a dataset video adds nothing.
+    save.mockClear()
+    await upsertExperiment({ ...saved, warmupVideoIds: `${YT2}\n${YT3}\nhttps://cdn.test/w.mp4` }, 'r1', {
+      saved: { ...saved, warmupVideoIds: '' },
+      readStoredVideos: vi.fn(async () => createdTables.videos.filter((video) => video.inDataset)),
+    })
+    expect(save.mock.calls[0]![1].database.videos!.map((video) => [video.videoId, video.inDataset, video.position])).toEqual([
+      [YT, true, 1],
+      [YT2, true, 2],
+      [YT3, false, 3],
+      ['direct:https://cdn.test/w.mp4', false, 4],
+    ])
+  })
+
+  it('marks list-only videos of imported-id studies (inDataset) and rebuilds the table from the draft', () => {
+    const YT2 = 'aBcDeFgHiJk'
+    const tables = buildExperimentDatabase(draft({ datasetMode: 'videoIds', videoIds: `${YT}\n${YT2}`, warmupVideoIds: `${YT2}\nhttps://cdn.test/w.mp4` }))
+    expect(tables.videos.map((video) => [video.videoId, video.inDataset])).toEqual([
+      [YT2, true],
+      ['direct:https://cdn.test/w.mp4', false],
+      [YT, true],
+    ])
+  })
+
+  it('builds a platform-video study from the picked platform ids (the API-only rows of FE-A, now from the builder)', () => {
+    const selection = [
+      { id: '11111111-1111-4111-8111-111111111111', title: 'Stimulus | one\nline' },
+      { id: '22222222-2222-4222-8222-222222222222', title: '' },
+    ]
+    const videoIds = serializePlatformVideoSelection(selection)
+    expect(videoIds).toBe('11111111-1111-4111-8111-111111111111 | Stimulus one line\n22222222-2222-4222-8222-222222222222')
+    expect(parsePlatformVideoSelection(`${videoIds}\n# comment\n11111111-1111-4111-8111-111111111111 | duplicate`)).toEqual([
+      { id: '11111111-1111-4111-8111-111111111111', title: 'Stimulus one line' },
+      { id: '22222222-2222-4222-8222-222222222222', title: '' },
+    ])
+    const study = draft({
+      datasetMode: 'platform',
+      datasetName: 'Stimuli',
+      videoIds,
+      // A picked video in the warm-up list is that dataset video; a YouTube line is a list-only video.
+      warmupVideoIds: `22222222-2222-4222-8222-222222222222\n${YT}`,
+      // A leftover interaction log of another mode is not imported.
+      interactions: `user_id,video_id,event_type\nP1,${YT},click`,
+    })
+    const tables = buildExperimentDatabase(study)
+    expect(tables.interactions).toEqual([])
+    expect(tables.videos.map((video) => ({
+      videoId: video.videoId, source: video.source, sourceId: video.sourceId, title: video.title, url: video.url,
+      position: video.position, playable: video.playable, inDataset: video.inDataset, enrichmentStatus: video.enrichmentStatus,
+    }))).toEqual([
+      {
+        videoId: '11111111-1111-4111-8111-111111111111', source: 'platform', sourceId: '11111111-1111-4111-8111-111111111111',
+        title: 'Stimulus one line', url: '/watch/11111111-1111-4111-8111-111111111111', position: 1, playable: true, inDataset: true,
+        enrichmentStatus: 'pending',
+      },
+      {
+        videoId: '22222222-2222-4222-8222-222222222222', source: 'platform', sourceId: '22222222-2222-4222-8222-222222222222',
+        title: 'Platform video 2', url: '/watch/22222222-2222-4222-8222-222222222222', position: 2, playable: true, inDataset: true,
+        enrichmentStatus: 'pending',
+      },
+      {
+        videoId: YT, source: 'youtube', sourceId: YT, title: `Study video 2 (${YT})`, url: `https://www.youtube-nocookie.com/embed/${YT}?rel=0&playsinline=1`,
+        position: 3, playable: true, inDataset: false, enrichmentStatus: 'pending',
+      },
+    ])
+  })
+
+  it('saves an edited platform selection as a new video table, and nothing when only the name changed', async () => {
+    const picked = draft({ datasetMode: 'platform', videoIds: 'p-1 | One\np-2 | Two', syncVersion: 2 })
+    const renamed = await buildSaveBody({ ...picked, name: 'Renamed' }, { saved: picked })
+    expect(renamed.database.videos).toBeUndefined()
+    expect(renamed.experiment).not.toHaveProperty('videoIds')
+    const reordered = await buildSaveBody({ ...picked, videoIds: 'p-2 | Two\np-3 | Three' }, { saved: picked })
+    expect(reordered.experiment).toMatchObject({ videoIds: 'p-2 | Two\np-3 | Three', datasetMode: 'platform' })
+    expect(reordered.database.videos!.map((video) => [video.videoId, video.source, video.position, video.inDataset])).toEqual([
+      ['p-2', 'platform', 1, true],
+      ['p-3', 'platform', 2, true],
+    ])
+  })
+
+  it('shows a platform video with the platform\'s own thumbnail only', () => {
+    const items = existingDatasetVideoItems([
+      videoRow({ videoId: 'p-1', source: 'platform', sourceId: 'p-1', thumbnailUrl: '/media/videos/p-1/thumb', position: 1 }),
+      videoRow({ videoId: 'p-2', source: 'platform', sourceId: 'p-2', thumbnailUrl: '/media/videos/p-1/thumb', position: 2 }),
+      videoRow({ videoId: 'p-3', source: 'platform', sourceId: 'p-3', thumbnailUrl: 'javascript:alert(1)', position: 3 }),
+    ])
+    expect(items.map((item) => [item.id, item.thumbnailUrl, item.playable])).toEqual([
+      ['p-1', '/media/videos/p-1/thumb', true],
+      ['p-2', null, true],
+      ['p-3', null, true],
+    ])
+  })
+
+  it('saves the sharing choice with the draft and publishes with a bare status PATCH: the server applies it, from any browser (R4)', async () => {
+    // The choice is a draft field of every save…
+    expect(toSaveDraft(draft({ shareDataOnPublish: true }), { isNew: false })).toMatchObject({ shareDataOnPublish: true })
+    expect(toSaveDraft(draft({ shareData: true }), { isNew: false })).not.toHaveProperty('shareData')
+    // …and publishing sends none: the server applies the stored choice in the same update.
+    const summary = { ...draft({ status: 'published', shareData: true, shareDataOnPublish: true, syncVersion: 5 }) }
     const patch = vi.mocked(endpoints.patchResearchExperiment).mockResolvedValue({ experiment: summary } as never)
-    writeDraftShareIntent('r1', 'exp-1', true)
-    await updateExperiment('r1', 'exp-1', { status: 'published' })
-    expect(patch).toHaveBeenCalledWith('exp-1', { status: 'published', shareData: true, shareAlgorithm: undefined })
-    // Applied once: the intent is gone after the publish.
-    expect(readDraftShareIntent('r1', 'exp-1')).toBeNull()
+    const published = await updateExperiment('r1', 'exp-1', { status: 'published' })
+    expect(patch).toHaveBeenCalledWith('exp-1', { status: 'published', shareData: undefined, shareAlgorithm: undefined })
+    expect(published).toMatchObject({ shareData: true, shareDataOnPublish: true })
+    // Nothing about it lives in this browser.
+    expect(Object.keys(localStorage).filter((key) => /share/i.test(key))).toEqual([])
   })
 
   it('drops from the list an experiment deleted elsewhere (nit)', () => {

@@ -25,3 +25,9 @@ export const payloadTooLarge = (msg = 'File too large') => new AppError(413, 'PA
 /** `507 STORAGE_FULL`: the platform's media store cannot take more bytes (not the caller's quota). */
 export const storageFull = (msg = 'Media storage is full; uploads are temporarily disabled') =>
   new AppError(507, 'STORAGE_FULL', msg);
+
+/** Error code of an upload refused because the operator disabled uploads (`VIDEO_UPLOADS_ENABLED`). */
+export const UPLOADS_DISABLED_CODE = 'UPLOADS_DISABLED';
+/** `403 UPLOADS_DISABLED`: this server does not accept video uploads (existing videos stay playable). */
+export const uploadsDisabled = () =>
+  new AppError(403, UPLOADS_DISABLED_CODE, 'Video uploads are disabled on this server');

@@ -76,6 +76,11 @@ export function defaultPersona(index: number): SyntheticPersona {
 
 export const DATASET_OPTIONS: Array<{ value: DatasetMode; label: string; hint: string }> = [
   { value: 'existing', label: 'Choose existing dataset', hint: 'Start from shared public datasets and seeded videos.' },
+  {
+    value: 'platform',
+    label: 'Videos on this platform',
+    hint: 'Pick videos hosted here: public videos of any channel, or your own public and unlisted uploads.',
+  },
   { value: 'videoIds', label: 'Import video IDs', hint: 'Provide YouTube IDs, YouTube URLs, or direct MP4/WebM URLs.' },
   {
     value: 'interactions',

@@ -373,6 +373,82 @@ describe('research invitations', () => {
     expect(email.text).toContain('/participant/invite#');
   });
 
+  // The subject is fixed per study language and never names the study; the
+  // body speaks the study language and quotes the (escaped) study name.
+  const LANGUAGE_EMAILS = {
+    en: {
+      subject: "You're invited to a research study",
+      text: ['You have been invited to take part in a research study hosted on', 'Study: “Café & <b>tea</b> Second line”',
+        'Open your personal link to sign in with this email address and start: http', 'If you were not expecting this invitation'],
+      html: 'Study: “Café &amp; &lt;b&gt;tea&lt;/b&gt; Second line”',
+    },
+    fr: {
+      subject: 'Invitation à participer à une étude de recherche',
+      text: ['Vous êtes invité(e) à participer à une étude de recherche hébergée sur', 'Étude\u00a0: «\u00a0Café & <b>tea</b> Second line\u00a0»',
+        'Ouvrez votre lien personnel pour vous connecter avec cette adresse e-mail et commencer\u00a0: http',
+        'Si vous n’attendiez pas cette invitation, vous pouvez ignorer cet e-mail.'],
+      html: 'Étude\u00a0: «\u00a0Café &amp; &lt;b&gt;tea&lt;/b&gt; Second line\u00a0»',
+    },
+    nl: {
+      subject: 'Uitnodiging voor een wetenschappelijk onderzoek',
+      text: ['U bent uitgenodigd om deel te nemen aan een wetenschappelijk onderzoek op', 'Onderzoek: “Café & <b>tea</b> Second line”',
+        'Open uw persoonlijke link om u met dit e-mailadres aan te melden en te beginnen: http',
+        'Als u deze uitnodiging niet verwachtte, kunt u deze e-mail negeren.'],
+      html: 'Onderzoek: “Café &amp; &lt;b&gt;tea&lt;/b&gt; Second line”',
+    },
+    de: {
+      subject: 'Einladung zur Teilnahme an einer wissenschaftlichen Studie',
+      text: ['Sie wurden eingeladen, an einer wissenschaftlichen Studie auf', 'Studie: „Café & <b>tea</b> Second line“',
+        'Öffnen Sie Ihren persönlichen Link, um sich mit dieser E-Mail-Adresse anzumelden und zu beginnen: http',
+        'Falls Sie diese Einladung nicht erwartet haben, können Sie diese E-Mail ignorieren.'],
+      html: 'Studie: „Café &amp; &lt;b&gt;tea&lt;/b&gt; Second line“',
+    },
+  } as const;
+
+  for (const [language, expected] of Object.entries(LANGUAGE_EMAILS)) {
+    it(`sends the invitation email in the study language (${language}) with a fixed subject (C16)`, async () => {
+      config.RESEND_API_KEY = 'resend-test-key';
+      const fetchMock = vi.fn(async () => jsonResponse({ id: 'email-1' }));
+      vi.stubGlobal('fetch', fetchMock);
+      const draft = await emailExperiment([`${language}-invitee@example.test`], {
+        name: 'Café & <b>tea</b>\nSecond line',
+        participantLanguage: language,
+      });
+      const sent = (await send(draft.id)).json() as SendResult;
+      await invitations.waitForInvitationDeliveries();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const email = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as Record<string, string>;
+      expect(email.subject).toBe(expected.subject);
+      expect(email.subject).not.toContain('Café');
+      for (const line of expected.text) expect(email.text).toContain(line);
+      // The study name is one line (it cannot add lines to the email).
+      expect(email.text.split('\n')).toHaveLength(7);
+      // The link carries the language before the fragment (English: none).
+      const link = sent.invitations[0]!.inviteUrl!;
+      expect(link.includes(`?lang=${language}#`)).toBe(language !== 'en');
+      expect(email.text).toContain(link);
+      expect(email.html).toContain(`<div lang="${language}">`);
+      expect(email.html).toContain(expected.html);
+      expect(email.html).not.toContain('<b>tea</b>');
+      expect(email.html).toContain(`href="${link.replaceAll('&', '&amp;')}"`);
+      expect(email.html).toContain(`${language}-invitee@example.test`);
+    });
+  }
+
+  it('renders every study language with the same parts and no untranslated English (C16)', async () => {
+    const { INVITATION_EMAIL_STRINGS, invitationEmailContent } = await import('../src/modules/research/invitation-email.js');
+    const english = invitationEmailContent({ language: 'en', host: 'studies.example', to: 'a@example.test', studyName: 'S', inviteUrl: 'https://studies.example/i#t' });
+    for (const language of ['fr', 'nl', 'de'] as const) {
+      const content = invitationEmailContent({ language, host: 'studies.example', to: 'a@example.test', studyName: 'S', inviteUrl: 'https://studies.example/i#t' });
+      expect(content.subject).toBe(INVITATION_EMAIL_STRINGS[language].subject);
+      expect(content.text.split('\n')).toHaveLength(english.text.split('\n').length);
+      for (const englishLine of english.text.split('\n').filter(Boolean)) expect(content.text).not.toContain(englishLine);
+      expect(content.text).toContain('studies.example');
+      expect(content.text).toContain('https://studies.example/i#t');
+      expect(content.html).toContain('a@example.test');
+    }
+  });
+
   it('caps the invitation emails a researcher sends per day (C16)', async () => {
     const previousCap = config.RESEARCH_MAX_INVITATION_EMAILS_PER_DAY;
     config.RESEARCH_MAX_INVITATION_EMAILS_PER_DAY = 3;

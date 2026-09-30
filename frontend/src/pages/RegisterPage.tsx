@@ -4,12 +4,13 @@ import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import { getRegistrationOptions } from '../api/endpoints.ts'
 import type { ResearcherSignupMode } from '../api/types.ts'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import type { AccountType } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { isParticipantHandle } from '../lib/accounts.ts'
 import { participantAuthErrorMessage } from '../lib/authErrors.ts'
-import { languageFromSearch, participantStrings, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
+import { languageFromSearch, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { redirectTarget } from '../lib/safeRedirect.ts'
 import { AUTH_LIMITS } from '../lib/authLimits.ts'
 
@@ -54,7 +55,8 @@ export default function RegisterPage() {
   const [searchParams] = useSearchParams()
   // Reached from a study link: the participant texts speak the study's language (`?lang=`).
   const studyLanguage = languageFromSearch(location.search)
-  const studyStrings = studyLanguage ? participantStrings(studyLanguage) : null
+  const studyDictionary = useParticipantDictionary(studyLanguage)
+  const studyStrings = studyLanguage ? studyDictionary : null
   useStudyLanguage(studyLanguage)
 
   const roleFromState = (location.state as { role?: unknown } | null)?.role
@@ -112,6 +114,8 @@ export default function RegisterPage() {
 
   // Already signed in (or registration just succeeded): move along.
   if (ready && user) return <Navigate to={dest} replace />
+  // The study language's texts are on their way (no English flash).
+  if (studyLanguage && !studyDictionary) return <ParticipantLoading />
 
   const cleanHandle = handle.trim().replace(/^@/, '').toLowerCase()
   const cleanDisplayName = displayName.trim()

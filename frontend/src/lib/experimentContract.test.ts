@@ -23,10 +23,11 @@ describe('experimentContract', () => {
 
   it('exposes the dataset modes and video formats the API accepts', async () => {
     const contract = await import('./experimentContract')
-    expect([...contract.DATASET_MODES]).toEqual(['existing', 'videoIds', 'interactions'])
+    expect([...contract.DATASET_MODES]).toEqual(['existing', 'videoIds', 'interactions', 'platform'])
     expect([...contract.VIDEO_FORMATS]).toEqual(['long', 'short'])
     expect(contract.isDatasetMode('interactions')).toBe(true)
-    expect(contract.isDatasetMode('platform')).toBe(false)
+    expect(contract.isDatasetMode('platform')).toBe(true)
+    expect(contract.isDatasetMode('shared')).toBe(false)
     expect(contract.isVideoFormat('short')).toBe(true)
     expect(contract.isVideoFormat('medium')).toBe(false)
   })

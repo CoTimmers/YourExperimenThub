@@ -2,13 +2,16 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { acceptResearchExperimentInvitation } from '../api/endpoints.ts'
 import { ApiError } from '../api/client.ts'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { DEFAULT_PARTICIPANT_LANGUAGE, isParticipantLanguage } from '../lib/experimentContract.ts'
 import {
   ParticipantLanguageContext,
   languageFromSearch,
+  loadParticipantStrings,
   participantStrings,
   rememberStudyLanguage,
+  useParticipantDictionary,
   useStudyLanguage,
   withLanguageParam,
   type ParticipantStrings,
@@ -47,7 +50,8 @@ export default function ParticipantInvitationPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const language = languageFromSearch(location.search) ?? DEFAULT_PARTICIPANT_LANGUAGE
-  const t = participantStrings(language)
+  const dictionary = useParticipantDictionary(language)
+  const t = dictionary ?? participantStrings(null)
   useStudyLanguage(language)
   const [token] = useState(() => readPendingInvitationToken())
   const [error, setError] = useState<InvitationError | null>(null)
@@ -71,7 +75,12 @@ export default function ParticipantInvitationPage() {
         }
         const studyLanguage = isParticipantLanguage(invitation.participantLanguage) ? invitation.participantLanguage : null
         if (studyLanguage) rememberStudyLanguage(invitation.code, studyLanguage)
-        navigate(withLanguageParam(`/experiment/${encodeURIComponent(invitation.code)}`, studyLanguage), { replace: true })
+        const open = () => {
+          if (!cancelled) navigate(withLanguageParam(`/experiment/${encodeURIComponent(invitation.code)}`, studyLanguage), { replace: true })
+        }
+        // The study's dictionary first, so its page opens without a loader.
+        if (studyLanguage) void loadParticipantStrings(studyLanguage).catch(() => undefined).then(open)
+        else open()
       })
       .catch((reason: unknown) => {
         if (cancelled) return
@@ -87,6 +96,9 @@ export default function ParticipantInvitationPage() {
 
   // Only a transient failure is worth retrying; another account needs a new sign-in (the token is kept).
   const retryable = Boolean(token) && (error === 'failed' || error === 'tooManyAttempts')
+
+  // The page's language is on its way (no English flash).
+  if (!dictionary) return <ParticipantLoading />
 
   return (
     <ParticipantLanguageContext.Provider value={language}>

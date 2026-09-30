@@ -13,6 +13,7 @@ import {
   BASELINE_ALGORITHMS,
   countNonEmptyLines,
   parseExternalVideoIds,
+  parsePlatformVideoSelection,
   publishedAlgorithmArmId,
   validateInteractionImport,
   validateManualAlgorithmAssignments,
@@ -421,6 +422,9 @@ export function validateExperimentDraft(
   if (datasetMode === 'existing' && !input.hasSelectedExistingDatabase) {
     return { message: 'Wait for the selected dataset to finish loading, or choose another available dataset.', step: 1 }
   }
+  if (datasetMode === 'platform' && parsePlatformVideoSelection(input.videoIds).length === 0) {
+    return { message: 'Pick at least one video from this platform.', step: 1 }
+  }
   if (
     datasetMode === 'videoIds'
     && countNonEmptyLines(input.videoIds) === 0
@@ -450,10 +454,14 @@ export function validateExperimentDraft(
   if (
     experimentPurpose === 'training'
     && trainingVideoSelection === 'predefined'
-    && datasetMode !== 'existing'
-    && parseExternalVideoIds(input.trainingVideoIds).some((video) => video.source === 'unsupported')
+    && namesUnusableVideo(datasetMode, input.trainingVideoIds, input.videoIds)
   ) {
-    return { message: 'Every predefined entry must be a valid YouTube ID, YouTube URL, or direct video URL.', step: 2 }
+    return {
+      message: datasetMode === 'platform'
+        ? 'Every predefined entry must be one of the picked platform videos, a YouTube ID or URL, or a direct video URL.'
+        : 'Every predefined entry must be a valid YouTube ID, YouTube URL, or direct video URL.',
+      step: 2,
+    }
   }
   if (experimentPurpose === 'recommender' && warmupEnabled && warmupVideoCount === 0) {
     return { message: 'Add at least one warmup video ID or disable the warmup phase.', step: 4 }
@@ -478,10 +486,26 @@ export function validateExperimentDraft(
   if (
     experimentPurpose === 'recommender'
     && warmupEnabled
-    && datasetMode !== 'existing'
-    && parseExternalVideoIds(input.warmupVideoIds).some((video) => video.source === 'unsupported')
+    && namesUnusableVideo(datasetMode, input.warmupVideoIds, input.videoIds)
   ) {
-    return { message: 'Every warmup entry must be a valid YouTube ID, YouTube URL, or direct video URL.', step: 4 }
+    return {
+      message: datasetMode === 'platform'
+        ? 'Every warmup entry must be one of the picked platform videos, a YouTube ID or URL, or a direct video URL.'
+        : 'Every warmup entry must be a valid YouTube ID, YouTube URL, or direct video URL.',
+      step: 4,
+    }
   }
   return null
+}
+
+/**
+ * A warm-up or training list names a video the study cannot have: neither a
+ * YouTube or direct reference nor (platform study) one of the picked platform
+ * videos. An existing-dataset study names its dataset's videos by id, which
+ * are only known on the server.
+ */
+function namesUnusableVideo(datasetMode: DatasetMode, entries: string, videoIds: string): boolean {
+  if (datasetMode === 'existing') return false
+  const picked = new Set(datasetMode === 'platform' ? parsePlatformVideoSelection(videoIds).map((video) => video.id) : [])
+  return parseExternalVideoIds(entries).some((video) => video.source === 'unsupported' && !picked.has(video.sourceId))
 }

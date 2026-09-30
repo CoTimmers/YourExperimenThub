@@ -140,8 +140,8 @@ describe('research participant routes', () => {
       'customProjectEnvironmentId', 'customProjectFiles', 'datasetMode', 'datasetName', 'endFormEnabled', 'experimentPurpose',
       'feedbackTypes', 'id', 'interactionDepth', 'interactions', 'metadata', 'name', 'openRouterModel', 'participantEmails',
       'participantInstructions', 'participantLanguage', 'participantMode', 'postFilterMethods', 'preFilterMethods',
-      'publishedAlgorithms', 'questions', 'recommendationLimit', 'shareAlgorithm', 'shareData', 'status', 'syncVersion',
-      'syntheticChoicePrompt', 'syntheticDecisionPrompt', 'syntheticPersonas', 'syntheticQuestionnairePrompt',
+      'publishedAlgorithms', 'questions', 'recommendationLimit', 'shareAlgorithm', 'shareData', 'shareDataOnPublish', 'status',
+      'syncVersion', 'syntheticChoicePrompt', 'syntheticDecisionPrompt', 'syntheticPersonas', 'syntheticQuestionnairePrompt',
       'syntheticSystemPrompt', 'trainBeforeStart', 'trainingVideoIds', 'trainingVideoSelection', 'updatedAt', 'userIds',
       'videoFormat', 'videoIds', 'warmupInteractions', 'warmupMinWatchSeconds', 'warmupVideoIds',
     ]);

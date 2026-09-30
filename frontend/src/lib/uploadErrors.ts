@@ -1,4 +1,5 @@
 import { ApiError } from '../api/client.ts'
+import { UPLOADS_DISABLED_CODE } from './platformCapabilities.ts'
 
 /**
  * The client-side size check of the upload page. The server's own limit
@@ -18,7 +19,8 @@ function limitFromMessage(message: string): number | null {
  * What went wrong with an upload, in words a researcher can act on: the size
  * limit (from the server's answer, or the client limit when a proxy refused
  * the body without our JSON error), the storage quota, full media storage,
- * an unsupported or mislabelled file, the account type, the hourly limit.
+ * an unsupported or mislabelled file, uploads disabled on this server, the
+ * account type, the hourly limit.
  */
 export function uploadErrorMessage(err: unknown): string {
   if (!(err instanceof ApiError)) return 'Something went wrong during the upload. Please try again.'
@@ -34,6 +36,9 @@ export function uploadErrorMessage(err: unknown): string {
   }
   if (err.status === 415 || (err.status === 400 && /unsupported|content does not match|file type|content type/i.test(err.message))) {
     return `This file cannot be uploaded: ${err.message.replace(/\.$/, '')}. Only real MP4 and WebM videos are accepted.`
+  }
+  if (err.status === 403 && err.code === UPLOADS_DISABLED_CODE) {
+    return 'Video uploads are disabled on this server. Videos already on the platform can still be watched and used in studies.'
   }
   if (err.status === 403) return 'Only researcher accounts can upload videos.'
   if (err.status === 429) return 'Upload limit reached (10 uploads per hour). Please wait a while and try again.'

@@ -77,6 +77,25 @@ describe('environment validation at boot', () => {
   });
 });
 
+describe('video uploads switch (VIDEO_UPLOADS_ENABLED)', () => {
+  it('is off when unset or empty, in every environment', () => {
+    for (const [NODE_ENV, VIDEO_UPLOADS_ENABLED] of [['test', undefined], ['development', ''], [undefined, undefined]] as const) {
+      const run = bootConfig({ NODE_ENV, VIDEO_UPLOADS_ENABLED, JWT_SECRET: STRONG_SECRET });
+      expect(run.status, `${NODE_ENV}`).toBe(0);
+      expect(bootedConfig(run).VIDEO_UPLOADS_ENABLED).toBe(false);
+    }
+  });
+
+  it('accepts the usual boolean spellings and refuses anything else', () => {
+    expect(bootedConfig(bootConfig({ VIDEO_UPLOADS_ENABLED: 'true' })).VIDEO_UPLOADS_ENABLED).toBe(true);
+    expect(bootedConfig(bootConfig({ VIDEO_UPLOADS_ENABLED: '1' })).VIDEO_UPLOADS_ENABLED).toBe(true);
+    expect(bootedConfig(bootConfig({ VIDEO_UPLOADS_ENABLED: 'no' })).VIDEO_UPLOADS_ENABLED).toBe(false);
+    const run = bootConfig({ VIDEO_UPLOADS_ENABLED: 'enabled' });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('VIDEO_UPLOADS_ENABLED');
+  });
+});
+
 describe('fail-closed defaults (NODE_ENV)', () => {
   it('treats an unset NODE_ENV as production and refuses the development JWT secret', () => {
     const run = bootConfig({ NODE_ENV: undefined, JWT_SECRET: undefined });

@@ -33,6 +33,8 @@ import {
   SaveTooLargeError,
   loadOwnedStudy,
   loadSharedDatasetRows,
+  parsePlatformVideoSelection,
+  serializePlatformVideoSelection,
   type AlgorithmAssignmentMode,
   type CustomAlgorithmMode,
   type DatasetMode,
@@ -43,6 +45,7 @@ import {
   type FeedbackQuestion,
   type FeedbackType,
   type ParticipantMode,
+  type PlatformVideoSelection,
   type PostFilterMethod,
   type PreFilterMethod,
   type ResearchSaveWarning,
@@ -54,7 +57,6 @@ import {
   upsertExperiment,
   validateInteractionImport,
 } from '../lib/experiments.ts'
-import { readDraftShareIntent, writeDraftShareIntent } from '../lib/experiments/storage.ts'
 import { registerLogoutGuard } from '../lib/logoutGuards.ts'
 import { experimentLockedExplanation, structureLockReason, syntheticRunActive, type KnownImports } from '../lib/structureLock.ts'
 import { DEFAULT_POST_FILTER_PYTHON, DEFAULT_PRE_FILTER_PYTHON } from '../lib/filterConfiguration.ts'
@@ -62,6 +64,7 @@ import { useModalFocus } from '../lib/modalFocus.ts'
 import type { ProjectFiles } from '../lib/pythonProjects.ts'
 import { OPENROUTER_KEY_REQUIREMENT, pythonProjectAvailability } from '../lib/researchCapabilities.ts'
 import { useProjectEnvironments } from '../lib/useProjectEnvironments.ts'
+import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 import { useResearchCapabilities } from '../lib/useResearchCapabilities.ts'
 import {
   DEFAULT_SYNTHETIC_PROMPTS,
@@ -153,6 +156,8 @@ export default function CreateExperimentPage() {
   const [participantLanguage, setParticipantLanguage] = useState<ParticipantLanguage>(DEFAULT_PARTICIPANT_LANGUAGE)
   const existingDatasetRequest = useRef(0)
   const [videoIds, setVideoIds] = useState('')
+  /** The platform videos a `platform` study uses, in study order (saved as the draft's `videoIds`). */
+  const [platformSelection, setPlatformSelection] = useState<PlatformVideoSelection[]>([])
   const [interactions, setInteractions] = useState('')
   const [metadata, setMetadata] = useState('')
   const [videoFormat, setVideoFormat] = useState<VideoFormat>('long')
@@ -229,6 +234,8 @@ export default function CreateExperimentPage() {
   ) ?? null
   const videoCount = datasetMode === 'existing'
     ? selectedExistingDataset?.videoCount ?? 0
+    : datasetMode === 'platform'
+      ? platformSelection.length
     : datasetMode === 'interactions'
       ? interactionValidation?.valid ? interactionValidation.videoCount : 0
       : countNonEmptyLines(videoIds)
@@ -244,6 +251,9 @@ export default function CreateExperimentPage() {
   const algorithmCount = algorithms.length + publishedAlgorithms.length + (customAlgorithmEnabled ? 1 : 0)
   const projectArm = experimentPurpose === 'recommender' && customAlgorithmEnabled && customAlgorithmMode === 'project'
   const { capabilities } = useResearchCapabilities(Boolean(user))
+  const uploadsEnabled = usePlatformCapabilities().capabilities?.videoUploads === true
+  // "Videos on this platform" is offered where uploads are on or a platform video can be picked.
+  const platformVideosAvailable = uploadsEnabled || capabilities?.platformVideos === true
   const projectAvailability = pythonProjectAvailability(capabilities)
   const projectEnvironments = useProjectEnvironments(projectArm)
   const selectedProjectEnvironment = customProjectEnvironmentId
@@ -318,9 +328,7 @@ export default function CreateExperimentPage() {
         if (!payload || payload.experiment.id !== targetId) {
           throw new Error('The saved experiment has an invalid definition.')
         }
-        // A draft shows the sharing choice saved with it (applied when it is published).
-        const draftShareIntent = payload.experiment.status === 'draft' ? readDraftShareIntent(user.id, payload.experiment.id) : null
-        const experiment = draftShareIntent === null ? payload.experiment : { ...payload.experiment, shareData: draftShareIntent }
+        const experiment = payload.experiment
         // An "existing dataset" study keeps its imported rows in its tables: a
         // save leaves them out (the server keeps them), so nothing is read back here.
         setSavedCounts(payload.counts)
@@ -348,7 +356,10 @@ export default function CreateExperimentPage() {
         setParticipantInstructions(experiment.participantInstructions ?? '')
         setDatasetMode(experiment.datasetMode ?? 'existing')
         setDatasetName(experiment.datasetName ?? '')
-        setVideoIds(experiment.videoIds ?? '')
+        // A platform study's `videoIds` is its selection; the free-text list belongs to the other modes.
+        const platformStudy = experiment.datasetMode === 'platform'
+        setPlatformSelection(platformStudy ? parsePlatformVideoSelection(experiment.videoIds ?? '') : [])
+        setVideoIds(platformStudy ? '' : experiment.videoIds ?? '')
         setInteractions(experiment.interactions ?? '')
         setMetadata(experiment.metadata ?? '')
         setVideoFormat(experiment.videoFormat === 'short' ? 'short' : 'long')
@@ -396,7 +407,9 @@ export default function CreateExperimentPage() {
         setRecommendationLimit(experiment.recommendationLimit ?? 20)
         setEndFormEnabled(Boolean(experiment.endFormEnabled))
         setQuestions(experiment.questions?.length ? experiment.questions : [{ id: createId(), text: '', type: 'text' }])
-        setShareData(Boolean(experiment.shareData))
+        // "Share data": the live flag of a published study; otherwise the
+        // choice saved with the draft (the server applies it on publishing).
+        setShareData(experiment.status === 'published' ? experiment.shareData : experiment.shareDataOnPublish)
         setParticipantLanguage(experiment.participantLanguage)
         if (experiment.datasetMode === 'existing') {
           setSelectedExistingDatasetId(`saved:${targetId}`)
@@ -442,6 +455,7 @@ export default function CreateExperimentPage() {
 
   function chooseDatasetMode(mode: DatasetMode) {
     setDatasetMode(mode)
+    if (mode === 'platform' && !datasetName.trim()) setDatasetName('Platform videos')
     if (mode !== 'existing') return
     setDatasetName(selectedExistingDataset?.datasetName || selectedExistingDataset?.name || '')
   }
@@ -609,8 +623,9 @@ export default function CreateExperimentPage() {
       participantInstructions: participantInstructions.trim(),
       datasetMode,
       datasetName,
-      videoIds,
-      interactions,
+      // A platform study lists its picked videos here; it imports no interaction log.
+      videoIds: datasetMode === 'platform' ? serializePlatformVideoSelection(platformSelection) : videoIds,
+      interactions: datasetMode === 'platform' ? '' : interactions,
       metadata,
       videoFormat,
       userIds: participantMode === 'openCode' ? userIds : '',
@@ -655,7 +670,10 @@ export default function CreateExperimentPage() {
       recommendationLimit,
       endFormEnabled,
       questions: endFormEnabled ? questions.filter((question) => question.text.trim()) : [],
-      shareData,
+      // The stored flag (PATCH only); the checkbox is the saved choice, which
+      // the server applies when the study is published.
+      shareData: savedShareData,
+      shareDataOnPublish: shareData,
       participantCount: 0,
       syncVersion: version,
       createdAt: originalCreatedAt || now,
@@ -709,15 +727,19 @@ export default function CreateExperimentPage() {
     setSavedStatus(saved.status)
     setSavedEmails(saved.participantEmails)
     setLoadedCode(saved.code)
-    // The sharing choice is a PATCH (never part of a save) and needs a published study:
-    // it rides on the publish PATCH, or follows the save of a published study.
+    // The sharing choice is saved with the draft (`shareDataOnPublish`): the
+    // server applies it when the study is published — by the publish PATCH
+    // below, from the dashboard or another browser, or at once when the save
+    // creates a published study. A published study's own flag changes by PATCH.
     const publishing = intent === 'publish' && saved.status !== 'published'
-    const shareChange = shareData !== base.savedShareData
-    // A draft cannot share yet: its choice is kept in this browser and applied when it is published.
-    if (!publishing && saved.status === 'draft') writeDraftShareIntent(researcherId, saved.id, shareData)
-    if (!publishing && !(saved.status === 'published' && shareChange)) return { experiment: saved, warnings }
+    const storedShareData = isNew ? saved.status === 'published' && draft.shareDataOnPublish : base.savedShareData
+    const shareChange = shareData !== storedShareData
+    if (!publishing && !(saved.status === 'published' && shareChange)) {
+      setSavedShareData(storedShareData)
+      return { experiment: { ...saved, shareData: storedShareData }, warnings }
+    }
     try {
-      const updated = await updateExperiment(researcherId, saved.id, publishing ? { status: 'published', shareData } : { shareData })
+      const updated = await updateExperiment(researcherId, saved.id, publishing ? { status: 'published' } : { shareData })
       setSyncVersion(updated.syncVersion)
       setSavedStatus(updated.status)
       setSavedShareData(Boolean(updated.shareData))
@@ -857,7 +879,7 @@ export default function CreateExperimentPage() {
       selectedExistingDatasetId,
       // Editing an existing-dataset study: its rows are on the server already.
       hasSelectedExistingDatabase: Boolean(selectedExistingSource) || (savedDraft?.datasetMode === 'existing' && selectedExistingDatasetId === `saved:${experimentId}`),
-      videoIds,
+      videoIds: datasetMode === 'platform' ? serializePlatformVideoSelection(platformSelection) : videoIds,
       interactions,
       userIds,
       participantMode,
@@ -1135,6 +1157,10 @@ export default function CreateExperimentPage() {
               metadata={metadata}
               setMetadata={setMetadata}
               needsRatings={needsRatings}
+              platformAvailable={platformVideosAvailable}
+              platformSelection={platformSelection}
+              setPlatformSelection={setPlatformSelection}
+              uploadsEnabled={uploadsEnabled}
             />
           )}
 

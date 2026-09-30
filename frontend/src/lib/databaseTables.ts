@@ -45,6 +45,7 @@ export const DATABASE_TABLE_COLUMNS: Record<ExperimentTableName, string[]> = {
     'datasetName',
     'position',
     'playable',
+    'inDataset',
   ],
   users: ['experimentId', 'userId', 'externalId', 'source', 'profile', 'contactAgain', 'algorithmId', 'assignmentSource', 'joinedAt', 'skippedVideoCount'],
   interactions: [

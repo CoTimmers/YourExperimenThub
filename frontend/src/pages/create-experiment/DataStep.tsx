@@ -7,9 +7,11 @@ import {
   type DatasetMode,
   type ExperimentPurpose,
   type InteractionImportValidation,
+  type PlatformVideoSelection,
   type TrainingVideoSelection,
 } from '../../lib/experiments.ts'
 import { DATASET_OPTIONS } from './options.ts'
+import PlatformVideoPicker from './PlatformVideoPicker.tsx'
 import TruncatedListNotice from '../../components/TruncatedListNotice.tsx'
 
 interface DataStepProps {
@@ -42,6 +44,14 @@ interface DataStepProps {
   metadata: string
   setMetadata: Dispatch<SetStateAction<string>>
   needsRatings: boolean
+  /**
+   * Offer "Videos on this platform": uploads are enabled or a platform video
+   * can be picked (capabilities), or the study already uses platform videos.
+   */
+  platformAvailable: boolean
+  platformSelection: PlatformVideoSelection[]
+  setPlatformSelection: Dispatch<SetStateAction<PlatformVideoSelection[]>>
+  uploadsEnabled: boolean
 }
 
 export default function DataStep({
@@ -72,15 +82,23 @@ export default function DataStep({
   metadata,
   setMetadata,
   needsRatings,
+  platformAvailable,
+  platformSelection,
+  setPlatformSelection,
+  uploadsEnabled,
 }: DataStepProps) {
+  const options = DATASET_OPTIONS.filter((option) => option.value !== 'platform' || platformAvailable || datasetMode === 'platform')
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 2 of 6</div>
       <h2>Dataset</h2>
-      <p>Use a shared dataset, provide external video IDs, or import user-item feedback in any supported format.</p>
+      <p>
+        Use a shared dataset{platformAvailable ? ', pick videos hosted on this platform' : ''}, provide external video IDs,
+        or import user-item feedback in any supported format.
+      </p>
       <fieldset className="builder-lock" disabled={structureLocked}>
       <div className="builder-options">
-        {DATASET_OPTIONS.map((option) => (
+        {options.map((option) => (
           <label className="builder-option" key={option.value}>
             <input
               type="radio"
@@ -138,7 +156,10 @@ export default function DataStep({
           <input id="dataset-name" className="input" value={datasetName} maxLength={EXPERIMENT_LIMITS.datasetNameMaxLength} onChange={(e) => setDatasetName(e.currentTarget.value)} />
         </div>
       )}
-      {datasetMode !== 'existing' && (
+      {datasetMode === 'platform' && (
+        <PlatformVideoPicker selection={platformSelection} setSelection={setPlatformSelection} uploadsEnabled={uploadsEnabled} />
+      )}
+      {datasetMode !== 'existing' && datasetMode !== 'platform' && (
         <div className="builder-grid">
           <div className="field">
             <label htmlFor="video-ids">

@@ -170,6 +170,8 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
     customPostFilterCode: experiment.customPostFilterCode ?? '',
     warmupVideoIds: experiment.warmupVideoIds ?? '',
     warmupMinWatchSeconds: Math.max(1, Number(experiment.warmupMinWatchSeconds ?? 5) || 5),
+    shareData: experiment.shareData === true,
+    shareDataOnPublish: experiment.shareDataOnPublish === true,
     participantCount: Math.max(0, Number(experiment.participantCount) || 0),
     recommendationLimit: Math.max(1, Number(experiment.recommendationLimit ?? 20) || 20),
     interactionDepth: Math.max(0, Number(experiment.interactionDepth ?? 20) || 0),

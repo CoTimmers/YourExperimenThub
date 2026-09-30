@@ -4,10 +4,10 @@ import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
 import { AppError } from '../../lib/errors.js';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
+import { invitationEmailContent } from './invitation-email.js';
+import type { ParticipantLanguage } from './schemas.js';
 import { jsonStrings, mapWithConcurrency } from './shared.js';
 
-/** Contract C16: fixed subject; researcher-controlled text only (escaped) in the body. */
-export const INVITATION_EMAIL_SUBJECT = "You're invited to a research study";
 export const INVITATION_QUOTA_EXCEEDED_CODE = 'INVITATION_QUOTA_EXCEEDED';
 
 export const INVITATION_STATUSES = ['queued', 'not_configured', 'sent', 'failed', 'accepted', 'expired'] as const;
@@ -121,15 +121,6 @@ export function parseParticipantEmails(stored: Prisma.JsonValue): string[] {
   ));
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#039;');
-}
-
 /** The host participants see in the email: operator configuration, never researcher input. */
 function platformHost(): string {
   try {
@@ -140,31 +131,17 @@ function platformHost(): string {
 }
 
 /**
- * The invitation email. Sender (EMAIL_FROM) and subject are the platform's;
- * the only researcher-controlled text is the study name, quoted in the body
+ * The invitation email, in the study's participant language
+ * (invitation-email.ts). Sender (EMAIL_FROM) and subject are the platform's —
+ * the subject is fixed per language and never names the study; the only
+ * researcher-controlled text is the study name, quoted in the body
  * (HTML-escaped), so the feature cannot be used to send arbitrary mail.
  */
-export function invitationEmail(input: { to: string; studyName: string; inviteUrl: string }) {
-  const host = platformHost();
-  const studyName = input.studyName.replace(/[\r\n]+/g, ' ').slice(0, 200);
+export function invitationEmail(input: { to: string; studyName: string; inviteUrl: string; language: ParticipantLanguage }) {
   return {
     from: config.EMAIL_FROM,
     to: [input.to],
-    subject: INVITATION_EMAIL_SUBJECT,
-    text: [
-      `You have been invited to take part in a research study hosted on ${host}.`,
-      '',
-      `Study: "${studyName}"`,
-      '',
-      `Open your personal link to sign in with this email address and start: ${input.inviteUrl}`,
-      '',
-      'If you were not expecting this invitation, you can ignore this email.',
-    ].join('\n'),
-    html: `<p>You have been invited to take part in a research study hosted on ${escapeHtml(host)}.</p>`
-      + `<p>Study: &ldquo;${escapeHtml(studyName)}&rdquo;</p>`
-      + `<p><a href="${escapeHtml(input.inviteUrl)}">Open your personal participant link</a></p>`
-      + `<p>This link is assigned to ${escapeHtml(input.to)}. Sign in with that email address to start the study. `
-      + 'If you were not expecting this invitation, you can ignore this email.</p>',
+    ...invitationEmailContent({ ...input, host: platformHost() }),
   };
 }
 
@@ -172,6 +149,7 @@ async function sendWithResend(input: {
   to: string;
   studyName: string;
   inviteUrl: string;
+  language: ParticipantLanguage;
 }): Promise<void> {
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -209,7 +187,7 @@ async function recordDelivery(
 
 async function deliverInvitations(
   jobs: DeliveryJob[],
-  study: { studyName: string },
+  study: { studyName: string; language: ParticipantLanguage },
   logger: FastifyBaseLogger | undefined,
 ): Promise<void> {
   await mapWithConcurrency(jobs, DELIVERY_CONCURRENCY, async (job) => {
@@ -218,6 +196,7 @@ async function deliverInvitations(
         to: job.email,
         studyName: study.studyName,
         inviteUrl: job.inviteUrl,
+        language: study.language,
       });
       await recordDelivery(job, { deliveryStatus: 'sent', deliveryError: '', sentAt: new Date() });
     } catch (error) {
@@ -369,7 +348,7 @@ export async function issueInvitations(
     const batchId = randomUUID();
     const delivery = deliverInvitations(
       issued.jobs,
-      { studyName: experiment.name },
+      { studyName: experiment.name, language: experiment.participantLanguage },
       options.logger,
     ).catch((err) => {
       options.logger?.warn({ err, experimentId }, 'invitation delivery batch failed');

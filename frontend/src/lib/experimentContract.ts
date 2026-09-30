@@ -20,11 +20,13 @@ export const TRAINING_VIDEO_SELECTIONS = ['random', 'predefined'] as const
 export type TrainingVideoSelection = (typeof TRAINING_VIDEO_SELECTIONS)[number]
 
 /**
- * Where a study's videos come from: `existing` the platform's own videos
- * (shared/seeded), `videoIds` imported video ids or URLs, `interactions` an
- * imported interaction log. The API refuses any other value (400).
+ * Where a study's videos come from: `existing` a copy of a shared dataset
+ * (its rows are the study's imports), `videoIds` imported video ids or URLs,
+ * `interactions` an imported interaction log, `platform` videos hosted on this
+ * platform (their ids listed in the draft's `videoIds`). The API refuses any
+ * other value (400).
  */
-export const DATASET_MODES = ['existing', 'videoIds', 'interactions'] as const
+export const DATASET_MODES = ['existing', 'videoIds', 'interactions', 'platform'] as const
 export type DatasetMode = (typeof DATASET_MODES)[number]
 
 export const VIDEO_FORMATS = ['long', 'short'] as const
@@ -394,6 +396,8 @@ export const SYNC_LIMITS = {
  * `researcherId`, `syntheticRun*`, `participantCount`, `createdAt`,
  * `updatedAt`, and the sharing flags `shareData`/`shareAlgorithm` (PATCH only)
  * — are never sent. `status` only matters when the study is created.
+ * `shareDataOnPublish` is the draft's "Share data" choice: the server applies
+ * it to `shareData` when the study is published (from any client).
  */
 export const EXPERIMENT_SAVE_FIELDS = [
   'id', 'code', 'name', 'status', 'experimentPurpose', 'trainingVideoSelection', 'trainingVideoIds',
@@ -404,7 +408,8 @@ export const EXPERIMENT_SAVE_FIELDS = [
   'customAlgorithmMode', 'customProjectFiles', 'customProjectEnvironmentId', 'participantLanguage',
   'preFilterMethods', 'postFilterMethods', 'customPreFilterName', 'customPreFilterCode', 'customPostFilterName',
   'customPostFilterCode', 'trainBeforeStart', 'warmupInteractions', 'warmupVideoIds', 'warmupMinWatchSeconds',
-  'feedbackTypes', 'interactionDepth', 'recommendationLimit', 'endFormEnabled', 'questions', 'syncVersion',
+  'feedbackTypes', 'interactionDepth', 'recommendationLimit', 'endFormEnabled', 'questions', 'shareDataOnPublish',
+  'syncVersion',
 ] as const
 export type ExperimentSaveField = (typeof EXPERIMENT_SAVE_FIELDS)[number]
 

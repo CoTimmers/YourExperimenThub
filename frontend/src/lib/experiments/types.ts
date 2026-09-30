@@ -134,7 +134,14 @@ export interface ExperimentDraft {
   recommendationLimit: number
   endFormEnabled: boolean
   questions: FeedbackQuestion[]
+  /** The study's dataset is in the shared library (published studies only; changed by PATCH). */
   shareData: boolean
+  /**
+   * The "Share data" choice saved with the draft: the server applies it to
+   * `shareData` when the study is published (a publish PATCH from any client,
+   * or a save that creates a published study).
+   */
+  shareDataOnPublish: boolean
   participantCount: number
   /**
    * Server optimistic-concurrency version (contract C2): 0 until the first
@@ -197,10 +204,19 @@ export interface ExperimentVideoRow {
   datasetName: string
   position: number
   playable: boolean
+  /**
+   * False for a video the study has only because its warm-up or training
+   * list names it: it leaves the study when the list stops naming it. True
+   * for the dataset's own videos (they stay whatever the lists say).
+   */
+  inDataset: boolean
 }
 
-/** A video of the summaries and participant payloads (contract C15): the row without `metadataJson`. */
-export type ExperimentVideoSummaryRow = Omit<ExperimentVideoRow, 'metadataJson'>
+/**
+ * A video of the summaries and participant payloads (contract C15): the row
+ * without `metadataJson`; `inDataset` is in owner and shared summaries only.
+ */
+export type ExperimentVideoSummaryRow = Omit<ExperimentVideoRow, 'metadataJson' | 'inDataset'> & { inDataset?: boolean }
 
 /**
  * A participant row. The server writes every row except researcher imports
@@ -380,6 +396,7 @@ export interface ExperimentImportTables {
 /** The identity of a video row: what a save must send for every video (the rest is enrichment). */
 export type ExperimentVideoIdentityField =
   'videoId' | 'source' | 'sourceId' | 'title' | 'url' | 'providerUrl' | 'thumbnailUrl' | 'datasetName' | 'position' | 'playable'
+  | 'inDataset'
 
 /**
  * A video of a save: the identity fields; the enrichment fields are optional

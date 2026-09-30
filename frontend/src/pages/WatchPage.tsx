@@ -7,6 +7,7 @@ import type { Reaction, VideoCard as VideoCardData, VideoFull } from '../api/typ
 import Avatar from '../components/Avatar.tsx'
 import EmptyState from '../components/EmptyState.tsx'
 import ExperimentFeedbackPanel from '../components/ExperimentFeedbackPanel.tsx'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import {
   experimentFeedbackRequirementMessage,
   feedbackForVideo,
@@ -31,6 +32,7 @@ import {
   ParticipantLanguageContext,
   participantStrings,
   rememberedStudyLanguage,
+  useParticipantDictionary,
   useStudyLanguage,
 } from '../lib/i18n/participant.ts'
 import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime, watchEventMetadata } from '../lib/watchTime.ts'
@@ -41,6 +43,7 @@ import {
   existingDatasetVideoItems,
   experimentVideoPhaseSessionKey,
   impressionInteractionId,
+  isStoredDatasetMode,
   markExperimentVideoComplete,
   writeSessionFlag,
 } from '../lib/experiments.ts'
@@ -59,9 +62,13 @@ import DescriptionBox from './watch/DescriptionBox.tsx'
 import WatchStyles from './watch/WatchStyles.tsx'
 import { ShareIcon, ThumbIcon } from './watch/icons.tsx'
 
-/** Watch pages only run studies on existing long-form datasets; anything else is treated as "no study". */
+/**
+ * Watch pages only run long-form studies whose videos live on the platform's
+ * feed (a shared-dataset copy or a platform-video study); anything else is
+ * treated as "no study".
+ */
 function longFormExistingStudy(study: ResolvedStudy | null): ResolvedStudy | null {
-  return study?.experiment.datasetMode === 'existing' && study.experiment.videoFormat === 'long' ? study : null
+  return study && isStoredDatasetMode(study.experiment.datasetMode) && study.experiment.videoFormat === 'long' ? study : null
 }
 
 /**
@@ -140,7 +147,9 @@ function WatchView({ videoId }: { videoId: string }) {
   const language = activeExperiment?.participantLanguage
     ?? (experimentCode ? rememberedStudyLanguage(experimentCode) : null)
     ?? DEFAULT_PARTICIPANT_LANGUAGE
-  const t = participantStrings(language)
+  // A study page waits for its language's dictionary (no English flash); outside studies it is English.
+  const dictionary = useParticipantDictionary(inStudy ? language : null)
+  const t = dictionary ?? participantStrings(null)
   useStudyLanguage(inStudy ? language : null)
 
   const studyVideos = useMemo(() => (study ? existingDatasetVideoItems(study.database.videos) : []), [study])
@@ -538,6 +547,7 @@ function WatchView({ videoId }: { videoId: string }) {
   )
   const studyUrl = activeExperiment ? withResearchPreview(`/experiment/${encodeURIComponent(activeExperiment.code)}`, isPreview) : '/'
 
+  if (!dictionary) return <ParticipantLoading />
   if (loading || (experimentCode && !studyLookupSettled)) return wrap(<WatchSkeleton />)
 
   if (error || !video) {

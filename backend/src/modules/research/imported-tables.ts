@@ -23,7 +23,7 @@ export interface ImportedTablesInput {
  * Writes the provided imported tables of `experimentId` (inside the saving
  * transaction):
  * - videos: upserted by id. The researcher's identity fields (`source`,
- *   `sourceId`, `url`, `datasetName`, `position`) are written, and `title`,
+ *   `sourceId`, `url`, `datasetName`, `position`, `inDataset`) are written, and `title`,
  *   `providerUrl` and `thumbnailUrl` while the row was never enriched; the
  *   server-owned fields of a video the experiment already has (`playable`,
  *   every enrichment field, those three once enrichment wrote them, and an
@@ -103,12 +103,13 @@ async function upsertVideos(tx: Prisma.TransactionClient, experimentId: string, 
     INSERT INTO "ResearchExperimentVideo" (
       "experimentId", "videoId", "source", "sourceId", "title", "url", "providerUrl", "thumbnailUrl",
       "description", "channelTitle", "publishedAt", "durationSeconds", "viewCount", "likeCount", "commentCount",
-      "tags", "metadataJson", "enrichmentStatus", "enrichedAt", "enrichmentError", "datasetName", "position", "playable"
+      "tags", "metadataJson", "enrichmentStatus", "enrichedAt", "enrichmentError", "datasetName", "position", "playable",
+      "inDataset"
     )
     SELECT ${experimentId}, v."videoId", v."source", v."sourceId", v."title", v."url", v."providerUrl", v."thumbnailUrl",
       v."description", v."channelTitle", v."publishedAt", v."durationSeconds", v."viewCount", v."likeCount", v."commentCount",
       v."tags", CASE WHEN v."metadataJson" = '' THEN NULL ELSE v."metadataJson"::jsonb END,
-      v."enrichmentStatus", v."enrichedAt", v."enrichmentError", v."datasetName", v."position", v."playable"
+      v."enrichmentStatus", v."enrichedAt", v."enrichmentError", v."datasetName", v."position", v."playable", v."inDataset"
     FROM unnest(
       ${ids}::text[], ${column('source')}::text[], ${column('sourceId')}::text[], ${column('title')}::text[],
       ${column('url')}::text[], ${column('providerUrl')}::text[], ${column('thumbnailUrl')}::text[],
@@ -117,11 +118,12 @@ async function upsertVideos(tx: Prisma.TransactionClient, experimentId: string, 
       ${column('commentCount')}::text[], ${column('tags')}::text[],
       ${videos.map((video) => (video.metadataJson === null ? '' : JSON.stringify(video.metadataJson)))}::text[],
       ${column('enrichmentStatus')}::text[], ${column('enrichedAt')}::text[], ${column('enrichmentError')}::text[],
-      ${column('datasetName')}::text[], ${column('position')}::int[], ${column('playable')}::boolean[]
+      ${column('datasetName')}::text[], ${column('position')}::int[], ${column('playable')}::boolean[],
+      ${column('inDataset')}::boolean[]
     ) AS v(
       "videoId", "source", "sourceId", "title", "url", "providerUrl", "thumbnailUrl", "description", "channelTitle",
       "publishedAt", "durationSeconds", "viewCount", "likeCount", "commentCount", "tags", "metadataJson",
-      "enrichmentStatus", "enrichedAt", "enrichmentError", "datasetName", "position", "playable"
+      "enrichmentStatus", "enrichedAt", "enrichmentError", "datasetName", "position", "playable", "inDataset"
     )
     ON CONFLICT ("experimentId", "videoId") DO UPDATE SET
       "source" = EXCLUDED."source",
@@ -129,6 +131,7 @@ async function upsertVideos(tx: Prisma.TransactionClient, experimentId: string, 
       "url" = EXCLUDED."url",
       "datasetName" = EXCLUDED."datasetName",
       "position" = EXCLUDED."position",
+      "inDataset" = EXCLUDED."inDataset",
       -- Enrichment and playability are server-owned for an existing video
       -- (a stale builder copy never overwrites them) — unless the save changes
       -- the video's identity (source, sourceId, url): then it is a new video

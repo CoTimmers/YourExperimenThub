@@ -44,6 +44,7 @@ import type {
   SharedDatasetTableCounts,
 } from '../lib/experiments/types.ts'
 import { normalizeResearchCapabilities, type ResearchCapabilities } from '../lib/researchCapabilities.ts'
+import { normalizePlatformCapabilities, type PlatformCapabilities } from '../lib/platformCapabilities.ts'
 import {
   MY_EXPERIMENTS_PAGE_LIMIT,
   SYNTHETIC_LIMITS,
@@ -91,6 +92,11 @@ export type RegisterInput =
       /** Required when registration-options says `code`. */
       researcherSignupCode?: string
     }
+
+/** `GET /capabilities` (public): what this server offers (uploads), validated field by field. */
+export async function getPlatformCapabilities(options?: RequestOptions): Promise<PlatformCapabilities> {
+  return normalizePlatformCapabilities(await api.get<unknown>('/capabilities', options))
+}
 
 /** GET /auth/registration-options — whether researchers may self-register here. */
 export function getRegistrationOptions(options?: RequestOptions): Promise<RegistrationOptions> {

@@ -9,13 +9,16 @@ import {
   isParticipantLanguage,
   type ParticipantLanguage,
 } from '../lib/experimentContract.ts'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import { loadPublishedStudyByCode } from '../lib/experiments.ts'
 import {
   PARTICIPANT_LANGUAGE_NAMES,
   ParticipantLanguageContext,
+  loadParticipantStrings,
   participantStrings,
   preferredParticipantLanguage,
   rememberStudyLanguage,
+  useParticipantDictionary,
   useStudyLanguage,
   withLanguageParam,
 } from '../lib/i18n/participant.ts'
@@ -58,7 +61,8 @@ export default function ParticipantStartPage() {
   const location = useLocation()
   const [, setSearchParams] = useSearchParams()
   const language = preferredParticipantLanguage(location.search)
-  const t = participantStrings(language)
+  const dictionary = useParticipantDictionary(language)
+  const t = dictionary ?? participantStrings(null)
   useStudyLanguage(language)
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -100,6 +104,8 @@ export default function ParticipantStartPage() {
         // The study page speaks the study's language from its first paint.
         const studyLanguage = study.experiment.participantLanguage
         rememberStudyLanguage(studyCode, studyLanguage)
+        // Its dictionary first, so the study page needs no loader (it falls back to English if the chunk fails).
+        await loadParticipantStrings(studyLanguage).catch(() => undefined)
         navigate(withLanguageParam(`/experiment/${encodeURIComponent(studyCode)}`, studyLanguage))
         return
       }
@@ -110,6 +116,9 @@ export default function ParticipantStartPage() {
       setLoading(false)
     }
   }
+
+  // The page's language is on its way (no English flash).
+  if (!dictionary) return <ParticipantLoading />
 
   return (
     <ParticipantLanguageContext.Provider value={language}>

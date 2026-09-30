@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '../api/client'
+import * as endpoints from '../api/endpoints'
+import type { User } from '../api/types'
+import { AuthContext, type AuthContextValue } from '../context/auth-context'
+import { normalizePlatformCapabilities, UPLOADS_DISABLED_CODE } from '../lib/platformCapabilities'
+import { uploadErrorMessage } from '../lib/uploadErrors'
+import { loadPlatformCapabilities, resetPlatformCapabilitiesForTests } from '../lib/usePlatformCapabilities'
+import Navbar from './Navbar'
+import UploadsGate from './UploadsGate'
+
+vi.mock('../api/endpoints', () => ({
+  getPlatformCapabilities: vi.fn(),
+}))
+
+declare global {
+  var IS_REACT_ACT_ENVIRONMENT: boolean
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const capabilities = vi.mocked(endpoints.getPlatformCapabilities)
+
+const researcher: User = {
+  id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x',
+}
+
+function auth(user: User | null): AuthContextValue {
+  return {
+    user,
+    accountProfile: user ? { accountType: user.accountType } : null,
+    ready: true,
+    login: vi.fn(),
+    register: vi.fn(),
+    logout: vi.fn(),
+    refreshUser: vi.fn(),
+    setAccountProfile: vi.fn(),
+  }
+}
+
+let root: Root | null = null
+let container: HTMLDivElement
+
+async function mount(element: React.ReactNode, user: User | null = null, entry = '/upload') {
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+  await act(async () => {
+    root!.render(
+      <AuthContext.Provider value={auth(user)}>
+        <MemoryRouter initialEntries={[entry]}>
+          <Routes>
+            <Route path="*" element={element} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    )
+  })
+  // The capability request settles.
+  await act(async () => {
+    await Promise.resolve()
+  })
+}
+
+beforeEach(() => {
+  resetPlatformCapabilitiesForTests()
+  capabilities.mockReset()
+})
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount())
+  root = null
+  container?.remove()
+})
+
+describe('video uploads switch (GET /capabilities)', () => {
+  it('reads only an explicit true as "uploads enabled"', () => {
+    expect(normalizePlatformCapabilities({ videoUploads: true })).toEqual({ videoUploads: true })
+    expect(normalizePlatformCapabilities({ videoUploads: 'true' })).toEqual({ videoUploads: false })
+    expect(normalizePlatformCapabilities(null)).toEqual({ videoUploads: false })
+  })
+
+  it('asks the server once per page load and retries after a failure', async () => {
+    capabilities.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValue({ videoUploads: true })
+    await expect(loadPlatformCapabilities()).rejects.toThrow('offline')
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true })
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true })
+    expect(capabilities).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows a clear page instead of Upload/Studio on a server without uploads, before any sign-in', async () => {
+    capabilities.mockResolvedValue({ videoUploads: false })
+    await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
+    expect(container.textContent).toContain('Uploads are disabled on this server')
+    expect(container.textContent).toContain('Videos already on the platform can still be watched')
+    expect(container.textContent).not.toContain('UPLOAD-FORM')
+  })
+
+  it('opens the page where uploads are enabled, and lets the server decide when the switch cannot be read', async () => {
+    capabilities.mockResolvedValue({ videoUploads: true })
+    await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
+    expect(container.textContent).toContain('UPLOAD-FORM')
+    await act(async () => root!.unmount())
+    container.remove()
+
+    resetPlatformCapabilitiesForTests()
+    capabilities.mockRejectedValue(new ApiError(0, 'NETWORK', 'offline'))
+    await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
+    expect(container.textContent).toContain('UPLOAD-FORM')
+    // The server's refusal then reads plainly.
+    expect(uploadErrorMessage(new ApiError(403, UPLOADS_DISABLED_CODE, 'Video uploads are disabled on this server')))
+      .toContain('Video uploads are disabled on this server')
+    expect(uploadErrorMessage(new ApiError(403, 'FORBIDDEN', 'Only researcher accounts can upload videos')))
+      .toBe('Only researcher accounts can upload videos.')
+  })
+
+  it('lists Upload video and Your videos in the researcher menu only when uploads are enabled', async () => {
+    const menuItems = async () => {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')!.click()
+      })
+      return Array.from(container.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent?.trim())
+    }
+    capabilities.mockResolvedValue({ videoUploads: false })
+    await mount(<Navbar />, researcher, '/researcher')
+    expect(await menuItems()).toEqual(['Your channel', 'Researcher dashboard', 'Join experiment', 'Sign out'])
+    await act(async () => root!.unmount())
+    container.remove()
+
+    resetPlatformCapabilitiesForTests()
+    capabilities.mockResolvedValue({ videoUploads: true })
+    await mount(<Navbar />, researcher, '/researcher')
+    const items = await menuItems()
+    expect(items).toEqual(['Your channel', 'Upload video', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Sign out'])
+    expect(container.querySelector('a[href="/upload"]')).not.toBeNull()
+    expect(container.querySelector('a[href="/studio"]')).not.toBeNull()
+  })
+})

@@ -173,6 +173,8 @@ jobs:
             echo "JWT_SECRET=$(openssl rand -hex 48)"
             echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
             echo "RESEARCHER_SIGNUP_CODE=$code"
+            # The smoke journey uploads a video (uploads are off by default).
+            echo "VIDEO_UPLOADS_ENABLED=true"
           } > .env
           echo "RESEARCHER_SIGNUP_CODE=$code" >> "$GITHUB_ENV"
       - name: Build and start the stack
@@ -190,6 +192,9 @@ jobs:
           exit 1
       - name: Smoke journey (auth cookies, upload, stream, social, search)
         run: node scripts/e2e-smoke.mjs http://localhost:8080
+        env:
+          # Fail instead of skipping the media steps if uploads were not enabled.
+          EXPECT_VIDEO_UPLOADS: "true"
       - name: Researcher algorithm journey (custom numpy code in the sandbox)
         run: node scripts/e2e-research-algorithm.mjs http://localhost:8080
       - name: Dump compose state and logs

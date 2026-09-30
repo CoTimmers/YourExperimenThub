@@ -50,6 +50,12 @@ if [[ ! -f "$repo_root/backend/.env" ]]; then
   echo "Created backend/.env from the development template."
 else
   echo "Keeping existing backend/.env."
+  # Development accepts video uploads (the server's default is off); an older
+  # copy of the template does not name the switch yet.
+  if ! grep -qE '^[[:space:]]*VIDEO_UPLOADS_ENABLED[[:space:]]*=' "$repo_root/backend/.env"; then
+    printf '\n# Development accepts video uploads (the server default is false).\nVIDEO_UPLOADS_ENABLED=true\n' >> "$repo_root/backend/.env"
+    echo "Added VIDEO_UPLOADS_ENABLED=true to backend/.env."
+  fi
 fi
 
 echo "Installing backend dependencies…"

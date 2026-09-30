@@ -54,7 +54,7 @@ function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     preFilterMethods: [], postFilterMethods: [], customPreFilterName: '', customPreFilterCode: '', customPostFilterName: '',
     customPostFilterCode: '', shareAlgorithm: false, trainBeforeStart: false, warmupInteractions: 0, warmupVideoIds: '',
     warmupMinWatchSeconds: 5, feedbackTypes: ['rating'], interactionDepth: 2, recommendationLimit: 5, endFormEnabled: false,
-    questions: [], shareData: true, participantCount: 3, syncVersion: 4,
+    questions: [], shareData: true, shareDataOnPublish: true, participantCount: 3, syncVersion: 4,
     createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z',
     ...overrides,
   }
@@ -152,6 +152,13 @@ describe('dataset sharing on the dashboard', () => {
     await render(<ResearcherDashboardPage />)
     expect(() => button('Share data')).toThrow()
     expect(endpoints.patchResearchExperiment).not.toHaveBeenCalled()
+  })
+
+  it('shows the sharing choice saved with a draft (applied by the server when it is published)', async () => {
+    vi.mocked(endpoints.listAllMyResearchExperiments).mockResolvedValue([experiment({ status: 'draft', shareData: false, shareDataOnPublish: true })])
+    await render(<ResearcherDashboardPage />)
+    expect(document.body.textContent).toContain('Shared when published')
+    expect(document.body.textContent).not.toContain('Shared in library')
   })
 
   it('keeps "Share data" on a published study', async () => {

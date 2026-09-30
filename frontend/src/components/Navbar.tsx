@@ -6,6 +6,7 @@ import { languageFromSearch, participantStrings, useShellLanguage } from '../lib
 import { signInHref } from '../lib/safeRedirect.ts'
 import { SEARCH_QUERY_LIMITS, SEARCH_TOO_SHORT_HINT, searchableQuery } from '../lib/searchQuery.ts'
 import { isStudyRoute } from '../lib/studyShell.ts'
+import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 import Avatar from './Avatar.tsx'
 import BrandWordmark from './BrandWordmark.tsx'
 
@@ -40,6 +41,8 @@ export default function Navbar() {
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const isResearcher = accountProfile?.accountType === 'researcher'
+  // Upload and Studio only where the server accepts uploads (GET /capabilities).
+  const uploadsEnabled = usePlatformCapabilities().capabilities?.videoUploads === true
   // Inside a study: no search, no platform links (the study language labels what remains).
   const studyMode = isStudyRoute(location.pathname, location.search)
   const shellLanguage = useShellLanguage()
@@ -175,6 +178,24 @@ export default function Navbar() {
                     </svg>
                     Your channel
                   </Link>
+                )}
+                {isResearcher && !studyMode && uploadsEnabled && (
+                  <>
+                    <Link to="/upload" className="menu__item" role="menuitem">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                        <path d="M12 16V4M7 9l5-5 5 5" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" strokeLinecap="round" />
+                      </svg>
+                      Upload video
+                    </Link>
+                    <Link to="/studio" className="menu__item" role="menuitem">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                        <rect x="3" y="5" width="18" height="14" rx="2" />
+                        <path d="M10 9.5v5l4.5-2.5L10 9.5Z" fill="currentColor" stroke="none" />
+                      </svg>
+                      Your videos
+                    </Link>
+                  </>
                 )}
                 {isResearcher && (
                   <Link to="/researcher" className="menu__item" role="menuitem">

@@ -114,6 +114,21 @@ export const PAGE_CSS = `
 .builder-import-status { display: block; margin-top: 6px; color: #15803d; font-size: 12px; line-height: 1.4; }
 .builder-import-status.error { color: var(--danger); }
 .builder-datasets { margin-top: 16px; }
+.builder-platform { display: grid; gap: 16px; margin-top: 16px; }
+.builder-platform__selected, .builder-platform__browse { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); }
+.builder-platform__heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.builder-platform__list { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; max-height: 420px; overflow-y: auto; }
+.builder-platform__row { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 6px 8px; border-radius: 6px; }
+.builder-platform__row.picked { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.builder-platform__row:hover { background: var(--bg-hover); }
+.builder-platform__position { flex: none; width: 24px; color: var(--text-2); font-size: 12px; text-align: right; }
+.builder-platform__thumb { flex: none; width: 80px; height: 45px; border-radius: 4px; object-fit: cover; background: var(--chip); }
+.builder-platform__thumb--empty { display: inline-block; }
+.builder-platform__text { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.builder-platform__text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.builder-platform__text code, .builder-platform__text .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-2); }
+.builder-platform__actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.builder-platform .chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .builder-dataset-state { padding: 12px 0; color: var(--text-2); font-size: 13px; }
 .builder-personas { margin-top: 16px; border-top: 1px solid var(--border); }
 .builder-persona { padding: 16px 0; border-bottom: 1px solid var(--border); }

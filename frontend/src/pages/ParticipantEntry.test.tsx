@@ -2,12 +2,12 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/client'
 import * as endpoints from '../api/endpoints'
 import * as experiments from '../lib/experiments'
 import type { ExperimentDraft } from '../lib/experiments'
-import { participantStrings, rememberedStudyLanguage } from '../lib/i18n/participant'
+import { loadParticipantStrings, participantStrings, rememberedStudyLanguage } from '../lib/i18n/participant'
 import { readPendingInvitationToken, storePendingInvitationToken } from '../lib/invitations'
 import ParticipantInvitationPage from './ParticipantInvitationPage'
 import ParticipantStartPage from './ParticipantStartPage'
@@ -86,6 +86,11 @@ async function submitCode(code: string) {
 function publishedStudy(code: string, participantLanguage: ExperimentDraft['participantLanguage']) {
   return { experiment: { code, participantLanguage } as ExperimentDraft, database: {} } as unknown as Awaited<ReturnType<typeof experiments.loadPublishedStudyByCode>>
 }
+
+// The pages wait for fr/nl/de (loaded on demand, lib/i18n/participant.test.tsx); here they are ready.
+beforeAll(async () => {
+  await Promise.all((['fr', 'nl', 'de'] as const).map((language) => loadParticipantStrings(language)))
+})
 
 beforeEach(() => {
   vi.mocked(endpoints.acceptResearchExperimentInvitation).mockReset()

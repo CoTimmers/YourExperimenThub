@@ -9,10 +9,14 @@ import type { User } from '../api/types'
 import { AuthContext, type AuthContextValue } from '../context/auth-context'
 import type { ExperimentDraft } from '../lib/experiments'
 import { logoutGuardReasons } from '../lib/logoutGuards'
+import { resetPlatformCapabilitiesForTests } from '../lib/usePlatformCapabilities'
 import CreateExperimentPage from './CreateExperimentPage'
 
 vi.mock('../api/endpoints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/endpoints')>()),
+  getFeed: vi.fn(),
+  getMine: vi.fn(),
+  getPlatformCapabilities: vi.fn(),
   getPublishedAlgorithms: vi.fn(),
   getResearchCapabilities: vi.fn(),
   getResearchExperimentDatabase: vi.fn(),
@@ -21,6 +25,7 @@ vi.mock('../api/endpoints', async (importOriginal) => ({
   listAllSharedResearchDatasets: vi.fn(),
   patchResearchExperiment: vi.fn(),
   saveResearchExperimentDatabase: vi.fn(),
+  search: vi.fn(),
   sendResearchExperimentInvitations: vi.fn(),
   startResearchSyntheticRuns: vi.fn(),
 }))
@@ -103,6 +108,7 @@ function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     endFormEnabled: true,
     questions: [{ id: 'q1', text: 'The recommendations matched my interests.', type: 'agreement' }],
     shareData: false,
+    shareDataOnPublish: false,
     participantCount: 0,
     syncVersion: 5,
     createdAt: '2026-09-01T00:00:00.000Z',
@@ -207,6 +213,11 @@ function savedBodies() {
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
+  resetPlatformCapabilitiesForTests()
+  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false })
+  vi.mocked(endpoints.getFeed).mockResolvedValue({ items: [], nextCursor: null })
+  vi.mocked(endpoints.getMine).mockResolvedValue({ items: [], nextCursor: null })
+  vi.mocked(endpoints.search).mockResolvedValue({ items: [], nextCursor: null })
   vi.mocked(endpoints.getSharedResearchDatasets).mockResolvedValue({ items: [], nextCursor: null })
   vi.mocked(endpoints.getPublishedAlgorithms).mockResolvedValue({ items: [], nextCursor: null })
   vi.mocked(endpoints.listAllSharedResearchDatasets).mockResolvedValue([])
@@ -260,23 +271,32 @@ describe('saving keeps the status (no silent unpublish)', () => {
 
     // Nothing was edited: publishing needs no save, only the PATCH.
     expect(savedBodies()).toEqual([])
-    // The sharing choice rides on the publish PATCH (it is never part of a save).
-    expect(endpoints.patchResearchExperiment).toHaveBeenCalledWith('exp-1', { status: 'published', shareData: false, shareAlgorithm: undefined })
+    // The sharing choice is the stored draft's: the server applies it on publishing.
+    expect(endpoints.patchResearchExperiment).toHaveBeenCalledWith('exp-1', { status: 'published', shareData: undefined, shareAlgorithm: undefined })
     expect(router!.state.location.pathname).toBe('/researcher')
   })
 
-  it('applies "Share data after completion" with the publish PATCH, and with a PATCH after saving a published study (FIX-BE regression)', async () => {
+  it('saves "Share data after completion" with the draft and publishes with a bare status PATCH (the server applies it)', async () => {
     vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ status: 'draft' }))
     vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 6, status: 'draft', createdAt: 'x', updatedAt: 'x', warnings: [] })
-    vi.mocked(endpoints.patchResearchExperiment).mockResolvedValue({ experiment: experiment({ status: 'published', shareData: true, syncVersion: 7 }) })
+    vi.mocked(endpoints.patchResearchExperiment).mockResolvedValue({ experiment: experiment({ status: 'published', shareData: true, shareDataOnPublish: true, syncVersion: 7 }) })
     await renderEditor()
     await click(flowStep())
-    expect(text()).toContain('Applied when you publish the study (the choice of a saved draft is kept in this browser')
+    expect(text()).toContain('Saved with the draft and applied when the study is published, here or from the dashboard')
     await click(checkbox('Share data after completion'))
     await click(button('Publish study'))
     await click(button('Publish study', container!.querySelector<HTMLElement>('.builder-publish-dialog')!))
     expect(savedBodies()[0]!.experiment).not.toHaveProperty('shareData')
-    expect(endpoints.patchResearchExperiment).toHaveBeenCalledWith('exp-1', { status: 'published', shareData: true, shareAlgorithm: undefined })
+    expect(savedBodies()[0]!.experiment).toMatchObject({ shareDataOnPublish: true })
+    expect(endpoints.patchResearchExperiment).toHaveBeenCalledWith('exp-1', { status: 'published', shareData: undefined, shareAlgorithm: undefined })
+  })
+
+  it('shows the sharing choice saved with a draft, whichever browser saved it', async () => {
+    localStorage.clear()
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ status: 'draft', shareDataOnPublish: true }))
+    await renderEditor()
+    await click(flowStep())
+    expect(checkbox('Share data after completion').checked).toBe(true)
   })
 
   it('shares a published study with a PATCH after the save (only when the choice changed)', async () => {
@@ -464,5 +484,124 @@ describe('save conflicts (409 syncVersion)', () => {
 
     expect(container!.querySelector<HTMLInputElement>('#experiment-name')!.value).toBe('Renamed in another tab')
     expect(text()).not.toContain('You have unsaved changes.')
+  })
+})
+
+describe('Videos on this platform (dataset mode `platform`)', () => {
+  const card = (id: string, title: string) => ({
+    id, title, thumbnailUrl: `/media/videos/${id}/thumb`, durationSec: 65, viewCount: 3, publishedAt: '2026-09-01T00:00:00.000Z',
+    channel: { id: 'c1', handle: 'lab', displayName: 'Lab channel', avatarColor: '#000' },
+  })
+  const studio = (id: string, title: string, visibility: 'public' | 'unlisted' | 'private') => ({
+    id, title, thumbnailUrl: null, durationSec: 30, viewCount: 0, publishedAt: '2026-09-01T00:00:00.000Z', visibility,
+    likeCount: 0, dislikeCount: 0, commentCount: 0,
+  })
+  const capabilities = (platformVideos: boolean) => ({
+    emailDelivery: true,
+    pythonProjects: false,
+    environments: { maxEnvironments: 3, maxTotalBytes: 1, maxEnvironmentBytes: 1, dailyComputeSeconds: 1 },
+    platformVideos,
+  })
+  const dataStep = () => Array.from(container!.querySelectorAll<HTMLButtonElement>('.builder-step')).find((step) => step.textContent?.includes('Data'))!
+  const pickerRow = (title: string) => Array.from(container!.querySelectorAll<HTMLLIElement>('.builder-platform__browse li'))
+    .find((row) => row.querySelector('strong')?.textContent === title)!
+
+  it('is not offered without uploads and without a platform video to pick', async () => {
+    vi.mocked(endpoints.getResearchCapabilities).mockResolvedValue(capabilities(false))
+    await renderEditor('/researcher/experiments/new')
+    await click(dataStep())
+    expect(text()).toContain('Choose existing dataset')
+    expect(text()).not.toContain('Videos on this platform')
+  })
+
+  it('is offered where uploads are enabled even before any video exists, with a link to the upload page', async () => {
+    vi.mocked(endpoints.getResearchCapabilities).mockResolvedValue(capabilities(false))
+    vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: true })
+    await renderEditor('/researcher/experiments/new')
+    await click(dataStep())
+    await click(checkbox('Videos on this platform'))
+    expect(text()).toContain('No public video yet.')
+    expect(container!.querySelector('a[href="/upload"]')?.getAttribute('target')).toBe('_blank')
+  })
+
+  it('picks, orders and saves platform videos as the study\'s video table (like the API-only rows)', async () => {
+    vi.mocked(endpoints.getResearchCapabilities).mockResolvedValue(capabilities(true))
+    vi.mocked(endpoints.getFeed).mockResolvedValue({ items: [card('p-1', 'First public'), card('p-2', 'Second public')], nextCursor: 'more' })
+    vi.mocked(endpoints.getMine).mockResolvedValue({
+      items: [studio('m-1', 'My unlisted stimulus', 'unlisted'), studio('m-2', 'My private draft', 'private')],
+      nextCursor: null,
+    })
+    vi.mocked(endpoints.search).mockResolvedValue({ items: [card('p-9', 'Cats on a boat')], nextCursor: null })
+    vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 1, status: 'published', createdAt: 'x', updatedAt: 'x', warnings: [] })
+    await renderEditor('/researcher/experiments/new')
+    await click(dataStep())
+    await click(checkbox('Videos on this platform'))
+    expect(endpoints.getFeed).toHaveBeenCalledWith({ sort: 'latest', cursor: undefined, limit: 24 }, expect.anything())
+
+    // Publishing without a video is refused on the Data step.
+    await click(button('Publish study'))
+    await click(button('Publish study', container!.querySelector<HTMLElement>('.builder-publish-dialog')!))
+    expect(text()).toContain('Pick at least one video from this platform.')
+    expect(endpoints.saveResearchExperimentDatabase).not.toHaveBeenCalled()
+
+    await click(pickerRow('First public').querySelector('button')!)
+    await click(pickerRow('Second public').querySelector('button')!)
+    expect(pickerRow('First public').querySelector('button')!.getAttribute('aria-pressed')).toBe('true')
+    // Second first: the study order is the list order.
+    await click(container!.querySelector<HTMLButtonElement>('button[aria-label="Move \\"Second public\\" up"]')!)
+    // More pages of public videos.
+    vi.mocked(endpoints.getFeed).mockResolvedValueOnce({ items: [card('p-3', 'Third public')], nextCursor: null })
+    await click(button('Load more'))
+    expect(endpoints.getFeed).toHaveBeenLastCalledWith({ sort: 'latest', cursor: 'more', limit: 24 }, expect.anything())
+    expect(pickerRow('Third public')).toBeDefined()
+    // Searching public videos (debounced).
+    await type('#platform-video-search', 'cats')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350))
+    })
+    await settle()
+    expect(endpoints.search).toHaveBeenCalledWith({ q: 'cats', sort: 'relevance', cursor: undefined, limit: 24 }, expect.anything())
+    expect(pickerRow('Cats on a boat')).toBeDefined()
+    // Own uploads: unlisted can be used, private cannot.
+    await click(button('My uploads'))
+    expect(pickerRow('My private draft').querySelector('button')!.disabled).toBe(true)
+    await click(pickerRow('My unlisted stimulus').querySelector('button')!)
+    expect(text()).toContain('Study videos (3)')
+
+    await click(button('Publish study'))
+    await click(button('Publish study', container!.querySelector<HTMLElement>('.builder-publish-dialog')!))
+    const [body] = savedBodies()
+    expect(body!.experiment).toMatchObject({
+      datasetMode: 'platform',
+      datasetName: 'Platform videos',
+      status: 'published',
+      videoIds: 'p-2 | Second public\np-1 | First public\nm-1 | My unlisted stimulus',
+      interactions: '',
+    })
+    expect(body!.database.videos!.map((video) => [video.videoId, video.source, video.sourceId, video.url, video.position, video.inDataset])).toEqual([
+      ['p-2', 'platform', 'p-2', '/watch/p-2', 1, true],
+      ['p-1', 'platform', 'p-1', '/watch/p-1', 2, true],
+      ['m-1', 'platform', 'm-1', '/watch/m-1', 3, true],
+    ])
+    expect(body!.database.interactions).toEqual([])
+    expect(router!.state.location.pathname).toBe('/researcher')
+  })
+
+  it('reopens a platform study with its picked videos, even when the platform has no other video', async () => {
+    vi.mocked(endpoints.getResearchCapabilities).mockResolvedValue(capabilities(false))
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({
+      status: 'draft', datasetMode: 'platform', datasetName: 'Stimuli', videoIds: 'p-1 | First public\np-2 | Second public',
+    }))
+    vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 6, status: 'draft', createdAt: 'x', updatedAt: 'x', warnings: [] })
+    await renderEditor()
+    await click(dataStep())
+    expect(checkbox('Videos on this platform').checked).toBe(true)
+    expect(text()).toContain('Study videos (2)')
+    expect(container!.querySelector('#video-ids')).toBeNull()
+    await click(container!.querySelector<HTMLButtonElement>('button[aria-label="Remove \\"First public\\""]')!)
+    await click(button('Save draft'))
+    const [body] = savedBodies()
+    expect(body!.experiment).toMatchObject({ videoIds: 'p-2 | Second public' })
+    expect(body!.database.videos!.map((video) => video.videoId)).toEqual(['p-2'])
   })
 })

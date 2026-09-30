@@ -231,7 +231,7 @@ export async function structuralChanges(
       where: { experimentId },
       orderBy: [{ position: 'asc' }, { videoId: 'asc' }],
       select: {
-        videoId: true, source: true, sourceId: true, url: true, datasetName: true, position: true,
+        videoId: true, source: true, sourceId: true, url: true, datasetName: true, position: true, inDataset: true,
         title: true, providerUrl: true, thumbnailUrl: true, enrichedAt: true,
       },
     }),
@@ -259,13 +259,13 @@ export async function structuralChanges(
       const edited = incoming.videos.some((video, index) => {
         const row = videos[index]!;
         const researcherOwned = row.source !== video.source || row.sourceId !== video.sourceId || row.url !== video.url
-          || row.datasetName !== video.datasetName || row.position !== video.position;
+          || row.datasetName !== video.datasetName || row.position !== video.position || row.inDataset !== video.inDataset;
         // Title and links are the researcher's until enrichment wrote its own (imported-tables.ts).
         const unenriched = row.enrichedAt === ''
           && (row.title !== video.title || row.providerUrl !== video.providerUrl || row.thumbnailUrl !== video.thumbnailUrl);
         return researcherOwned || unenriched;
       });
-      if (edited) changes.push('video rows (source, id, URL, dataset, position or title)');
+      if (edited) changes.push('video rows (source, id, URL, dataset, dataset membership, position or title)');
     }
   }
   if (users && incoming.importedUsers) {

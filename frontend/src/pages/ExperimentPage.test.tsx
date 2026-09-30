@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ApiError } from '../api/client'
 import * as endpoints from '../api/endpoints'
 import type { User } from '../api/types'
@@ -105,6 +105,7 @@ function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     endFormEnabled: true,
     questions: [{ id: 'q1', text: 'The recommendations matched my interests.', type: 'agreement' }],
     shareData: false,
+    shareDataOnPublish: false,
     participantCount: 0,
     syncVersion: 3,
     createdAt: '2026-09-01T00:00:00.000Z',
@@ -245,6 +246,39 @@ describe('ExperimentPage — participant join and resume (contract C12)', () => 
     expect(impression.interaction).toMatchObject({ eventType: 'impression', recommendationSetId: 'slate-1', userId: PARTICIPANT_ID, recommendedVideoIds: `${YT2}|${YT1}` })
     // Only the participant reference: row fields (profile, consent) belong to the assignment.
     expect(impression.user).toEqual({ experimentId: 'exp-1', userId: PARTICIPANT_ID })
+  })
+
+  it('shows a study on platform videos (dataset mode `platform`) in the platform feed, in the server slate order', async () => {
+    const platformRow = (videoId: string, title: string, position: number): ExperimentVideoSummaryRow => ({
+      ...video(videoId, title, position), source: 'platform', sourceId: videoId, url: `/watch/${videoId}`,
+      thumbnailUrl: `/media/videos/${videoId}/thumb`, durationSeconds: 65, channelTitle: 'Lab channel',
+    })
+    const study = payload({ datasetMode: 'platform', videoIds: 'p-1 | Platform one\np-2 | Platform two' })
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue({
+      ...study,
+      database: { ...study.database, videos: [platformRow('p-1', 'Platform one', 1), platformRow('p-2', 'Platform two', 2)] },
+    })
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined())
+    vi.mocked(endpoints.rankResearchExperiment).mockResolvedValue({
+      slateId: 'slate-p', algorithmId: 'popularity', items: [{ videoId: 'p-2' }, { videoId: 'p-1' }], fallback: false, warnings: [],
+    })
+    // The feed grid's infinite-scroll sentinel (jsdom has no IntersectionObserver).
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    await renderAt('/experiment/RECO-1', user('participant'))
+    // Not the external sequence: the feed of the study's platform videos.
+    expect(container!.querySelector('.external-row')).toBeNull()
+    const links = Array.from(container!.querySelectorAll<HTMLAnchorElement>('a[href^="/watch/"]')).map((link) => link.getAttribute('href'))
+    expect(links.filter((href, index, all) => all.indexOf(href) === index)).toEqual(['/watch/p-2?experiment=RECO-1', '/watch/p-1?experiment=RECO-1'])
+    expect(Array.from(container!.querySelectorAll('img')).map((img) => img.getAttribute('src'))).toContain('/media/videos/p-2/thumb')
+    expect(text()).toContain('Platform two')
+    expect(text()).toContain('1:05')
   })
 
   it('skips the videos completed on an earlier visit', async () => {

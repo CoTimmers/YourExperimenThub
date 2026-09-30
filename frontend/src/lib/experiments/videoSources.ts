@@ -189,8 +189,72 @@ export function parseExternalVideoIds(videoIds: string): ExternalVideoItem[] {
     })
 }
 
+/* ---------- videos hosted on this platform (dataset mode `platform`) ---------- */
+
+/** One picked platform video: its platform id and the title it had when picked (a label; enrichment refreshes the row). */
+export interface PlatformVideoSelection {
+  id: string
+  title: string
+}
+
+/** Titles are labels on one line: no line breaks, no `|` (the line separator), at most 200 characters. */
+function selectionTitle(title: string): string {
+  return title.replace(/[\r\n|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
+/**
+ * The platform videos a `platform` study uses, from the draft's `videoIds`:
+ * one `id | title` line each, in study order (the title is optional; `#`
+ * lines and duplicates are ignored).
+ */
+export function parsePlatformVideoSelection(videoIds: string): PlatformVideoSelection[] {
+  const seen = new Set<string>()
+  const selection: PlatformVideoSelection[] = []
+  for (const raw of videoIds.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const [id = '', ...title] = line.split('|')
+    const videoId = id.trim()
+    if (!videoId || seen.has(videoId)) continue
+    seen.add(videoId)
+    selection.push({ id: videoId, title: selectionTitle(title.join('|')) })
+  }
+  return selection
+}
+
+/** The draft's `videoIds` of a `platform` study (inverse of `parsePlatformVideoSelection`). */
+export function serializePlatformVideoSelection(selection: readonly PlatformVideoSelection[]): string {
+  return selection
+    .map((video) => {
+      const title = selectionTitle(video.title)
+      return title ? `${video.id.trim()} | ${title}` : video.id.trim()
+    })
+    .join('\n')
+}
+
+/** The platform's own thumbnail path of a platform video (same origin; public and unlisted videos need no token). */
+export function platformThumbnailPath(videoId: string): string {
+  return `/media/videos/${encodeURIComponent(videoId)}/thumb`
+}
+
+/** The platform's watch path of a platform video. */
+export function platformWatchPath(videoId: string): string {
+  return `/watch/${encodeURIComponent(videoId)}`
+}
+
+/**
+ * Studies whose dataset is a set of stored video rows named by id — a copy of
+ * a shared dataset (`existing`) or videos hosted on this platform
+ * (`platform`) — rather than parsed from YouTube/direct references. Their
+ * warm-up and training lists name dataset videos by id, and participants see
+ * their platform videos in the platform's own feed and watch pages.
+ */
+export function isStoredDatasetMode(datasetMode: DatasetMode): boolean {
+  return datasetMode === 'existing' || datasetMode === 'platform'
+}
+
 function configuredVideoIds(datasetMode: DatasetMode, values: string): string[] {
-  const ids = datasetMode === 'existing'
+  const ids = isStoredDatasetMode(datasetMode)
     ? values
         .split('\n')
         .map((line) => studyVideoId(splitVideoLine(line.trim()).id))

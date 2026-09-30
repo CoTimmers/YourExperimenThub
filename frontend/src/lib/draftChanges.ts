@@ -14,6 +14,8 @@ import type { SyntheticPromptKind } from './syntheticPrompts.ts'
 export type DraftSnapshot = Readonly<Record<string, unknown>>
 
 const IGNORED_FIELDS = new Set<string>([
+  // Changed by PATCH only; the researcher's edit is `shareDataOnPublish`.
+  'shareData',
   'createdAt',
   'updatedAt',
   'syncVersion',

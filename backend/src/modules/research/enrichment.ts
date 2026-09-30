@@ -5,6 +5,7 @@ import { config } from '../../config.js';
 import { readExternalResponseJson } from '../../lib/http-response.js';
 import { prisma } from '../../lib/prisma.js';
 import { jsonValue, mapWithConcurrency, nullableJson } from './shared.js';
+import { PLATFORM_FEED_VIDEO_ID } from './study-payload.js';
 
 const FETCH_TIMEOUT_MS = 3500;
 /** Largest batch one request or worker tick processes. */
@@ -235,8 +236,55 @@ function directUrlMetadata(row: ResearchVideoRow): VideoMetadata {
   };
 }
 
+/**
+ * A video hosted on this platform: its catalog row is the metadata source
+ * (no network, no key). Playability is not decided here: a platform video that
+ * is deleted or made private is served `playable: false` from its live
+ * visibility when the study is read (study-payload.ts), and plays again if it
+ * becomes public or unlisted again.
+ */
+async function platformVideoMetadata(row: ResearchVideoRow): Promise<VideoMetadata> {
+  const videoId = row.sourceId.trim() || row.videoId;
+  if (row.videoId === PLATFORM_FEED_VIDEO_ID) {
+    return { providerUrl: row.providerUrl || row.url, status: 'skipped', error: '' };
+  }
+  const video = await prisma.video.findUnique({
+    where: { id: videoId },
+    select: {
+      id: true, title: true, description: true, tags: true, visibility: true, thumbPath: true, durationSec: true,
+      viewCount: true, likeCount: true, commentCount: true, publishedAt: true, owner: { select: { displayName: true } },
+    },
+  });
+  if (!video || video.visibility === 'private') {
+    return {
+      providerUrl: row.providerUrl || row.url,
+      metadata: { provider: 'platform' },
+      status: 'partial',
+      error: 'This platform video was deleted or made private: participants cannot play it.',
+    };
+  }
+  return {
+    title: video.title,
+    providerUrl: `/watch/${video.id}`,
+    // Public and unlisted thumbnails need no media token.
+    ...(video.thumbPath ? { thumbnailUrl: `/media/videos/${video.id}/thumb` } : {}),
+    description: video.description,
+    channelTitle: video.owner.displayName,
+    publishedAt: video.publishedAt.toISOString(),
+    durationSeconds: video.durationSec,
+    viewCount: String(video.viewCount),
+    likeCount: String(video.likeCount),
+    commentCount: String(video.commentCount),
+    tags: video.tags,
+    metadata: { provider: 'platform', videoId: video.id, visibility: video.visibility },
+    status: 'complete',
+    error: '',
+  };
+}
+
 async function enrichVideo(row: ResearchVideoRow, options: EnrichmentOptions): Promise<VideoMetadata> {
   const source = row.source.toLowerCase();
+  if (source === 'platform') return platformVideoMetadata(row);
   if (source === 'youtube') {
     const youtubeId = row.sourceId.trim();
     if (!youtubeId) {

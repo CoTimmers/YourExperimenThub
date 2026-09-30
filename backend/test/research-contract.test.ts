@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { SyntheticRunStatus } from '@prisma/client';
 import * as contract from '../../frontend/src/lib/experimentContract.ts';
 import { BASELINE_ALGORITHMS } from '../../frontend/src/lib/experiments/catalog.ts';
+import { DATABASE_TABLE_COLUMNS } from '../../frontend/src/lib/databaseTables.ts';
+import { OWNER_TABLE_COLUMNS } from '../src/modules/research/tables.js';
 import {
   COMPLETION_FEEDBACK_TYPES,
   IMPLICIT_WATCH_THRESHOLD_MS,
@@ -380,6 +382,14 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     expect([...contract.EXPERIMENT_SAVE_FIELDS]).toEqual(shape);
     expect(contract.SYNC_LIMITS.maxBodyBytes).toBe(MAX_SYNC_BODY_BYTES);
     expect(contract.RESEARCH_SAVE_WARNING_CODES).toEqual(RESEARCH_SAVE_WARNING_CODES);
+  });
+
+  it('shows every column of the owner table rows in the table viewer', () => {
+    // The viewer may order columns for reading; it leaves out only metadataJson (the summaries' big JSON).
+    for (const table of RESEARCH_TABLES) {
+      expect([...DATABASE_TABLE_COLUMNS[table]].sort(), table)
+        .toEqual(OWNER_TABLE_COLUMNS[table].filter((column) => column !== 'metadataJson').sort());
+    }
   });
 
   it('agrees on the database row limits', () => {

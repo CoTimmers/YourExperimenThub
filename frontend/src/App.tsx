@@ -11,12 +11,13 @@ import {
   useNavigate,
 } from 'react-router-dom'
 import Layout from './components/Layout.tsx'
+import UploadsGate from './components/UploadsGate.tsx'
 import EmptyState from './components/EmptyState.tsx'
 import Spinner from './components/Spinner.tsx'
 import { useAuth } from './context/useAuth.ts'
 import { extractInvitationToken, storePendingInvitationToken } from './lib/invitations.ts'
 import { loginPathFor } from './lib/loginRedirect.ts'
-import { languageFromSearch, participantStrings } from './lib/i18n/participant.ts'
+import { languageFromSearch, useParticipantDictionary } from './lib/i18n/participant.ts'
 
 // Page components are provided by page agents; each default-exports its component.
 const HomePage = lazy(() => import('./pages/HomePage.tsx'))
@@ -72,6 +73,8 @@ function RoleGate({
   const { user, ready, logout } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
+  // Participant routes speak the study language of the link (`?lang=`), like the rest of the participant flow.
+  const participantDictionary = useParticipantDictionary(role === 'participant' && !title && !message ? languageFromSearch(location.search) : null)
 
   async function signInForRole() {
     if (await logout()) navigate(loginPathFor(location, role))
@@ -89,8 +92,14 @@ function RoleGate({
   }
   if (user.accountType === role) return children
 
-  // Participant routes speak the study language of the link (`?lang=`), like the rest of the participant flow.
-  const participantText = role === 'participant' && !title && !message ? participantStrings(languageFromSearch(location.search)).study : null
+  if (!participantDictionary) {
+    return (
+      <div className="page-fallback">
+        <Spinner size={40} label="" />
+      </div>
+    )
+  }
+  const participantText = role === 'participant' && !title && !message ? participantDictionary.study : null
   return (
     <EmptyState
       title={participantText?.participantAccountTitle ?? title ?? `${role === 'researcher' ? 'Researcher' : 'Participant'} account required`}
@@ -204,21 +213,25 @@ const appRoutes = createRoutesFromElements(
     <Route path="/watch/:id" element={<WatchPage />} />
     <Route path="/search" element={<SearchPage />} />
     <Route path="/channel/:handle" element={<ChannelPage />} />
-    {/* Uploading and managing videos is reserved to researcher accounts (API-CONTRACT.md: POST /videos). */}
+    {/* Uploading and managing videos: only where uploads are enabled, and only for researcher accounts (API-CONTRACT.md: POST /videos). */}
     <Route
       path="/studio"
       element={
-        <RoleGate role="researcher" {...UPLOAD_ROLE_MESSAGE}>
-          <StudioPage />
-        </RoleGate>
+        <UploadsGate>
+          <RoleGate role="researcher" {...UPLOAD_ROLE_MESSAGE}>
+            <StudioPage />
+          </RoleGate>
+        </UploadsGate>
       }
     />
     <Route
       path="/upload"
       element={
-        <RoleGate role="researcher" {...UPLOAD_ROLE_MESSAGE}>
-          <UploadPage />
-        </RoleGate>
+        <UploadsGate>
+          <RoleGate role="researcher" {...UPLOAD_ROLE_MESSAGE}>
+            <UploadPage />
+          </RoleGate>
+        </UploadsGate>
       }
     />
     <Route path="/login" element={<LoginPage />} />

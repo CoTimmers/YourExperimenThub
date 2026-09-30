@@ -10,6 +10,7 @@ import authPlugin from './plugins/auth.js';
 import errorPlugin from './plugins/errors.js';
 import nulGuard from './plugins/nul-guard.js';
 import authRoutes from './modules/auth/routes.js';
+import capabilityRoutes from './modules/capabilities/routes.js';
 import channelRoutes from './modules/channels/routes.js';
 import videoRoutes from './modules/videos/routes.js';
 import mediaRoutes from './modules/videos/media.js';
@@ -118,6 +119,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
     return reply.status(ready ? 200 : 503).send({ ready, recommenderConfigured, executorConfigured: executorEnabled, ...checks });
   });
 
+  await app.register(capabilityRoutes, { prefix: '/api/v1' });
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.register(channelRoutes, { prefix: '/api/v1' });
   await app.register(videoRoutes, { prefix: '/api/v1' });
