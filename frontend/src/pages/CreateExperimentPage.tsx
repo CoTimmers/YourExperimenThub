@@ -32,6 +32,7 @@ import {
   csvToVideoLines,
   SaveTooLargeError,
   loadOwnedStudy,
+  labelPlatformVideoSelection,
   loadSharedDatasetRows,
   parsePlatformVideoSelection,
   serializePlatformVideoSelection,
@@ -358,9 +359,12 @@ export default function CreateExperimentPage() {
         setConsentText(experiment.consentText ?? '')
         setDatasetMode(experiment.datasetMode ?? 'existing')
         setDatasetName(experiment.datasetName ?? '')
-        // A platform study's `videoIds` is its selection; the free-text list belongs to the other modes.
+        // A platform study's `videoIds` is its selection (ids; the labels are
+        // the study rows' catalog titles); the free-text list belongs to the other modes.
         const platformStudy = experiment.datasetMode === 'platform'
-        setPlatformSelection(platformStudy ? parsePlatformVideoSelection(experiment.videoIds ?? '') : [])
+        setPlatformSelection(platformStudy
+          ? labelPlatformVideoSelection(parsePlatformVideoSelection(experiment.videoIds ?? ''), payload.database.videos ?? [])
+          : [])
         setVideoIds(platformStudy ? '' : experiment.videoIds ?? '')
         setInteractions(experiment.interactions ?? '')
         setMetadata(experiment.metadata ?? '')
@@ -628,9 +632,10 @@ export default function CreateExperimentPage() {
       consentTextHash: '',
       datasetMode,
       datasetName,
-      // A platform study lists its picked videos here; it imports no interaction log.
+      // A platform study lists its picked videos here. Only an interaction-log
+      // study imports the log: text left from another mode is not saved.
       videoIds: datasetMode === 'platform' ? serializePlatformVideoSelection(platformSelection) : videoIds,
-      interactions: datasetMode === 'platform' ? '' : interactions,
+      interactions: datasetMode === 'interactions' ? interactions : '',
       metadata,
       videoFormat,
       userIds: participantMode === 'openCode' ? userIds : '',
@@ -886,7 +891,8 @@ export default function CreateExperimentPage() {
       // Editing an existing-dataset study: its rows are on the server already.
       hasSelectedExistingDatabase: Boolean(selectedExistingSource) || (savedDraft?.datasetMode === 'existing' && selectedExistingDatasetId === `saved:${experimentId}`),
       videoIds: datasetMode === 'platform' ? serializePlatformVideoSelection(platformSelection) : videoIds,
-      interactions,
+      // What is saved: text left from another mode is not (buildExperimentDraft).
+      interactions: datasetMode === 'interactions' ? interactions : '',
       userIds,
       participantMode,
       participantEmailsText,

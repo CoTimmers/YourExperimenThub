@@ -9,6 +9,7 @@ import { config, isProd } from '../../config.js';
 import { conflict, forbidden, unauthorized } from '../../lib/errors.js';
 import { authLimit } from '../../lib/rate-limits.js';
 import { avatarColorFor, toOwnUser } from '../../lib/serialize.js';
+import { assertReauthAllowed, recordReauthFailure } from './reauth.js';
 import { deleteRefreshToken, issueTokenPair, rotateRefreshToken, toAuthUser } from './tokens.js';
 
 // Participant accounts get a server-generated handle (`participant_` + 10
@@ -246,7 +247,11 @@ export default async function authRoutes(app: FastifyInstance) {
   app.patch('/password', { ...authLimit(10), preHandler: [app.authenticate] }, async (req, reply) => {
     const body = PasswordSchema.parse(req.body);
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-    if (!user || user.deletionRequestedAt || !(await bcrypt.compare(body.currentPassword, user.passwordHash))) {
+    if (!user || user.deletionRequestedAt) throw unauthorized('Invalid credentials');
+    // Wrong current passwords are counted per account (reauth.ts), like DELETE /account's.
+    assertReauthAllowed(user);
+    if (!(await bcrypt.compare(body.currentPassword, user.passwordHash))) {
+      await recordReauthFailure(user.id);
       throw unauthorized('Invalid credentials');
     }
     const passwordHash = await bcrypt.hash(body.newPassword, config.BCRYPT_ROUNDS);
@@ -259,7 +264,7 @@ export default async function authRoutes(app: FastifyInstance) {
       // that would revoke this new session too.
       const update = await tx.user.updateMany({
         where: { id: user.id, passwordHash: user.passwordHash },
-        data: { passwordHash, authVersion: { increment: 1 } },
+        data: { passwordHash, authVersion: { increment: 1 }, reauthFailures: 0, reauthLockedUntil: null },
       });
       if (update.count !== 1) return null;
       await tx.refreshToken.deleteMany({ where: { userId: user.id } });

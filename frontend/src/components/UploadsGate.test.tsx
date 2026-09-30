@@ -10,11 +10,16 @@ import { AuthContext, type AuthContextValue } from '../context/auth-context'
 import { normalizePlatformCapabilities, UPLOADS_DISABLED_CODE } from '../lib/platformCapabilities'
 import { uploadErrorMessage } from '../lib/uploadErrors'
 import { loadPlatformCapabilities, resetPlatformCapabilitiesForTests } from '../lib/usePlatformCapabilities'
+import StudioPage from '../pages/StudioPage'
 import Navbar from './Navbar'
 import UploadsGate from './UploadsGate'
 
 vi.mock('../api/endpoints', () => ({
   getPlatformCapabilities: vi.fn(),
+  getMine: vi.fn(),
+  getVideo: vi.fn(),
+  updateVideo: vi.fn(),
+  deleteVideo: vi.fn(),
 }))
 
 declare global {
@@ -106,7 +111,7 @@ describe('video uploads switch (GET /capabilities)', () => {
     expect(capabilities).toHaveBeenCalledTimes(2)
   })
 
-  it('shows a clear page instead of Upload/Studio on a server without uploads, before any sign-in', async () => {
+  it('shows a clear page instead of the upload form on a server without uploads, before any sign-in', async () => {
     capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
     await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
     expect(container.textContent).toContain('Uploads are disabled on this server')
@@ -132,7 +137,7 @@ describe('video uploads switch (GET /capabilities)', () => {
       .toBe('Only researcher accounts can upload videos.')
   })
 
-  it('lists Upload video and Your videos in the researcher menu only when uploads are enabled', async () => {
+  it('lists Upload video in the researcher menu only when uploads are enabled; Your videos always', async () => {
     const menuItems = async () => {
       await act(async () => {
         container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')!.click()
@@ -141,7 +146,10 @@ describe('video uploads switch (GET /capabilities)', () => {
     }
     capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
     await mount(<Navbar />, researcher, '/researcher')
-    expect(await menuItems()).toEqual(['Your channel', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
+    // Stored videos stay manageable (edit, make private, delete) with uploads off.
+    expect(await menuItems()).toEqual(['Your channel', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
+    expect(container.querySelector('a[href="/upload"]')).toBeNull()
+    expect(container.querySelector('a[href="/studio"]')).not.toBeNull()
     await act(async () => root!.unmount())
     container.remove()
 
@@ -152,5 +160,24 @@ describe('video uploads switch (GET /capabilities)', () => {
     expect(items).toEqual(['Your channel', 'Upload video', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
     expect(container.querySelector('a[href="/upload"]')).not.toBeNull()
     expect(container.querySelector('a[href="/studio"]')).not.toBeNull()
+  })
+
+  it('keeps Your videos usable where uploads are disabled: edit and delete, no Upload button', async () => {
+    capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
+    vi.mocked(endpoints.getMine).mockResolvedValue({
+      items: [{
+        id: 'v1', title: 'Holiday', thumbnailUrl: null, durationSec: 60, viewCount: 3, publishedAt: '2026-01-01T00:00:00.000Z',
+        visibility: 'public', likeCount: 1, dislikeCount: 0, commentCount: 0,
+      }],
+      nextCursor: null,
+    })
+    await mount(<StudioPage />, researcher, '/studio')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('Holiday')
+    expect(container.querySelector('button[aria-label="Edit Holiday"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="Delete Holiday"]')).not.toBeNull()
+    expect(container.querySelector('a[href="/upload"]')).toBeNull()
   })
 })

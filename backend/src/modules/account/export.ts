@@ -283,6 +283,22 @@ export async function* personalDataChunks(userId: string, now = new Date()): Asy
     (entry) => ({ videoId: entry.videoId, watchedAt: entry.watchedAt.toISOString() }),
   ));
 
+  // View de-duplication keys naming the account (`u:<id>`, kept at most 24 h):
+  // which videos it viewed recently, and when.
+  yield ',"viewDeduplication":';
+  const viewerKey = `u:${userId}`;
+  yield* jsonArrayChunks(keysetBatches(
+    (after: { videoId: string; bucket: number } | null) => prisma.videoView.findMany({
+      where: {
+        viewerKey,
+        ...(after ? { OR: [{ videoId: { gt: after.videoId } }, { videoId: after.videoId, bucket: { gt: after.bucket } }] } : {}),
+      },
+      orderBy: [{ videoId: 'asc' }, { bucket: 'asc' }],
+      take: EXPORT_ROWS,
+    }),
+    (view) => ({ videoId: view.videoId, viewedAt: view.createdAt.toISOString() }),
+  ));
+
   yield ',"research":{"participations":';
   yield* participationChunks(userId);
 
@@ -391,7 +407,9 @@ export async function* personalDataChunks(userId: string, now = new Date()): Asy
     }),
     (usage) => ({ day: usage.day, emailCount: usage.emailCount }),
   ));
-  yield '}}';
+  // The last member: a file without it was cut short (a failure mid-stream
+  // cannot change the 200 already sent) and must be downloaded again.
+  yield '},"complete":true}';
 }
 
 async function* emptyBatches(): AsyncGenerator<Row[]> {

@@ -74,9 +74,20 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", '&#039;');
 }
 
-/** The study name as it may appear in an email: one line, at most 200 characters. */
+/** Line and paragraph breaks and every other control character (C0, DEL, C1: NEL, VT, FF…). */
+const EMAIL_LINE_BREAKS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+/** Bidirectional overrides and isolates: they could make the name display as other text. */
+const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * The study name as it may appear in an email: one line (every break or
+ * control character becomes a space), no bidirectional controls, at most 200
+ * characters — counted in code points, so a character outside the BMP is
+ * never cut in half.
+ */
 export function emailStudyName(name: string): string {
-  return name.replace(/[\r\n]+/g, ' ').slice(0, 200);
+  const oneLine = name.replace(EMAIL_LINE_BREAKS, ' ').replace(BIDI_CONTROLS, '');
+  return Array.from(oneLine).slice(0, 200).join('');
 }
 
 /**

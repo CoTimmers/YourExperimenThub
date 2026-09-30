@@ -214,6 +214,7 @@ describe('AccountSettingsPage', () => {
 
   it('asks a participant to choose, re-checks the password and confirms before deleting', async () => {
     vi.mocked(endpoints.deleteAccount).mockRejectedValueOnce(new ApiError(403, 'INVALID_PASSWORD', 'The password is incorrect'))
+    vi.mocked(endpoints.deleteAccount).mockRejectedValueOnce(new ApiError(429, 'RATE_LIMITED', 'Too many incorrect passwords'))
     vi.mocked(endpoints.deleteAccount).mockResolvedValue('deleted')
     await renderAt('/account?lang=fr', account('participant'))
     expect(text()).toContain('Vous avez participé à 2 études.')
@@ -226,11 +227,17 @@ describe('AccountSettingsPage', () => {
     const anonymize = container!.querySelector<HTMLInputElement>('input[type="radio"][value="anonymize"]')!
     await act(async () => anonymize.click())
     await act(async () => button('Supprimer mon compte').click())
-    expect(container!.querySelector('[role="alertdialog"]')?.textContent).toContain('conservées sans aucun lien avec vous')
+    expect(container!.querySelector('[role="alertdialog"]')?.textContent).toContain('conservées sans lien avec votre compte')
     // A wrong password closes the dialog and says so; nothing is forgotten locally.
     await act(async () => button('Supprimer définitivement').click())
     await settle()
     expect(text()).toContain('Le mot de passe est incorrect.')
+    expect(auth.forgetDeletedAccount).not.toHaveBeenCalled()
+    // Too many wrong passwords in a row: the server waits before checking again.
+    await act(async () => button('Supprimer mon compte').click())
+    await act(async () => button('Supprimer définitivement').click())
+    await settle()
+    expect(text()).toContain('Trop de mots de passe incorrects.')
     expect(auth.forgetDeletedAccount).not.toHaveBeenCalled()
 
     await act(async () => button('Supprimer mon compte').click())

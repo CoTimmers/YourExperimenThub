@@ -68,8 +68,9 @@ at http://localhost:3001.
   `researchCapabilities.ts` tells whether the server runs the executor and
   has platform videos to pick; `platformCapabilities.ts` +
   `usePlatformCapabilities.ts` read the public `GET /capabilities` once per
-  page load (`videoUploads`: the Upload/Studio menu entries and
-  `components/UploadsGate.tsx` on `/upload` and `/studio`).
+  page load (`videoUploads`: the Upload menu entry and button, and
+  `components/UploadsGate.tsx` on `/upload`; `/studio` — "Your videos" —
+  stays open so stored videos can be edited, made private or deleted).
 - Participant runtime (study pages): `src/lib/experiments/outbox.ts` delivers
   every interaction and the final questionnaire (per-item back-off with jitter,
   `Retry-After`, request timeouts, no head-of-line blocking, resume at startup

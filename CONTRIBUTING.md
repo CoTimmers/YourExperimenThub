@@ -55,7 +55,8 @@ The ports are 7010 (recommender), 3001 (API), 5173 (web app), and 55432
 
 Keep `NODE_ENV=development` in `backend/.env` (the template sets it;
 `scripts/dev.sh` also passes it): an unset `NODE_ENV` means production, and the
-API then refuses to start with the development `JWT_SECRET`. The backend tests
+API then refuses to start with the development `JWT_SECRET` and
+`DATA_KEY_SECRET`. The backend tests
 run with `NODE_ENV=test`.
 
 ## Repository map

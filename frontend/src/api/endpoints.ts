@@ -152,8 +152,19 @@ export async function updateAccount(input: { contactAgain: boolean }): Promise<U
 }
 
 /** `GET /account/export`: everything the platform holds about the account, as a JSON file. */
-export function downloadPersonalData(options?: RequestOptions): Promise<DownloadedFile> {
-  return api.download('/account/export', 'personal-data.json', options)
+/** A complete personal-data export ends with its `"complete": true` member. */
+const COMPLETE_EXPORT_TAIL = /"complete"\s*:\s*true\s*}\s*$/
+
+/**
+ * `GET /account/export`. The server streams the file after answering 200, so
+ * a failure part-way leaves a cut-short file: one without the final
+ * `"complete": true` is refused here (the caller offers to download again).
+ */
+export async function downloadPersonalData(options?: RequestOptions): Promise<DownloadedFile> {
+  const file = await api.download('/account/export', 'personal-data.json', options)
+  const tail = await file.blob.slice(Math.max(0, file.blob.size - 64)).text()
+  if (!COMPLETE_EXPORT_TAIL.test(tail)) throw new Error('The personal-data file was cut short; download it again.')
+  return file
 }
 
 /** `GET /account/deletion-preview`: what deleting the account would remove. */

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
-import { config } from '../../config.js';
+import { dataKey } from '../../lib/data-keys.js';
 import { consentTextHash } from './consent.js';
 import type { PythonExperimentInteraction } from './python-filter-client.js';
 import { parseStoredProjectFiles } from './project-files.js';
@@ -551,7 +551,7 @@ export function toSharedExperiment(row: ExperimentSummaryRow & Pick<ResearchExpe
 
 /**
  * Stable pseudonyms for identifiers in shared datasets. Keyed (HMAC with a
- * key derived from the server secret) and per experiment incarnation, so the
+ * key derived from DATA_KEY_SECRET) and per experiment incarnation, so the
  * same participant keeps its pseudonym on every page and export while the raw
  * id (often guessable: imported ids, recruitment ids) cannot be recovered by
  * hashing candidates. The incarnation (`dataEpoch`) is part of the key: a
@@ -559,7 +559,7 @@ export function toSharedExperiment(row: ExperimentSummaryRow & Pick<ResearchExpe
  * ids and shares it gets different pseudonyms than the original dataset had.
  */
 export function sharedPseudonymizer(experiment: { id: string; dataEpoch: string }) {
-  const key = createHmac('sha256', config.JWT_SECRET).update('research-shared-dataset-pseudonyms-v2').digest();
+  const key = dataKey('research-shared-dataset-pseudonyms-v2');
   const cache = new Map<string, string>();
   return (kind: 'participant' | 'interaction' | 'slate' | 'submission', value: string): string => {
     if (!value.trim()) return '';

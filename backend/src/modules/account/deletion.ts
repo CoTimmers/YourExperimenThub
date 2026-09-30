@@ -1,12 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
-import type { DeletionChoice } from '@prisma/client';
+import { Prisma, type DeletionChoice } from '@prisma/client';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { storage } from '../../lib/storage.js';
 import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { releaseEnvironmentImage } from '../research/environments.js';
 import { deleteExecutorSandboxes } from '../research/executor-client.js';
 import { forgetExperimentCaches } from '../research/experiment-caches.js';
+import { syncPlatformVideoCopies } from '../research/platform-video-copies.js';
 import { cancelSyntheticRun } from '../research/synthetic-lease.js';
 
 // Self-service account deletion (API-CONTRACT.md "Account"). `DELETE
@@ -24,11 +25,22 @@ import { cancelSyntheticRun } from '../research/synthetic-lease.js';
 //   participant row, runtime interactions, questionnaire answers and the
 //   ranking events of their slates — is deleted, and the study's
 //   participantCount drops by one;
-// - anonymize: those rows stay, unlinked: a fresh random participant id and
-//   fresh interaction ids (impression and watch-time ids are derived from the
-//   participant id), no account, no recruitment id, no profile, no contact
-//   consent. The consent record stays: it documents that the kept data was
-//   given with consent.
+// - anonymize: those rows stay, unlinked from the account: a fresh random
+//   participant id, fresh interaction and ranking event ids (impression and
+//   watch-time ids are derived from the participant id), re-keyed slate,
+//   submission and viewing ids (`recommendationSetId`/`slateId`,
+//   `submissionId`, `metadata.watchViewId`: consistent with each other, not
+//   with the ids an earlier export showed), no account, no recruitment id, no
+//   profile, no contact consent, and `source: 'anonymized'` (never claimable
+//   again, never replaced by an import). The arm, the answers, the times and
+//   the consent record stay (the consent record documents that the kept data
+//   was given with consent); texts the participant wrote are kept as written.
+//
+// Both take the study row, then the participant row FOR UPDATE before they
+// touch anything — the lock order of every participant write
+// (research/participant-binding.ts) — so a write still in flight either
+// commits first (and its row is deleted or re-keyed here) or finds its
+// binding gone and writes nothing.
 // Either way the invitations addressed to the account's email are deleted and
 // the address leaves every study's invitee list (a later send would invite the
 // person again). A researcher's own imports are the researcher's data: rows
@@ -168,17 +180,36 @@ interface BoundRow {
   participantId: string;
 }
 
+/**
+ * The study row, then the account's participant row, FOR UPDATE (the lock
+ * order of participant writes, research/participant-binding.ts). Null when
+ * the row is no longer bound to the account.
+ */
+async function lockBoundParticipation(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  { experimentId, participantId }: BoundRow,
+): Promise<{ source: string } | null> {
+  // Joins, saves (the structural lock reads these rows) and synthetic-result
+  // clears lock the same study row.
+  await lockRowForUpdate(tx, 'ResearchExperiment', experimentId);
+  const [bound] = await tx.$queryRaw<Array<{ source: string }>>`
+    SELECT "source" FROM "ResearchExperimentUser"
+    WHERE "experimentId" = ${experimentId} AND "participantId" = ${participantId} AND "accountId" = ${userId}
+    FOR UPDATE`;
+  return bound ?? null;
+}
+
+/** SQL: `anon-` + 32 hex of SHA-256(salt || value), '' kept ''. The salt is random per participation and never stored. */
+function reKeyed(salt: string, column: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`CASE WHEN ${column} = '' THEN '' ELSE 'anon-' || left(encode(sha256(convert_to(${salt}::text || ${column}, 'UTF8')), 'hex'), 32) END`;
+}
+
 /** Withdraw: the participant's rows of one study go, and the study counts one participant less. */
 async function withdrawParticipation(userId: string, row: BoundRow, report: AccountDeletionReport): Promise<void> {
   const { experimentId, participantId } = row;
   await prisma.$transaction(async (tx) => {
-    // Joins, saves (the structural lock reads these rows) and synthetic-result
-    // clears lock the same row.
-    await lockRowForUpdate(tx, 'ResearchExperiment', experimentId);
-    const bound = await tx.researchExperimentUser.findFirst({
-      where: { experimentId, participantId, accountId: userId },
-      select: { source: true },
-    });
+    const bound = await lockBoundParticipation(tx, userId, row);
     if (!bound) return;
     const interactions = await tx.researchExperimentInteraction.deleteMany({
       where: { experimentId, participantId, source: { not: 'imported' } },
@@ -203,40 +234,56 @@ async function withdrawParticipation(userId: string, row: BoundRow, report: Acco
 
 /**
  * Anonymize: the participant's rows of one study stay under a fresh random
- * participant id, with fresh interaction ids, no account, no recruitment id,
- * no profile and no contact consent. Nothing kept is derived from the
- * account, its email or the former participant id.
+ * participant id, with fresh event ids and re-keyed slate, submission and
+ * viewing ids, no account, no recruitment id, no profile and no contact
+ * consent, as `source: 'anonymized'`. Nothing kept is derived from the
+ * account, its email or the former ids.
  */
 async function anonymizeParticipation(userId: string, row: BoundRow, report: AccountDeletionReport): Promise<void> {
   const { experimentId, participantId } = row;
   const anonymousId = `anon-${randomBytes(12).toString('hex')}`;
+  // Slate ids join impressions to ranking events, a submission id groups one
+  // questionnaire, a viewing id groups watch-time reports: each is replaced
+  // by a keyed digest (the same old id gives the same new id in every table
+  // of this participation), so the rows stay consistent with each other but
+  // cannot be matched with the ids an earlier export or table view showed.
+  const salt = randomBytes(16).toString('hex');
   await prisma.$transaction(async (tx) => {
-    await lockRowForUpdate(tx, 'ResearchExperiment', experimentId);
-    const bound = await tx.researchExperimentUser.findFirst({
-      where: { experimentId, participantId, accountId: userId },
-      select: { source: true },
-    });
+    const bound = await lockBoundParticipation(tx, userId, row);
     if (!bound) return;
+    const metadata = Prisma.sql`"metadata"`;
     const interactions = await tx.$executeRaw`
       UPDATE "ResearchExperimentInteraction"
-      SET "participantId" = ${anonymousId}, "interactionId" = 'anon-' || replace(gen_random_uuid()::text, '-', '')
+      SET "participantId" = ${anonymousId},
+          "interactionId" = 'anon-' || replace(gen_random_uuid()::text, '-', ''),
+          "recommendationSetId" = ${reKeyed(salt, Prisma.sql`"recommendationSetId"`)},
+          "metadata" = CASE
+            WHEN NOT pg_input_is_valid(${metadata}, 'jsonb') THEN ${metadata}
+            WHEN jsonb_typeof(${metadata}::jsonb -> 'watchViewId') = 'string'
+              THEN jsonb_set(${metadata}::jsonb, '{watchViewId}', to_jsonb(${reKeyed(salt, Prisma.sql`(${metadata}::jsonb ->> 'watchViewId')`)}))::text
+            ELSE ${metadata}
+          END
       WHERE "experimentId" = ${experimentId} AND "participantId" = ${participantId} AND "source" <> 'imported'`;
-    const answers = await tx.researchExperimentQuestionnaireResponse.updateMany({
-      where: { experimentId, participantId },
-      data: { participantId: anonymousId },
-    });
-    const rankings = await tx.researchExperimentRankingEvent.updateMany({
-      where: { experimentId, participantId, source: 'participant' },
-      data: { participantId: anonymousId },
-    });
+    const answers = await tx.$executeRaw`
+      UPDATE "ResearchExperimentQuestionnaireResponse"
+      SET "participantId" = ${anonymousId}, "submissionId" = ${reKeyed(salt, Prisma.sql`"submissionId"`)}
+      WHERE "experimentId" = ${experimentId} AND "participantId" = ${participantId}`;
+    const rankings = await tx.$executeRaw`
+      UPDATE "ResearchExperimentRankingEvent"
+      SET "participantId" = ${anonymousId}, "id" = 'rank-' || gen_random_uuid()::text,
+          "slateId" = ${reKeyed(salt, Prisma.sql`"slateId"`)}
+      WHERE "experimentId" = ${experimentId} AND "participantId" = ${participantId} AND "source" = 'participant'`;
+    // `anonymized`: no longer an imported row a participant may claim (manual
+    // assignment) or a researcher's import may replace, nor an open/invited join.
     await tx.$executeRaw`
       UPDATE "ResearchExperimentUser"
-      SET "participantId" = ${anonymousId}, "accountId" = NULL, "externalId" = '', "profile" = '', "contactAgain" = false
+      SET "participantId" = ${anonymousId}, "accountId" = NULL, "externalId" = '', "profile" = '', "contactAgain" = false,
+          "source" = 'anonymized'
       WHERE "experimentId" = ${experimentId} AND "participantId" = ${participantId} AND "accountId" = ${userId}`;
     report.studiesAnonymized += 1;
     report.interactions += interactions;
-    report.questionnaireResponses += answers.count;
-    report.rankingEvents += rankings.count;
+    report.questionnaireResponses += answers;
+    report.rankingEvents += rankings;
   }, ITEM_TRANSACTION);
 }
 
@@ -484,6 +531,8 @@ async function removeVideos(userId: string, report: AccountDeletionReport, logge
       const deleted = await withConflictRetry(() => prisma.$transaction(async (tx) => {
         const removed = await tx.video.deleteMany({ where: { id: video.id, ownerId: userId } });
         if (removed.count === 0) return false;
+        // Other studies that used the video keep their row, without its details.
+        await syncPlatformVideoCopies(tx, { videoIds: [video.id] });
         await tx.$executeRaw`
           UPDATE "User"
           SET "storageUsedBytes" = CASE WHEN "storageUsedBytes" >= ${BigInt(video.fileSize)}

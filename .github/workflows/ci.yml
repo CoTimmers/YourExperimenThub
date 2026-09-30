@@ -331,6 +331,7 @@ jobs:
           code="ci-researcher-$(openssl rand -hex 8)"
           {
             echo "JWT_SECRET=$(openssl rand -hex 48)"
+            echo "DATA_KEY_SECRET=$(openssl rand -hex 48)"
             echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
             echo "RESEARCHER_SIGNUP_CODE=$code"
             # The smoke journey uploads a video (uploads are off by default).

@@ -45,9 +45,11 @@ export type AlgorithmAssignmentSource = (typeof ALGORITHM_ASSIGNMENT_SOURCES)[nu
  * `source` of participant rows the server writes (contract C12): `open` joined
  * with the study code, `invited` through an email invitation, `owner` is the
  * researcher's own session outside preview, `imported` came with the dataset
- * (manual assignment binds it without changing it), `synthetic` a persona run.
+ * (manual assignment binds it without changing it), `synthetic` a persona run,
+ * `anonymized` the contributions a participant kept when deleting their
+ * account (unlinked from it; never claimable again).
  */
-export const PARTICIPANT_SOURCES = ['imported', 'open', 'invited', 'owner', 'synthetic'] as const
+export const PARTICIPANT_SOURCES = ['imported', 'open', 'invited', 'owner', 'synthetic', 'anonymized'] as const
 export type ParticipantSource = (typeof PARTICIPANT_SOURCES)[number]
 
 /**

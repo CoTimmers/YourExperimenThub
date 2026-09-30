@@ -93,6 +93,12 @@ describe('personal data export', () => {
     expect(data.videoReactions).toEqual([expect.objectContaining({ videoId, type: 'dislike' })]);
     expect(data.subscriptions).toEqual([expect.objectContaining({ channelId: researcher.id, channelHandle: researcher.handle })]);
     expect(data.watchHistory).toEqual([expect.objectContaining({ videoId })]);
+    // The view de-duplication key naming the account (kept at most 24 h).
+    expect(data.viewDeduplication).toEqual([{ videoId, viewedAt: expect.any(String) }]);
+    // The last member marks a complete file (a stream cut short lacks it).
+    expect(Object.keys(data).at(-1)).toBe('complete');
+    expect(data.complete).toBe(true);
+    expect(response.body.endsWith('"complete":true}')).toBe(true);
     expect(data.videos).toEqual([]);
 
     expect(data.research.participations).toHaveLength(1);

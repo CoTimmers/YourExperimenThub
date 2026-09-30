@@ -191,7 +191,11 @@ export function parseExternalVideoIds(videoIds: string): ExternalVideoItem[] {
 
 /* ---------- videos hosted on this platform (dataset mode `platform`) ---------- */
 
-/** One picked platform video: its platform id and the title it had when picked (a label; enrichment refreshes the row). */
+/**
+ * One picked platform video: its platform id and a label for the builder (the
+ * title shown by the picker, or the study row's catalog title after a reload;
+ * never saved: the server keeps a video's details with the catalog).
+ */
 export interface PlatformVideoSelection {
   id: string
   title: string
@@ -204,8 +208,8 @@ function selectionTitle(title: string): string {
 
 /**
  * The platform videos a `platform` study uses, from the draft's `videoIds`:
- * one `id | title` line each, in study order (the title is optional; `#`
- * lines and duplicates are ignored).
+ * one id per line, in study order (an `id | title` line is read too: the
+ * title becomes the label; `#` lines and duplicates are ignored).
  */
 export function parsePlatformVideoSelection(videoIds: string): PlatformVideoSelection[] {
   const seen = new Set<string>()
@@ -222,14 +226,26 @@ export function parsePlatformVideoSelection(videoIds: string): PlatformVideoSele
   return selection
 }
 
-/** The draft's `videoIds` of a `platform` study (inverse of `parsePlatformVideoSelection`). */
+/**
+ * The draft's `videoIds` of a `platform` study: the picked ids, one per line,
+ * in study order. Titles are not saved (the server stores ids only, and a
+ * study's rows copy each video's details from the catalog, blank while it is
+ * deleted or private).
+ */
 export function serializePlatformVideoSelection(selection: readonly PlatformVideoSelection[]): string {
   return selection
-    .map((video) => {
-      const title = selectionTitle(video.title)
-      return title ? `${video.id.trim()} | ${title}` : video.id.trim()
-    })
+    .map((video) => video.id.trim())
+    .filter(Boolean)
     .join('\n')
+}
+
+/** A reloaded selection labelled with the study's video rows (their catalog titles; blank while unavailable). */
+export function labelPlatformVideoSelection(
+  selection: readonly PlatformVideoSelection[],
+  rows: ReadonlyArray<{ videoId: string; title: string }>,
+): PlatformVideoSelection[] {
+  const titles = new Map(rows.map((row) => [row.videoId, row.title]))
+  return selection.map((video) => ({ id: video.id, title: video.title || selectionTitle(titles.get(video.id) ?? '') }))
 }
 
 /** The platform's own thumbnail path of a platform video (same origin; public and unlisted videos need no token). */

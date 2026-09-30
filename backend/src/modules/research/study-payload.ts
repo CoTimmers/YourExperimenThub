@@ -20,7 +20,9 @@ import {
 //
 // Rows that change without a syncVersion bump are part of the version:
 // background enrichment (titles, playability) and the platform's own videos
-// (a deleted or private platform video is served as not playable). That
+// (a deleted or private platform video is served as not playable, and the
+// details its rows copy from the catalog — platform-video-copies.ts — follow
+// every catalog change: a digest of those copies is part of the key). That
 // probe (an aggregate over the study's videos plus a visibility lookup of its
 // platform videos) is itself cached per version for PROBE_TTL_MS, so a burst
 // of participants loading or revalidating the study costs one probe per
@@ -49,7 +51,7 @@ interface VersionProbe {
 const probes = new ByteLruCache<VersionProbe>(
   1_000,
   32 * 1024 * 1024,
-  (probe) => 256 + probe.fingerprint.platformIds.reduce((sum, id) => sum + id.length * 2 + 16, 0)
+  (probe) => 320 + probe.fingerprint.platformIds.reduce((sum, id) => sum + id.length * 2 + 16, 0)
     + probe.unavailable.reduce((sum, id) => sum + id.length * 2 + 16, 0),
   PROBE_TTL_MS,
 );
@@ -83,6 +85,8 @@ interface VideoFingerprint {
   pending: number;
   maxEnrichedAt: string;
   platformIds: string[];
+  /** Digest of the platform rows' catalog copies (title, description, tags, channel, thumbnail). */
+  platformCopies: string;
 }
 
 async function videoFingerprint(experimentId: string): Promise<VideoFingerprint> {
@@ -94,10 +98,15 @@ async function videoFingerprint(experimentId: string): Promise<VideoFingerprint>
            COALESCE(
              array_agg("videoId") FILTER (WHERE lower(btrim("source")) = 'platform' AND "playable" AND "videoId" <> ${PLATFORM_FEED_VIDEO_ID}),
              '{}'
-           ) AS "platformIds"
+           ) AS "platformIds",
+           md5(COALESCE(string_agg(
+             md5("videoId" || chr(31) || "title" || chr(31) || "description" || chr(31) || "tags" || chr(31)
+               || "channelTitle" || chr(31) || "thumbnailUrl"),
+             '' ORDER BY "videoId"
+           ) FILTER (WHERE lower(btrim("source")) = 'platform'), '')) AS "platformCopies"
     FROM "ResearchExperimentVideo"
     WHERE "experimentId" = ${experimentId}`;
-  return row ?? { count: 0, playable: 0, pending: 0, maxEnrichedAt: '', platformIds: [] };
+  return row ?? { count: 0, playable: 0, pending: 0, maxEnrichedAt: '', platformIds: [], platformCopies: '' };
 }
 
 function etagFor(key: string): string {
@@ -176,6 +185,7 @@ export async function participantStudyPayload(
     fingerprint.playable,
     fingerprint.pending,
     fingerprint.maxEnrichedAt,
+    fingerprint.platformCopies,
     unavailableIds.join('\u0001'),
   ].join('\u0000');
   const etag = etagFor(key);

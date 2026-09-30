@@ -52,6 +52,12 @@ model User {
   // last. `deletionChoice` is the participant's choice for their study data.
   deletionRequestedAt         DateTime?
   deletionChoice              DeletionChoice?
+  // Password re-authentication of a signed-in account (DELETE /account,
+  // PATCH /auth/password): consecutive wrong passwords, and the time before
+  // which the next attempt is refused without checking it (exponential
+  // backoff after REAUTH_FREE_FAILURES failures; reset by a correct password).
+  reauthFailures              Int             @default(0)
+  reauthLockedUntil           DateTime?
 
   videos                  Video[]
   comments                Comment[]
@@ -431,6 +437,9 @@ model ResearchExperimentVideo {
   @@index([experimentId, position])
   @@index([experimentId, enrichmentStatus])
   @@index([enrichmentStatus, enrichmentClaimedAt])
+  // Platform video copies are refreshed by video id across studies when the
+  // catalog changes (platform-video-copies.ts).
+  @@index([videoId])
 }
 
 model ResearchExperimentUser {

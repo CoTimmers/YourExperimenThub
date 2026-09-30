@@ -70,6 +70,7 @@ export {
   experimentWarmupVideoIds,
   extractYouTubeId,
   isStoredDatasetMode,
+  labelPlatformVideoSelection,
   parseExternalVideoIds,
   parsePlatformVideoSelection,
   safeExternalStreamUrl,

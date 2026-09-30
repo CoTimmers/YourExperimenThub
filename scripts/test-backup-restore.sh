@@ -85,9 +85,11 @@ if [[ -z $subnet ]]; then
   done
 fi
 jwt_secret="$(random_hex 48)"
+data_key_secret="$(random_hex 48)"
 postgres_password="$(random_hex 24)"
 cat >"$work/stack.env" <<EOF
 JWT_SECRET=$jwt_secret
+DATA_KEY_SECRET=$data_key_secret
 POSTGRES_PASSWORD=$postgres_password
 ALLOW_OPEN_RESEARCHER_SIGNUP=true
 COOKIE_SECURE=false

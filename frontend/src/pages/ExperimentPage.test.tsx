@@ -262,7 +262,7 @@ describe('ExperimentPage — participant join and resume (contract C12)', () => 
       ...video(videoId, title, position), source: 'platform', sourceId: videoId, url: `/watch/${videoId}`,
       thumbnailUrl: `/media/videos/${videoId}/thumb`, durationSeconds: 65, channelTitle: 'Lab channel',
     })
-    const study = payload({ datasetMode: 'platform', videoIds: 'p-1 | Platform one\np-2 | Platform two' })
+    const study = payload({ datasetMode: 'platform', videoIds: 'p-1\np-2' })
     vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue({
       ...study,
       database: { ...study.database, videos: [platformRow('p-1', 'Platform one', 1), platformRow('p-2', 'Platform two', 2)] },

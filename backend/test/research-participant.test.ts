@@ -242,19 +242,21 @@ describe('research participant routes', () => {
     const uploader = await createTestUser({ accountType: 'researcher' });
     const visible = await createTestVideo({ ownerId: uploader.id });
     const hidden = await createTestVideo({ ownerId: uploader.id });
+    const deleted = await createTestVideo({ ownerId: uploader.id });
     const { draft: platform } = await createExperiment(app, owner, { status: 'published' }, {
       videos: [
         videoRow('placeholder', visible.id, { source: 'platform', sourceId: visible.id }),
         videoRow('placeholder', hidden.id, { source: 'platform', sourceId: hidden.id, position: 1 }),
-        videoRow('placeholder', 'deleted-platform-video', { source: 'platform', sourceId: 'x', position: 2 }),
+        videoRow('placeholder', deleted.id, { source: 'platform', sourceId: deleted.id, position: 2 }),
       ],
     });
     await prisma.video.update({ where: { id: hidden.id }, data: { visibility: 'private' } });
+    await prisma.video.delete({ where: { id: deleted.id } });
     const response = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${platform.code}` });
     expect(response.statusCode).toBe(200);
     const playable = Object.fromEntries((response.json().database.videos as Array<{ videoId: string; playable: boolean }>)
       .map((video) => [video.videoId, video.playable]));
-    expect(playable).toEqual({ [visible.id]: true, [hidden.id]: false, 'deleted-platform-video': false });
+    expect(playable).toEqual({ [visible.id]: true, [hidden.id]: false, [deleted.id]: false });
   });
 
   it('derives the participant id on the server; clients cannot choose or squat one (C12)', async () => {

@@ -112,6 +112,8 @@ CREATE TABLE "User" (
     "privacyNoticeAcknowledgedAt" TIMESTAMP(3),
     "deletionRequestedAt" TIMESTAMP(3),
     "deletionChoice" "DeletionChoice",
+    "reauthFailures" INTEGER NOT NULL DEFAULT 0,
+    "reauthLockedUntil" TIMESTAMP(3),
 
     CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );
@@ -661,6 +663,9 @@ CREATE INDEX "ResearchExperimentVideo_experimentId_enrichmentStatus_idx" ON "Res
 
 -- CreateIndex
 CREATE INDEX "ResearchExperimentVideo_enrichmentStatus_enrichmentClaimedA_idx" ON "ResearchExperimentVideo"("enrichmentStatus", "enrichmentClaimedAt");
+
+-- CreateIndex
+CREATE INDEX "ResearchExperimentVideo_videoId_idx" ON "ResearchExperimentVideo"("videoId");
 
 -- CreateIndex
 CREATE INDEX "ResearchExperimentUser_experimentId_algorithmId_idx" ON "ResearchExperimentUser"("experimentId", "algorithmId");

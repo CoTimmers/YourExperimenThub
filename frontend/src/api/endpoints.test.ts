@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './client'
 import {
   assignResearchExperimentParticipant,
+  downloadPersonalData,
   downloadResearchExperimentExport,
   downloadSharedResearchDatasetExport,
   getRelated,
@@ -36,6 +37,16 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.post).mockResolvedValue({ accessToken: 't', user: {} })
   vi.mocked(api.get).mockResolvedValue({ items: [] })
+})
+
+describe('personal-data export (GET /account/export)', () => {
+  it('accepts a complete file only: one cut short mid-stream lacks the final "complete": true', async () => {
+    const complete = { blob: new Blob(['{"format":"yourexperimenthub-personal-data","research":{},"complete":true}']), filename: 'personal-data.json' }
+    vi.mocked(api.download).mockResolvedValueOnce(complete)
+    await expect(downloadPersonalData()).resolves.toBe(complete)
+    vi.mocked(api.download).mockResolvedValueOnce({ blob: new Blob(['{"format":"yourexperimenthub-personal-data","comments":[{"id":"c1"']), filename: 'personal-data.json' })
+    await expect(downloadPersonalData()).rejects.toThrow(/cut short/)
+  })
 })
 
 describe('request payloads match API-CONTRACT.md', () => {

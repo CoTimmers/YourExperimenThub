@@ -5,6 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { accountDeletionLimit, accountExportLimit, accountPreviewLimit, mutationLimit } from '../../lib/rate-limits.js';
 import { toOwnUser } from '../../lib/serialize.js';
 import { SHORT_TRANSACTION } from '../../lib/transactions.js';
+import { assertReauthAllowed, recordReauthFailure, resetReauthFailures } from '../auth/reauth.js';
 import { clearRefreshCookie } from '../auth/routes.js';
 import { attachmentName, exportStream } from '../research/tables.js';
 import { accountDeletionPreview, purgeAccount, requestAccountDeletion } from './deletion.js';
@@ -14,7 +15,28 @@ import { ACCOUNT_ERROR_CODES, DeleteAccountSchema, UpdateAccountSchema } from '.
 // The signed-in account's own data (API-CONTRACT.md "Account"): the contact
 // consent, the personal-data export, and self-service deletion.
 
+/**
+ * How long `DELETE /account` waits for the purge before answering `202` and
+ * letting it finish in the background (a researcher with large studies would
+ * otherwise outlast the proxy's read timeout). Tests shorten it.
+ */
+export const accountDeletionTiming = { inlineMs: 10_000 };
+
+/** Purges still running after their request answered 202 (awaited when the app closes). */
+const backgroundPurges = new Set<Promise<unknown>>();
+
+/** Test hook: waits for the purges that outlived their request. */
+export async function settleBackgroundAccountPurges(): Promise<void> {
+  while (backgroundPurges.size > 0) await Promise.allSettled([...backgroundPurges]);
+}
+
 export default async function accountRoutes(app: FastifyInstance) {
+  // A purge interrupted by the shutdown would be resumed by the supervisor;
+  // letting it finish is simpler for everyone.
+  app.addHook('onClose', async () => {
+    await settleBackgroundAccountPurges();
+  });
+
   // "May contact me again for future studies" (participants). A withdrawal
   // reaches every study the account joined; a later grant applies to studies
   // joined from then on (a study keeps the consent given when joining).
@@ -57,15 +79,18 @@ export default async function accountRoutes(app: FastifyInstance) {
     return preview;
   });
 
-  // Re-authenticates with the password, flags the account (no more sign-in,
-  // every session revoked) and purges it. A purge that fails part-way is
-  // finished by the supervisor (202): the account cannot be used meanwhile.
+  // Re-authenticates with the password (wrong passwords are counted per
+  // account: auth/reauth.ts), flags the account (no more sign-in, every
+  // session revoked) and purges it: `204` when the purge finished within
+  // accountDeletionTiming.inlineMs, else `202` — the purge goes on in the
+  // background, and a purge that fails part-way is finished by the
+  // supervisor. The account cannot be used meanwhile.
   app.delete('/account', { ...accountDeletionLimit, preHandler: [app.authenticate] }, async (req, reply) => {
     const body = DeleteAccountSchema.parse(req.body ?? {});
     const userId = req.user!.id;
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { passwordHash: true, accountType: true, deletionRequestedAt: true },
+      select: { passwordHash: true, accountType: true, deletionRequestedAt: true, reauthLockedUntil: true },
     });
     if (!user || user.deletionRequestedAt) throw unauthorized();
     if (user.accountType === 'participant' && !body.choice) {
@@ -74,18 +99,33 @@ export default async function accountRoutes(app: FastifyInstance) {
     if (user.accountType !== 'participant' && body.choice) {
       throw badRequest('choice: A researcher account\'s studies are deleted with it; send no choice');
     }
+    assertReauthAllowed(user);
     if (!(await bcrypt.compare(body.password, user.passwordHash))) {
+      await recordReauthFailure(userId);
       // 403, not 401: the session is fine, the confirmation is not.
       throw new AppError(403, ACCOUNT_ERROR_CODES.invalidPassword, 'The password is incorrect');
     }
+    await resetReauthFailures(userId);
     if (!(await requestAccountDeletion(userId, body.choice ?? null))) throw unauthorized();
     clearRefreshCookie(reply);
-    try {
-      await purgeAccount(userId, req.log);
-    } catch (err) {
-      req.log.error({ err }, 'account deletion did not finish; the supervisor resumes it');
-      return reply.status(202).send({ status: 'pending' });
-    }
-    return reply.status(204).send();
+    const purge = purgeAccount(userId, req.log).then(
+      () => true,
+      (err: unknown) => {
+        req.log.error({ err }, 'account deletion did not finish; the supervisor resumes it');
+        return false;
+      },
+    );
+    let timer: NodeJS.Timeout | undefined;
+    const finished = accountDeletionTiming.inlineMs > 0 && await Promise.race([
+      purge,
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), accountDeletionTiming.inlineMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (finished) return reply.status(204).send();
+    backgroundPurges.add(purge);
+    void purge.finally(() => backgroundPurges.delete(purge));
+    return reply.status(202).send({ status: 'pending' });
   });
 }

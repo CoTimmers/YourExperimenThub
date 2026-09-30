@@ -81,19 +81,29 @@ describe('account deletion', () => {
     const otherJoin = await join(other, open.id, { consentTextHash: sha256(CONSENT) });
     const otherId = otherJoin.json().participantId as string;
     for (const eventType of ['impression', 'rating']) {
-      expect((await record(participant, open.id, participantId, { eventType, rating: eventType === 'rating' ? '4' : '' })).statusCode).toBe(200);
+      expect((await record(participant, open.id, participantId, {
+        eventType,
+        rating: eventType === 'rating' ? '4' : '',
+        recommendationSetId: eventType === 'impression' ? 'slate-1' : '',
+        metadata: eventType === 'impression' ? JSON.stringify({ watchViewId: 'view-secret-1', watchCheckpoint: 'final' }) : '',
+      })).statusCode).toBe(200);
     }
     expect((await record(other, open.id, otherId)).statusCode).toBe(200);
     const answered = await app.inject({
       method: 'POST',
       url: `/api/v1/research/experiments/${open.id}/questionnaire-responses`,
       headers: participant.headers,
-      payload: { user: participantRef(open.id, participantId), responses: [{ questionId: 'q1', answerText: 'Nothing.' }] },
+      payload: {
+        user: participantRef(open.id, participantId),
+        submissionId: 'questionnaire-secret-1',
+        responses: [{ questionId: 'q1', answerText: 'Nothing.' }],
+      },
     });
     expect(answered.statusCode, answered.body).toBe(200);
+    const rankingEventId = `rank-${randomUUID()}`;
     await prisma.researchExperimentRankingEvent.create({
       data: {
-        id: randomUUID(), experimentId: open.id, participantId, algorithmId: 'popularity', outcome: 'python',
+        id: rankingEventId, experimentId: open.id, participantId, algorithmId: 'popularity', outcome: 'python',
         candidateCount: 1, returnedCount: 1, latencyMs: 5, source: 'participant', slateId: 'slate-1',
       },
     });
@@ -132,7 +142,7 @@ describe('account deletion', () => {
     expect((await app.inject({ method: 'PUT', url: `/api/v1/subscriptions/${researcher.handle}`, headers: participant.headers, payload: { subscribed: true } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: `/api/v1/videos/${videoId}/view`, headers: participant.headers })).statusCode).toBe(200);
 
-    return { researcher, participant, other, open, invite, participantId, otherId, videoId, otherTopLevel };
+    return { researcher, participant, other, open, invite, participantId, otherId, videoId, otherTopLevel, rankingEventId };
   }
 
   it('asks for the password and, from a participant, an explicit choice', async () => {
@@ -197,7 +207,7 @@ describe('account deletion', () => {
     expect(await prisma.videoView.count({ where: { viewerKey: `u:${participant.id}` } })).toBe(0);
   });
 
-  it('keeps a participant\'s contributions anonymized: fresh ids, nothing linking them to the person', async () => {
+  it('keeps a participant\'s contributions unlinked: fresh and re-keyed ids, nothing linking them to the person', async () => {
     const world = await participantWorld();
     const { participant, open, invite, participantId } = world;
     const invitedId = (await prisma.researchExperimentUser.findFirstOrThrow({ where: { experimentId: invite.id } })).participantId;
@@ -216,7 +226,7 @@ describe('account deletion', () => {
     const kept = rows.find((row) => row.participantId !== world.otherId)!;
     expect(kept.participantId).toMatch(/^anon-[0-9a-f]{24}$/);
     expect(kept).toMatchObject({
-      accountId: null, externalId: '', profile: '', contactAgain: false, source: 'open',
+      accountId: null, externalId: '', profile: '', contactAgain: false, source: 'anonymized',
       algorithmId: joinedRow.algorithmId, joinedAt: joinedRow.joinedAt,
       // The consent record stays: the kept data was given with consent.
       consentTextHash: sha256(CONSENT),
@@ -234,6 +244,20 @@ describe('account deletion', () => {
     }
     expect(await prisma.researchExperimentQuestionnaireResponse.count({ where: { experimentId: open.id, participantId: kept.participantId } })).toBe(1);
     expect(await prisma.researchExperimentRankingEvent.count({ where: { experimentId: open.id, participantId: kept.participantId } })).toBe(1);
+    // Slate, submission and viewing ids are re-keyed, consistently: the
+    // impression still joins its ranking event, but neither matches the ids
+    // an earlier export showed.
+    const impression = events.find((event) => event.eventType === 'impression')!;
+    const rankingEvent = await prisma.researchExperimentRankingEvent.findFirstOrThrow({ where: { experimentId: open.id, participantId: kept.participantId } });
+    expect(impression.recommendationSetId).toMatch(/^anon-[0-9a-f]{32}$/);
+    expect(rankingEvent.slateId).toBe(impression.recommendationSetId);
+    expect(rankingEvent.id).not.toBe(world.rankingEventId);
+    const metadata = JSON.parse(impression.metadata) as Record<string, string>;
+    expect(metadata.watchViewId).toMatch(/^anon-[0-9a-f]{32}$/);
+    expect(metadata.watchCheckpoint).toBe('final');
+    expect((events.find((event) => event.eventType === 'rating')!).recommendationSetId).toBe('');
+    const answer = await prisma.researchExperimentQuestionnaireResponse.findFirstOrThrow({ where: { experimentId: open.id, participantId: kept.participantId } });
+    expect(answer.submissionId).toMatch(/^anon-[0-9a-f]{32}$/);
     // The invitation study's row too; its invitation and list entry are gone.
     const invited = await prisma.researchExperimentUser.findFirstOrThrow({ where: { experimentId: invite.id } });
     expect(invited.participantId).toMatch(/^anon-/);
@@ -248,7 +272,10 @@ describe('account deletion', () => {
       prisma.researchExperimentInvitation.findMany(),
       prisma.researchExperiment.findMany({ select: { participantEmails: true } }),
     ]));
-    for (const trace of [participantId, invitedId, 'PROLIFIC-SECRET-1', participant.id, participant.email, ...interactionIds]) {
+    for (const trace of [
+      participantId, invitedId, 'PROLIFIC-SECRET-1', participant.id, participant.email, ...interactionIds,
+      'slate-1', 'view-secret-1', 'questionnaire-secret-1', world.rankingEventId,
+    ]) {
       expect(dump, trace).not.toContain(trace);
     }
   });
@@ -369,5 +396,80 @@ describe('account deletion', () => {
     expect(await deletion.resumeInterruptedDeletions(undefined, later)).toBe(1);
     expect(await prisma.user.findUnique({ where: { id: second.id } })).toBeNull();
     expect((await prisma.video.findUniqueOrThrow({ where: { id: videoId } })).likeCount).toBe(0);
+  });
+
+  it('counts wrong passwords per account: after five in a row it waits before checking again (DELETE /account and PATCH /auth/password)', async () => {
+    const participant = await createTestUser();
+    const reauth = await import('../src/modules/auth/reauth.js');
+    const changePassword = (currentPassword: string) => app.inject({
+      method: 'PATCH', url: '/api/v1/auth/password', headers: participant.headers, payload: { currentPassword, newPassword: 'another-password-1' },
+    });
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      expect((await remove(participant, { password: 'wrong-password', choice: 'withdraw' })).statusCode).toBe(403);
+    }
+    // The password change shares the count.
+    for (let attempt = 1; attempt <= 2; attempt += 1) expect((await changePassword('wrong-password')).statusCode).toBe(401);
+    const locked = await prisma.user.findUniqueOrThrow({ where: { id: participant.id } });
+    expect(locked.reauthFailures).toBe(reauth.REAUTH_FREE_FAILURES);
+    expect(locked.reauthLockedUntil).not.toBeNull();
+    // Locked: refused without checking the password, even the right one (no oracle).
+    for (const password of ['wrong-password', PASSWORD]) {
+      const refused = await remove(participant, { password, choice: 'withdraw' });
+      expect(refused.statusCode).toBe(429);
+      expect(refused.json().error.code).toBe('RATE_LIMITED');
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+    }
+    expect((await changePassword(PASSWORD)).statusCode).toBe(429);
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: participant.id } })).toMatchObject({ deletionRequestedAt: null, reauthFailures: 5 });
+    // The backoff doubles with each further failure, up to an hour.
+    expect([5, 6, 7, 12, 30].map(reauth.reauthLockMs)).toEqual([60_000, 120_000, 240_000, 60 * 60_000, 60 * 60_000]);
+    expect(reauth.reauthLockMs(4)).toBe(0);
+
+    // Once the lock has passed (set in the past here: no waiting on the wall clock), one more failure locks for twice as long.
+    await prisma.user.update({ where: { id: participant.id }, data: { reauthLockedUntil: new Date(0) } });
+    const before = Date.now();
+    expect((await remove(participant, { password: 'wrong-password', choice: 'withdraw' })).statusCode).toBe(403);
+    const relocked = await prisma.user.findUniqueOrThrow({ where: { id: participant.id } });
+    expect(relocked.reauthFailures).toBe(6);
+    expect(relocked.reauthLockedUntil!.getTime() - before).toBeGreaterThanOrEqual(120_000 - 5_000);
+
+    // A correct password (after the lock) starts the count over.
+    await prisma.user.update({ where: { id: participant.id }, data: { reauthLockedUntil: new Date(0) } });
+    const changed = await changePassword(PASSWORD);
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: participant.id } })).toMatchObject({ reauthFailures: 0, reauthLockedUntil: null });
+  });
+
+  it('answers 202 when the purge outlasts its budget and finishes it in the background; the address stays taken like any other meanwhile', async () => {
+    const routes = await import('../src/modules/account/routes.js');
+    const researcher = await createTestUser({ accountType: 'researcher' });
+    await createExperiment(app, researcher, { status: 'published' }, { videos: [videoRow('placeholder', 'video-1')] });
+    const previous = routes.accountDeletionTiming.inlineMs;
+    routes.accountDeletionTiming.inlineMs = 0;
+    try {
+      const response = await remove(researcher, { password: PASSWORD });
+      expect(response.statusCode, response.body).toBe(202);
+      expect(response.json()).toEqual({ status: 'pending' });
+      expect(refreshCookie(response)?.value).toBe('');
+      // Locked out from the answer on.
+      expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: researcher.headers })).statusCode).toBe(401);
+      expect((await loginUser(app, researcher.email, PASSWORD)).response.statusCode).toBe(401);
+    } finally {
+      routes.accountDeletionTiming.inlineMs = previous;
+    }
+    // Registering the address again answers exactly like for any account that exists: no sign of a pending deletion.
+    const registerAs = (email: string) => app.inject({
+      method: 'POST', url: '/api/v1/auth/register',
+      payload: { accountType: 'participant', email, password: 'password-123', privacyNoticeAcknowledged: true },
+    });
+    const active = await createTestUser();
+    const pending = await registerAs(researcher.email);
+    const existing = await registerAs(active.email);
+    expect(pending.statusCode).toBe(409);
+    expect([pending.statusCode, pending.body]).toEqual([existing.statusCode, existing.body]);
+
+    await routes.settleBackgroundAccountPurges();
+    expect(await prisma.user.findUnique({ where: { id: researcher.id } })).toBeNull();
+    expect(await prisma.researchExperiment.count({ where: { ownerId: researcher.id } })).toBe(0);
   });
 });

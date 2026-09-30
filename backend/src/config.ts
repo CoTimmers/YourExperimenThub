@@ -38,9 +38,10 @@ export function isAddressOrCidr(value: string): boolean {
   return /^\d{1,3}$/.test(prefix) && Number(prefix) <= (family === 4 ? 32 : 128);
 }
 
-// Development-only fallback, accepted solely when NODE_ENV is explicitly
+// Development-only fallbacks, accepted solely when NODE_ENV is explicitly
 // `development` or `test` (see the boot check below).
 const DEV_JWT_SECRET = 'dev-only-secret-change-me';
+const DEV_DATA_KEY_SECRET = 'dev-only-data-key-change-me';
 
 const EnvSchema = z.object({
   // Unset means production: a server started without NODE_ENV must never fall
@@ -65,6 +66,14 @@ const EnvSchema = z.object({
   // Seconds a query waits for a free pooled connection before failing.
   DATABASE_POOL_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
   JWT_SECRET: z.string().default(DEV_JWT_SECRET),
+  // The key of every keyed identifier the platform stores or publishes:
+  // server-derived participant ids, shared-dataset pseudonyms and row order,
+  // and anonymous view de-duplication keys. Separate from JWT_SECRET so a
+  // session-key rotation (after a leak) changes no stored id, and so a leaked
+  // JWT_SECRET does not let anyone recompute participant ids. Never rotate it
+  // once data exists: ids of later joins and every shared pseudonym would
+  // change (OPERATIONS.md "Secrets").
+  DATA_KEY_SECRET: z.preprocess(emptyAsUndefined, z.string().default(DEV_DATA_KEY_SECRET)),
   // jsonwebtoken `expiresIn`: seconds, or a duration such as 15m / 1h / 30d.
   // Validated here so a typo fails at boot instead of at the first login. A
   // bare number becomes a numeric value because jsonwebtoken reads a unitless
@@ -97,8 +106,9 @@ const EnvSchema = z.object({
   // hosting media is an operational commitment (disk, quotas, moderation),
   // so an open-source install does not accept any by default. Disabled, the
   // upload route answers 403 UPLOADS_DISABLED before reading the body and
-  // GET /capabilities tells the web app to hide Upload and Studio; videos
-  // already stored stay playable. scripts/dev.sh turns it on for development.
+  // GET /capabilities tells the web app to hide Upload; videos already stored
+  // stay playable and manageable ("Your videos": edit, make private, delete).
+  // scripts/dev.sh turns it on for development.
   VIDEO_UPLOADS_ENABLED: BoolEnv,
   UPLOAD_DIR: z.string().default('./uploads'),
   // Video.fileSize is a Prisma Int (PostgreSQL integer, signed 32-bit). Keep one upload
@@ -282,6 +292,18 @@ if (config.NODE_ENV !== 'development' && config.NODE_ENV !== 'test') {
       'FATAL: JWT_SECRET must be set to a strong value (>= 32 chars; openssl rand -hex 48). ' +
         `NODE_ENV is "${config.NODE_ENV}"${process.env.NODE_ENV?.trim() ? '' : ' (the default when unset)'}; ` +
         'the development secret is only accepted with NODE_ENV=development or NODE_ENV=test.',
+    );
+    process.exit(1);
+  }
+  if (
+    config.DATA_KEY_SECRET === DEV_DATA_KEY_SECRET
+    || config.DATA_KEY_SECRET.length < 32
+    || config.DATA_KEY_SECRET === config.JWT_SECRET
+  ) {
+    console.error(
+      'FATAL: DATA_KEY_SECRET must be set to a strong value (>= 32 chars; openssl rand -hex 48) that differs from '
+        + 'JWT_SECRET. It keys participant ids and shared-dataset pseudonyms: generate it once, back it up with the '
+        + '.env, and never change it once data exists (OPERATIONS.md "Secrets").',
     );
     process.exit(1);
   }

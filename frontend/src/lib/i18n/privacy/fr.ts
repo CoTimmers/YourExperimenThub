@@ -21,7 +21,7 @@ export const fr: PrivacyNoticeText = {
         'Vos choix : si les équipes de recherche peuvent vous recontacter pour de futures études, le fait que vous avez lu cette politique, et la date de ces choix.',
         'Les sessions de connexion : quand chaque connexion a été ouverte et quand elle expire (au plus 30 jours). La clé de session elle-même n’est conservée que sous forme d’empreinte.',
         'Votre participation aux études : pour chaque étude que vous rejoignez, un identifiant de participant propre à l’étude attribué par la plateforme, l’identifiant de recrutement que vous saisissez (par exemple votre identifiant Prolific), le groupe d’étude auquel vous avez été affecté(e), le moment où vous avez rejoint l’étude et accepté ses informations, ce que vous avez fait dans l’étude (vidéos affichées et regardées, durée de visionnage, notes, choix, commentaires écrits) et vos réponses aux dernières questions.',
-        'Votre activité en dehors des études : commentaires, mentions « J’aime », abonnements, historique et, si vous publiez des vidéos, ces vidéos et leurs informations.',
+        'Votre activité en dehors des études : commentaires, mentions « J’aime », abonnements, historique et, si vous publiez des vidéos, ces vidéos et leurs informations. Les études qui utilisent l’une de vos vidéos n’affichent son titre, sa description, ses mots-clés, sa miniature et le nom de votre chaîne que tant qu’elle est publique ou non répertoriée : la rendre privée ou la supprimer les retire de toutes les études.',
         'Les invitations : si une équipe de recherche vous invite par e-mail, votre adresse e-mail et l’état de l’invitation (envoyée, acceptée).',
       ],
     },
@@ -29,7 +29,7 @@ export const fr: PrivacyNoticeText = {
       heading: 'Qui peut voir vos données d’étude',
       paragraphs: [
         'L’équipe de recherche qui mène une étude peut consulter et télécharger les données de cette étude, y compris votre identifiant de participant et l’identifiant de recrutement que vous avez saisi. Elle ne voit jamais votre adresse e-mail, sauf si elle vous a elle-même invité(e) par e-mail.',
-        'Si l’équipe partage son jeu de données avec d’autres chercheurs de cette plateforme, ceux-ci reçoivent une copie pseudonymisée : les identifiants de participant sont remplacés par des codes, et les identifiants de recrutement, profils, textes rédigés et dates d’inscription et de consentement sont supprimés.',
+        'Si l’équipe partage son jeu de données avec d’autres chercheurs de cette plateforme, ceux-ci reçoivent une copie pseudonymisée : les identifiants de participant sont remplacés par des codes, et les identifiants de recrutement, profils, textes rédigés et dates d’inscription et de consentement sont supprimés. Ces copies ne sont pas liées à votre compte : celles que d’autres chercheurs ont déjà faites sont conservées lorsque vous supprimez votre compte, quel que soit votre choix pour vos données d’étude.',
         'Les chercheurs qui utilisent cette plateforme peuvent copier les données qu’ils sont autorisés à télécharger ; l’usage qu’ils font de ces copies relève de leur responsabilité.',
       ],
     },
@@ -65,7 +65,7 @@ export const fr: PrivacyNoticeText = {
       heading: 'Durée de conservation',
       items: [
         'Données du compte : jusqu’à la suppression de votre compte.',
-        'Données d’étude : tant que l’équipe de recherche conserve son étude. Lorsque vous supprimez votre compte, vous choisissez si vos données d’étude sont supprimées ou conservées de façon anonyme.',
+        'Données d’étude : tant que l’équipe de recherche conserve son étude. Lorsque vous supprimez votre compte, vous choisissez si vos données d’étude sont supprimées ou conservées sans lien avec votre compte ; les copies pseudonymisées que d’autres chercheurs ont déjà faites à partir d’un jeu de données partagé ne sont pas liées à votre compte et sont conservées.',
         'Sessions de connexion : au plus 30 jours. Codes de comptage des vues : au plus 24 heures.',
         'Sauvegardes : copies de la base de données et des vidéos publiées, conservées uniquement pour restaurer la plateforme après une panne, pendant au plus {backupDays} jours. Les données que vous supprimez, par exemple en supprimant votre compte, en disparaissent à leur expiration.',
         'Journaux du serveur : au plus {logDays} jours, puis supprimés automatiquement.',
@@ -80,7 +80,7 @@ export const fr: PrivacyNoticeText = {
     items: [
       'obtenir une copie de vos données : « Télécharger mes données » dans les paramètres de votre compte vous fournit tout ce que la plateforme conserve sur votre compte, dans un fichier lisible par machine ;',
       'rectifier vos données, ou demander à l’exploitant de les rectifier ;',
-      'supprimer votre compte : dans les paramètres de votre compte, en choisissant si vos réponses aux études sont supprimées ou conservées de façon anonyme ;',
+      'supprimer votre compte : dans les paramètres de votre compte, en choisissant si vos réponses aux études sont supprimées ou conservées sans lien avec votre compte ;',
       'retirer un consentement à tout moment : votre préférence de contact dans les paramètres de votre compte ; votre participation à une étude en supprimant votre compte ou en contactant l’équipe de recherche ;',
       'vous opposer au traitement ou en demander la limitation, en contactant l’exploitant ;',
       'introduire une réclamation auprès d’une autorité de contrôle de la protection des données.',

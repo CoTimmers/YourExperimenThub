@@ -514,15 +514,20 @@ describe('ranking candidate selection, previews and the imported history cache (
     const { createTestVideo } = await import('./helpers/media.js');
     const uploader = await createTestUser({ accountType: 'researcher' });
     const visible = await createTestVideo({ ownerId: uploader.id });
-    const hidden = await createTestVideo({ ownerId: uploader.id, visibility: 'private' });
+    const hidden = await createTestVideo({ ownerId: uploader.id });
+    const gone = await createTestVideo({ ownerId: uploader.id });
     const { draft } = await createExperiment(app, owner, { status: 'published' }, {
       videos: [
         videoRow('placeholder', 'platform-feed', { source: 'platform', sourceId: 'platform-feed' }),
         videoRow('placeholder', visible.id, { source: 'platform', sourceId: visible.id, position: 1 }),
         videoRow('placeholder', hidden.id, { source: 'platform', sourceId: hidden.id, position: 2 }),
-        videoRow('placeholder', 'gone', { source: 'platform', sourceId: 'gone', position: 3 }),
+        videoRow('placeholder', gone.id, { source: 'platform', sourceId: gone.id, position: 3 }),
       ],
     });
+    // Public when the study picked them; made private and deleted since.
+    const { prisma } = await import('../src/lib/prisma.js');
+    await prisma.video.update({ where: { id: hidden.id }, data: { visibility: 'private' } });
+    await prisma.video.delete({ where: { id: gone.id } });
     const { user, participantId } = await joined(draft.id);
     const { requests } = echoRecommender();
     const response = await app.inject({

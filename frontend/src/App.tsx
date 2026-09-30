@@ -216,15 +216,14 @@ const appRoutes = createRoutesFromElements(
     <Route path="/watch/:id" element={<WatchPage />} />
     <Route path="/search" element={<SearchPage />} />
     <Route path="/channel/:handle" element={<ChannelPage />} />
-    {/* Uploading and managing videos: only where uploads are enabled, and only for researcher accounts (API-CONTRACT.md: POST /videos). */}
+    {/* Uploading: only where uploads are enabled, and only for researcher accounts (API-CONTRACT.md: POST /videos).
+        Managing stored videos (edit, make private, delete) stays open when uploads are off. */}
     <Route
       path="/studio"
       element={
-        <UploadsGate>
-          <RoleGate role="researcher" {...UPLOAD_ROLE_MESSAGE}>
-            <StudioPage />
-          </RoleGate>
-        </UploadsGate>
+        <RoleGate role="researcher" {...UPLOAD_ROLE_MESSAGE}>
+          <StudioPage />
+        </RoleGate>
       }
     />
     <Route

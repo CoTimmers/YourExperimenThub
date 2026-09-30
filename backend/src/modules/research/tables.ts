@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Prisma } from '@prisma/client';
-import { config } from '../../config.js';
+import { dataKey } from '../../lib/data-keys.js';
 import { badRequest } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { SKIP_EVENT_TYPE } from './completion.js';
@@ -331,14 +331,14 @@ const feedbackQuestions: TableSource<Prisma.ResearchExperimentFeedbackQuestionGe
 // the raw ids (someone who knows most raw ids could map pseudonyms by rank).
 // Shared users, interactions and questionnaire responses are ordered by a
 // keyed hash of the raw id instead: md5(salt || id), the salt an HMAC of the
-// server secret over the experiment and its incarnation (`dataEpoch`), so the
+// data key (DATA_KEY_SECRET) over the experiment and its incarnation (`dataEpoch`), so the
 // order is unpredictable and differs between incarnations. The raw id stays
 // the (sealed) tie-break. Each page scans the experiment's rows (no index on
 // the hash): shared reads are rate-limited and tables hold ≤ a few 100 000 rows.
 
 function sharedOrderSalt(experimentId: string, dataEpoch: string): string {
   // Hex only, so it is inlined into SQL as a plain literal.
-  return createHmac('sha256', config.JWT_SECRET).update(`research-shared-order-v1:${experimentId}:${dataEpoch}`).digest('hex');
+  return createHmac('sha256', dataKey('research-shared-order-v1')).update(`${experimentId}:${dataEpoch}`).digest('hex');
 }
 
 function orderHash(salt: string, id: string): string {
@@ -597,7 +597,8 @@ interface SealedCursor {
 }
 
 function cursorKey(): Buffer {
-  return createHmac('sha256', config.JWT_SECRET).update('research-table-cursor-v2').digest();
+  // Cursors seal raw row ids (a shared dataset's tie-break): the data key, not the session secret.
+  return dataKey('research-table-cursor-v2');
 }
 
 function encodeTableCursor(target: TableTarget, view: TableView, key: KeyValue[]): string {

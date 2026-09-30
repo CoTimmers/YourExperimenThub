@@ -61,8 +61,8 @@ function researchCounts(preview: AccountDeletionPreview): string[] {
  * The signed-in account's privacy controls (API-CONTRACT.md "Account"): the
  * "may contact me again" consent (participants), the personal-data download,
  * and self-service deletion with password re-authentication — a participant
- * chooses whether their study answers are withdrawn or kept anonymously; a
- * researcher sees what goes with the account first. Participant texts follow
+ * chooses whether their study answers are withdrawn or kept without a link to
+ * their account; a researcher sees what goes with the account first. Participant texts follow
  * `?lang=` like the other participant pages.
  */
 export default function AccountSettingsPage() {
@@ -151,7 +151,10 @@ export default function AccountSettingsPage() {
     } catch (error) {
       setDeleting(false)
       setConfirming(false)
-      setFormError(error instanceof ApiError && error.code === ACCOUNT_ERROR_CODES.invalidPassword ? t.wrongPassword : t.deleteFailed)
+      setFormError(error instanceof ApiError && error.code === ACCOUNT_ERROR_CODES.invalidPassword
+        ? t.wrongPassword
+        // 429: too many wrong passwords in a row (the server waits a while before checking again).
+        : error instanceof ApiError && error.status === 429 ? t.tooManyAttempts : t.deleteFailed)
       return
     }
     // The public "deleted" page ends the (already revoked) session once it is

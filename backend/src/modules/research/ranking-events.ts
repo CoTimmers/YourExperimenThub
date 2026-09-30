@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Prisma, RankingReason } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
+import { lockParticipantBinding } from './participant-binding.js';
 import { jsonStrings } from './shared.js';
 
 // Every Python ranking attempt (participant route or synthetic runner) leaves
@@ -80,27 +82,47 @@ export interface RankingEventInput {
   slateId?: string;
 }
 
-/** Persists one ranking event; never throws (a failed audit write must not fail the ranking). */
-export async function recordRankingEvent(input: RankingEventInput, logger?: FastifyBaseLogger): Promise<void> {
+/**
+ * Persists one ranking event. A participant's event (`binding`: the account
+ * the participant id is bound to) is written only while that binding exists,
+ * checked in the same transaction (participant-binding.ts): false when the
+ * participation was withdrawn or anonymized while the ranking ran — nothing
+ * is written and the caller refuses the request. Otherwise true; a failed
+ * write is logged, never thrown (a failed audit write must not fail the
+ * ranking).
+ */
+export async function recordRankingEvent(
+  input: RankingEventInput,
+  logger?: FastifyBaseLogger,
+  binding?: { accountId: string },
+): Promise<boolean> {
+  const data = {
+    id: `rank-${randomUUID()}`,
+    experimentId: input.experimentId,
+    participantId: input.participantId.slice(0, 500),
+    algorithmId: input.algorithmId.slice(0, 160),
+    outcome: input.outcome,
+    reason: rankingReasonColumn(input.reason),
+    warnings: boundedWarnings(input.warnings),
+    candidateCount: Math.max(0, Math.floor(input.candidateCount)),
+    returnedCount: Math.max(0, Math.floor(input.returnedCount)),
+    latencyMs: Math.max(0, Math.floor(input.latencyMs)),
+    source: input.source,
+    slateId: (input.slateId ?? '').slice(0, 240),
+  };
   try {
-    await prisma.researchExperimentRankingEvent.create({
-      data: {
-        id: `rank-${randomUUID()}`,
-        experimentId: input.experimentId,
-        participantId: input.participantId.slice(0, 500),
-        algorithmId: input.algorithmId.slice(0, 160),
-        outcome: input.outcome,
-        reason: rankingReasonColumn(input.reason),
-        warnings: boundedWarnings(input.warnings),
-        candidateCount: Math.max(0, Math.floor(input.candidateCount)),
-        returnedCount: Math.max(0, Math.floor(input.returnedCount)),
-        latencyMs: Math.max(0, Math.floor(input.latencyMs)),
-        source: input.source,
-        slateId: (input.slateId ?? '').slice(0, 240),
-      },
-    });
+    if (!binding) {
+      await prisma.researchExperimentRankingEvent.create({ data });
+      return true;
+    }
+    return await prisma.$transaction(async (tx) => {
+      if (!(await lockParticipantBinding(tx, input.experimentId, input.participantId, binding.accountId))) return false;
+      await tx.researchExperimentRankingEvent.create({ data });
+      return true;
+    }, SHORT_TRANSACTION);
   } catch (err) {
     logger?.warn({ err, experimentId: input.experimentId }, 'failed to record ranking event');
+    return true;
   }
 }
 

@@ -595,7 +595,8 @@ describe('Videos on this platform (dataset mode `platform`)', () => {
       datasetMode: 'platform',
       datasetName: 'Platform videos',
       status: 'published',
-      videoIds: 'p-2 | Second public\np-1 | First public\nm-1 | My unlisted stimulus',
+      // Ids only: the study rows copy each video's details from the catalog.
+      videoIds: 'p-2\np-1\nm-1',
       interactions: '',
     })
     expect(body!.database.videos!.map((video) => [video.videoId, video.source, video.sourceId, video.url, video.position, video.inDataset])).toEqual([
@@ -609,19 +610,26 @@ describe('Videos on this platform (dataset mode `platform`)', () => {
 
   it('reopens a platform study with its picked videos, even when the platform has no other video', async () => {
     vi.mocked(endpoints.getResearchCapabilities).mockResolvedValue(capabilities(false))
-    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({
-      status: 'draft', datasetMode: 'platform', datasetName: 'Stimuli', videoIds: 'p-1 | First public\np-2 | Second public',
-    }))
+    const saved = summaryPayload({ status: 'draft', datasetMode: 'platform', datasetName: 'Stimuli', videoIds: 'p-1\np-2\np-3' })
+    // Labels: the rows' catalog titles (blank while a video is deleted or private).
+    ;(saved.database as { videos: unknown[] }).videos = [
+      { videoId: 'p-1', title: 'First public' },
+      { videoId: 'p-2', title: 'Second public' },
+      { videoId: 'p-3', title: '' },
+    ]
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(saved)
     vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 6, status: 'draft', createdAt: 'x', updatedAt: 'x', warnings: [] })
     await renderEditor()
     await click(dataStep())
     expect(checkbox('Videos on this platform').checked).toBe(true)
-    expect(text()).toContain('Study videos (2)')
+    expect(text()).toContain('Study videos (3)')
+    expect(text()).toContain('Second public')
+    expect(text()).toContain('Unavailable video (deleted or private)')
     expect(container!.querySelector('#video-ids')).toBeNull()
     await click(container!.querySelector<HTMLButtonElement>('button[aria-label="Remove \\"First public\\""]')!)
     await click(button('Save draft'))
     const [body] = savedBodies()
-    expect(body!.experiment).toMatchObject({ videoIds: 'p-2 | Second public' })
-    expect(body!.database.videos!.map((video) => video.videoId)).toEqual(['p-2'])
+    expect(body!.experiment).toMatchObject({ videoIds: 'p-2\np-3' })
+    expect(body!.database.videos!.map((video) => video.videoId)).toEqual(['p-2', 'p-3'])
   })
 })

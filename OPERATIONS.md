@@ -213,6 +213,7 @@ browser:
 ```bash
 cat >yeh-tls-test.env <<'ENV'
 JWT_SECRET=<openssl rand -hex 48>
+DATA_KEY_SECRET=<openssl rand -hex 48>
 POSTGRES_PASSWORD=<openssl rand -hex 32>
 ALLOW_OPEN_RESEARCHER_SIGNUP=true
 CADDY_TLS=internal
@@ -590,7 +591,7 @@ path; rehearse it on a copy of the server first.
 | Database: accounts, consents, studies, participation, interactions, comments, … | `pgdata` volume | **yes** (`pg_dump`) | `restore.sh` |
 | Media: uploaded videos and thumbnails | `media` volume (`/app/uploads`) | **yes** (tar; the upload spool `tmp/` is left out) | `restore.sh` |
 | The deletion journal: account deletions (random ids, no personal data) | `$BACKUP_DIR/deletion-journal.tsv`, copied every 15 minutes; off-site with `DELETION_JOURNAL_OFFSITE_CMD` | no — it must outlive them | `restore.sh` replays it ([The deletion journal](#the-deletion-journal)) |
-| The stack's `.env` (`JWT_SECRET`, `POSTGRES_PASSWORD`, privacy operator, …) | repository checkout | **no** | keep a copy in your password manager (below) |
+| The stack's `.env` (`DATA_KEY_SECRET`, `JWT_SECRET`, `POSTGRES_PASSWORD`, privacy operator, …) | repository checkout | **no** | keep a copy in your password manager (below) |
 | `/etc/yeh-backup.env`, systemd units, rclone configuration | the server | no | reinstall from `infra/backup/` and your notes |
 | The age **private key** of encrypted backups | never on the server | no | your password manager + an offline copy |
 | Images: api, frontend, recommender, executor, egress proxy | Docker | no | rebuilt from the repository (`docker compose build`) at the backup's commit |
@@ -600,12 +601,27 @@ path; rehearse it on a copy of the server first.
 | `executor_scratch` volume, recommender and API caches, sessions in flight | | no | transient |
 | Container logs, nginx access logs | Docker or journald | no | not needed to recover; they have their own retention ([Logs](#logs)) |
 
-**Keep the stack's `.env` safe, `JWT_SECRET` above all.** It signs sessions
-and media links (a new secret only signs everybody out), but it also keys
-the pseudonyms of shared datasets, the order of shared tables and the
-participant ids of joins to come: with another secret, researchers who
-copied a shared dataset see different pseudonyms than before. Restore it
-with the backups; `POSTGRES_PASSWORD` may change (a restore creates the
+### Secrets
+
+**Keep the stack's `.env` safe, `DATA_KEY_SECRET` above all.** The two
+application secrets have different lives:
+
+- `JWT_SECRET` signs sessions and media links only. Rotate it whenever it may
+  have leaked: everybody is signed out, nothing stored changes.
+- `DATA_KEY_SECRET` keys every identifier the platform stores or publishes:
+  server-derived participant ids (`p-…`, `invite-…`), the pseudonyms and row
+  order of shared datasets, table cursors and the anonymous view
+  de-duplication codes. **Generate it once and never change it after the
+  first study data exists**: with another key, participants who join later
+  get ids that no longer match their earlier rows' scheme, and researchers who
+  copied a shared dataset see different pseudonyms than before. It is not in
+  the backups — a restore needs the same value, so keep it with the `.env` in
+  your password manager (and an offline copy). If it ever leaks, it does not
+  let anyone sign in, but someone who also knows account ids could recompute
+  participant ids: treat that as a personal-data incident.
+
+The API refuses to start in production without both (≥ 32 characters) or with
+the same value for both. `POSTGRES_PASSWORD` may change (a restore creates the
 database anew).
 
 ## Backups
@@ -1012,10 +1028,11 @@ hours to be back, most of it building images and downloading the backup.
    `git -C /opt/yourexperimenthub checkout <git_commit>` — the commit in the
    backup's `manifest.txt` (or a later release: its migrations are applied
    forward).
-4. **Secrets.** Restore the stack's `.env` from your password manager (same
-   `JWT_SECRET`). Adapt what belongs to the host: `DOCKER_GID` (executor
-   overlay: `stat -c %g /var/run/docker.sock`), `PUBLIC_APP_URL` /
-   `CORS_ORIGIN` if the address changes.
+4. **Secrets.** Restore the stack's `.env` from your password manager (the
+   same `DATA_KEY_SECRET` above all; `JWT_SECRET` may be new — [Secrets](#secrets)).
+   Adapt what belongs to the host: `DOCKER_GID` (executor overlay:
+   `stat -c %g /var/run/docker.sock`), `PUBLIC_APP_URL` / `CORS_ORIGIN` if
+   the address changes.
 5. **Images.** `cd /opt/yourexperimenthub && docker compose build` (with the
    executor overlay, optionally prebuild the sandbox base:
    `docker build -t yeh-sandbox-base:scientific-cpu-1 sandbox/`).
@@ -1164,7 +1181,9 @@ without `age` the encrypted part is skipped (and says so).
 | `DELETION_JOURNAL_KEEP_DAYS` | the stack's `PRIVACY_BACKUP_RETENTION_DAYS` + 1 | days an entry is kept (0 = all) |
 | `DELETION_JOURNAL_OFFSITE_CMD` | — | off-site hook for the journal (`sh -c`, the file as `$1`; the rclone hook accepts it) |
 
-The stack's `.env` ([.env.example](.env.example)): `PRIVACY_BACKUP_RETENTION_DAYS`
+The stack's `.env` ([.env.example](.env.example)): `JWT_SECRET` and
+`DATA_KEY_SECRET` ([Secrets](#secrets): the data key must be restored
+unchanged); `PRIVACY_BACKUP_RETENTION_DAYS`
 (default 30) — the backup retention the privacy notice states (and the
 deletion journal's); `PRIVACY_LOG_RETENTION_DAYS` — the log retention it
 states ([Logs](#logs)); `LOG_DRIVER`; the TLS overlay's variables

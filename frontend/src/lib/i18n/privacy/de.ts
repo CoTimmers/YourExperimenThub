@@ -21,7 +21,7 @@ export const de: PrivacyNoticeText = {
         'Ihre Entscheidungen: ob Forschungsteams Sie für künftige Studien erneut kontaktieren dürfen, dass Sie diese Hinweise gelesen haben, und wann Sie diese Entscheidungen getroffen haben.',
         'Anmeldesitzungen: wann jede Anmeldung erstellt wurde und wann sie abläuft (höchstens 30 Tage). Der Sitzungsschlüssel selbst wird nur als Hash gespeichert.',
         'Ihre Teilnahme an Studien: für jede Studie, an der Sie teilnehmen, eine von der Plattform vergebene studienspezifische Teilnehmer-ID, die Rekrutierungs-ID, die Sie eingeben (zum Beispiel Ihre Prolific-ID), die Studiengruppe, der Sie zugeteilt wurden, wann Sie beigetreten sind und den Studieninformationen zugestimmt haben, was Sie in der Studie getan haben (angezeigte und angesehene Videos, Wiedergabedauer, Bewertungen, Auswahlen, schriftliches Feedback) und Ihre Antworten auf die abschließenden Fragen.',
-        'Ihre Aktivität außerhalb von Studien: Kommentare, „Mag ich“-Angaben, Abonnements, Wiedergabeverlauf und, falls Sie Videos hochladen, diese Videos und ihre Angaben.',
+        'Ihre Aktivität außerhalb von Studien: Kommentare, „Mag ich“-Angaben, Abonnements, Wiedergabeverlauf und, falls Sie Videos hochladen, diese Videos und ihre Angaben. Studien, die eines Ihrer Videos verwenden, zeigen Titel, Beschreibung, Schlagwörter, Vorschaubild und Ihren Kanalnamen nur, solange es öffentlich oder nicht gelistet ist: Wird es privat geschaltet oder gelöscht, verschwinden diese Angaben aus allen Studien.',
         'Einladungen: wenn ein Forschungsteam Sie per E-Mail einlädt, Ihre E-Mail-Adresse und ob die Einladung versendet und angenommen wurde.',
       ],
     },
@@ -29,7 +29,7 @@ export const de: PrivacyNoticeText = {
       heading: 'Wer Ihre Studiendaten sehen kann',
       paragraphs: [
         'Das Forschungsteam, das eine Studie durchführt, kann die Daten dieser Studie einsehen und herunterladen, einschließlich Ihrer Teilnehmer-ID und der von Ihnen eingegebenen Rekrutierungs-ID. Ihre E-Mail-Adresse sieht es nie, es sei denn, es hat Sie selbst per E-Mail eingeladen.',
-        'Teilt das Team seinen Datensatz mit anderen Forschenden auf dieser Plattform, erhalten diese eine pseudonymisierte Kopie: Teilnehmer-IDs werden durch Codes ersetzt, und Rekrutierungs-IDs, Profile, geschriebene Texte sowie Beitritts- und Einwilligungszeitpunkte werden entfernt.',
+        'Teilt das Team seinen Datensatz mit anderen Forschenden auf dieser Plattform, erhalten diese eine pseudonymisierte Kopie: Teilnehmer-IDs werden durch Codes ersetzt, und Rekrutierungs-IDs, Profile, geschriebene Texte sowie Beitritts- und Einwilligungszeitpunkte werden entfernt. Diese Kopien sind nicht mit Ihrem Konto verknüpft: Kopien, die andere Forschende bereits erstellt haben, bleiben erhalten, wenn Sie Ihr Konto löschen, gleich welche Wahl Sie für Ihre Studiendaten treffen.',
         'Forschende, die diese Plattform nutzen, können Daten kopieren, die sie herunterladen dürfen; was sie mit solchen Kopien tun, liegt in ihrer Verantwortung.',
       ],
     },
@@ -65,7 +65,7 @@ export const de: PrivacyNoticeText = {
       heading: 'Wie lange Daten gespeichert werden',
       items: [
         'Kontodaten: bis Sie Ihr Konto löschen.',
-        'Studiendaten: solange das Forschungsteam seine Studie aufbewahrt. Wenn Sie Ihr Konto löschen, entscheiden Sie, ob Ihre Studiendaten gelöscht oder anonym aufbewahrt werden.',
+        'Studiendaten: solange das Forschungsteam seine Studie aufbewahrt. Wenn Sie Ihr Konto löschen, entscheiden Sie, ob Ihre Studiendaten gelöscht oder ohne Verbindung zu Ihrem Konto aufbewahrt werden; pseudonymisierte Kopien, die andere Forschende bereits aus einem geteilten Datensatz erstellt haben, sind nicht mit Ihrem Konto verknüpft und bleiben erhalten.',
         'Anmeldesitzungen: höchstens 30 Tage. Codes zur Zählung von Aufrufen: höchstens 24 Stunden.',
         'Sicherungen: Kopien der Datenbank und der hochgeladenen Videos, die nur aufbewahrt werden, um die Plattform nach einem Ausfall wiederherzustellen, höchstens {backupDays} Tage lang. Daten, die Sie löschen, zum Beispiel durch das Löschen Ihres Kontos, verschwinden daraus, wenn die Sicherungen ablaufen.',
         'Serverprotokolle: höchstens {logDays} Tage, danach automatisch gelöscht.',
@@ -80,7 +80,7 @@ export const de: PrivacyNoticeText = {
     items: [
       'eine Kopie Ihrer Daten erhalten: „Meine Daten herunterladen“ in Ihren Kontoeinstellungen liefert Ihnen alles, was die Plattform zu Ihrem Konto speichert, in einer maschinenlesbaren Datei;',
       'Ihre Daten berichtigen oder den Betreiber um Berichtigung bitten;',
-      'Ihr Konto löschen: in Ihren Kontoeinstellungen, wobei Sie wählen, ob Ihre Studienantworten gelöscht oder anonym aufbewahrt werden;',
+      'Ihr Konto löschen: in Ihren Kontoeinstellungen, wobei Sie wählen, ob Ihre Studienantworten gelöscht oder ohne Verbindung zu Ihrem Konto aufbewahrt werden;',
       'eine Einwilligung jederzeit widerrufen: Ihre Kontaktwahl in Ihren Kontoeinstellungen; Ihre Teilnahme an einer Studie, indem Sie Ihr Konto löschen oder sich an das Forschungsteam wenden;',
       'der Verarbeitung widersprechen oder ihre Einschränkung verlangen, indem Sie sich an den Betreiber wenden;',
       'Beschwerde bei einer Datenschutz-Aufsichtsbehörde einlegen.',

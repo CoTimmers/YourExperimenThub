@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { Prisma, type User } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
+import { syncPlatformVideoCopies } from '../research/platform-video-copies.js';
 import { notFound, unauthorized } from '../../lib/errors.js';
 import { toPublicChannel } from '../../lib/serialize.js';
 import { clampLimit, cursorDate, decodeCursor, encodeCursor } from '../../lib/pagination.js';
@@ -89,8 +91,13 @@ export default async function channelRoutes(app: FastifyInstance) {
     const data: { displayName?: string; description?: string } = {};
     if (body.displayName !== undefined) data.displayName = body.displayName;
     if (body.description !== undefined) data.description = body.description;
-    const user = await prisma.user
-      .update({ where: { id: req.user!.id }, data })
+    const user = await prisma
+      .$transaction(async (tx) => {
+        const updated = await tx.user.update({ where: { id: req.user!.id }, data });
+        // The display name is the channel name studies copy for this account's videos.
+        if (data.displayName !== undefined) await syncPlatformVideoCopies(tx, { ownerId: updated.id });
+        return updated;
+      }, SHORT_TRANSACTION)
       .catch((err: unknown) => {
         // P2025: the token outlived the account (deleted user). Anything else
         // (e.g. a database outage) must surface as a 500, not a 401.

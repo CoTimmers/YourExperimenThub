@@ -41,7 +41,7 @@ describe('experimentContract', () => {
 
   it('exposes the audit-remediation contract (C12, C13, C15, C16, C18, C20)', async () => {
     const contract = await import('./experimentContract')
-    expect([...contract.PARTICIPANT_SOURCES]).toEqual(['imported', 'open', 'invited', 'owner', 'synthetic'])
+    expect([...contract.PARTICIPANT_SOURCES]).toEqual(['imported', 'open', 'invited', 'owner', 'synthetic', 'anonymized'])
     expect([...contract.PARTICIPANT_LANGUAGES]).toEqual(['en', 'fr', 'nl', 'de'])
     expect(contract.DEFAULT_PARTICIPANT_LANGUAGE).toBe('en')
     expect(contract.isParticipantLanguage('nl')).toBe(true)

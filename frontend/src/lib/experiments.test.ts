@@ -46,7 +46,7 @@ import {
 import { normalizeExperimentDraft } from './experiments/drafts'
 import { SAVE_GATE_MIN_BYTES, buildSaveBody, mergeRecentExperiments, putWithBusyRetry, toSaveDraft } from './experiments/sync'
 import { buildExperimentDatabaseFromExistingDataset } from './experiments/database'
-import { parsePlatformVideoSelection, serializePlatformVideoSelection } from './experiments/videoSources'
+import { labelPlatformVideoSelection, parsePlatformVideoSelection, serializePlatformVideoSelection } from './experiments/videoSources'
 import { resetParticipantOutbox } from './experiments/outbox'
 import { EXPERIMENT_SAVE_FIELDS, PARTICIPANT_LIMITS, SYNC_LIMITS } from './experimentContract'
 
@@ -359,6 +359,17 @@ describe('createExperimentCode', () => {
     expect(createExperimentCode('My Study 2026')).toMatch(/^MYST-[A-HJ-NP-Z2-9]{6}$/)
     expect(createExperimentCode('')).toMatch(/^XXXX-[A-HJ-NP-Z2-9]{6}$/)
     expect(createExperimentCode('Same')).not.toBe(createExperimentCode('Same'))
+  })
+
+  it('transliterates accented and special Latin letters instead of dropping them', () => {
+    expect(createExperimentCode('Étude sur les vidéos')).toMatch(/^ETUD-/)
+    expect(createExperimentCode('Straße')).toMatch(/^STRA-/)
+    expect(createExperimentCode('ß test')).toMatch(/^SSTE-/)
+    expect(createExperimentCode('Ærø')).toMatch(/^AERO-/)
+    expect(createExperimentCode('Łódź')).toMatch(/^LODZ-/)
+    expect(createExperimentCode('Ñu')).toMatch(/^NUXX-/)
+    // Scripts without a Latin spelling still fall back to the padding.
+    expect(createExperimentCode('日本')).toMatch(/^XXXX-/)
   })
 })
 
@@ -947,14 +958,33 @@ describe('slim save and publish follow-ups (REVIEW-3B)', () => {
     ])
   })
 
+  it('imports an interaction log only in an interaction-log study, never text left over from another mode', () => {
+    const log = `user_id,video_id,event_type\nP1,${YT},click`
+    for (const datasetMode of ['videoIds', 'platform', 'existing'] as const) {
+      const tables = buildExperimentDatabase(draft({ datasetMode, videoIds: YT, interactions: log }))
+      expect(tables.interactions, datasetMode).toEqual([])
+    }
+    expect(buildExperimentDatabase(draft({ datasetMode: 'interactions', interactions: log })).interactions).toHaveLength(1)
+  })
+
   it('builds a platform-video study from the picked platform ids (the API-only rows of FE-A, now from the builder)', () => {
     const selection = [
       { id: '11111111-1111-4111-8111-111111111111', title: 'Stimulus | one\nline' },
       { id: '22222222-2222-4222-8222-222222222222', title: '' },
     ]
+    // Ids only: a video's details live with the catalog, never in the draft.
     const videoIds = serializePlatformVideoSelection(selection)
-    expect(videoIds).toBe('11111111-1111-4111-8111-111111111111 | Stimulus one line\n22222222-2222-4222-8222-222222222222')
-    expect(parsePlatformVideoSelection(`${videoIds}\n# comment\n11111111-1111-4111-8111-111111111111 | duplicate`)).toEqual([
+    expect(videoIds).toBe('11111111-1111-4111-8111-111111111111\n22222222-2222-4222-8222-222222222222')
+    // `id | title` lines (API clients) still read, the title as a label.
+    expect(parsePlatformVideoSelection(`11111111-1111-4111-8111-111111111111 | Stimulus | one\n# comment\n22222222-2222-4222-8222-222222222222\n11111111-1111-4111-8111-111111111111 | duplicate`)).toEqual([
+      { id: '11111111-1111-4111-8111-111111111111', title: 'Stimulus one' },
+      { id: '22222222-2222-4222-8222-222222222222', title: '' },
+    ])
+    // A reloaded selection takes its labels from the study rows (blank: deleted or private).
+    expect(labelPlatformVideoSelection(parsePlatformVideoSelection(videoIds), [
+      { videoId: '11111111-1111-4111-8111-111111111111', title: 'Stimulus one line' },
+      { videoId: '22222222-2222-4222-8222-222222222222', title: '' },
+    ])).toEqual([
       { id: '11111111-1111-4111-8111-111111111111', title: 'Stimulus one line' },
       { id: '22222222-2222-4222-8222-222222222222', title: '' },
     ])
@@ -975,7 +1005,7 @@ describe('slim save and publish follow-ups (REVIEW-3B)', () => {
     }))).toEqual([
       {
         videoId: '11111111-1111-4111-8111-111111111111', source: 'platform', sourceId: '11111111-1111-4111-8111-111111111111',
-        title: 'Stimulus one line', url: '/watch/11111111-1111-4111-8111-111111111111', position: 1, playable: true, inDataset: true,
+        title: 'Platform video 1', url: '/watch/11111111-1111-4111-8111-111111111111', position: 1, playable: true, inDataset: true,
         enrichmentStatus: 'pending',
       },
       {
@@ -991,12 +1021,12 @@ describe('slim save and publish follow-ups (REVIEW-3B)', () => {
   })
 
   it('saves an edited platform selection as a new video table, and nothing when only the name changed', async () => {
-    const picked = draft({ datasetMode: 'platform', videoIds: 'p-1 | One\np-2 | Two', syncVersion: 2 })
+    const picked = draft({ datasetMode: 'platform', videoIds: 'p-1\np-2', syncVersion: 2 })
     const renamed = await buildSaveBody({ ...picked, name: 'Renamed' }, { saved: picked })
     expect(renamed.database.videos).toBeUndefined()
     expect(renamed.experiment).not.toHaveProperty('videoIds')
-    const reordered = await buildSaveBody({ ...picked, videoIds: 'p-2 | Two\np-3 | Three' }, { saved: picked })
-    expect(reordered.experiment).toMatchObject({ videoIds: 'p-2 | Two\np-3 | Three', datasetMode: 'platform' })
+    const reordered = await buildSaveBody({ ...picked, videoIds: 'p-2\np-3' }, { saved: picked })
+    expect(reordered.experiment).toMatchObject({ videoIds: 'p-2\np-3', datasetMode: 'platform' })
     expect(reordered.database.videos!.map((video) => [video.videoId, video.source, video.position, video.inDataset])).toEqual([
       ['p-2', 'platform', 1, true],
       ['p-3', 'platform', 2, true],

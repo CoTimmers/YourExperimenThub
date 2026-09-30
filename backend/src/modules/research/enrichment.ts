@@ -5,7 +5,9 @@ import { config } from '../../config.js';
 import { readExternalResponseJson } from '../../lib/http-response.js';
 import { prisma } from '../../lib/prisma.js';
 import { jsonValue, mapWithConcurrency, nullableJson } from './shared.js';
-import { PLATFORM_FEED_VIDEO_ID } from './study-payload.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
+import { syncPlatformVideoCopies } from './platform-video-copies.js';
+import { PLATFORM_FEED_VIDEO_ID, isPlatformSource } from './study-payload.js';
 
 const FETCH_TIMEOUT_MS = 3500;
 /** Largest batch one request or worker tick processes. */
@@ -238,21 +240,22 @@ function directUrlMetadata(row: ResearchVideoRow): VideoMetadata {
 
 /**
  * A video hosted on this platform: its catalog row is the metadata source
- * (no network, no key). Playability is not decided here: a platform video that
- * is deleted or made private is served `playable: false` from its live
- * visibility when the study is read (study-payload.ts), and plays again if it
- * becomes public or unlisted again.
+ * (no network, no key). Its title, description, tags, thumbnail and channel
+ * name are not taken here: the catalog copies are written by
+ * `syncPlatformVideoCopies` right after (blanked while the video is deleted or
+ * private). Playability is not decided here either: a deleted or private
+ * platform video is served `playable: false` from its live visibility when the
+ * study is read (study-payload.ts), and plays again if it becomes public or
+ * unlisted again.
  */
 async function platformVideoMetadata(row: ResearchVideoRow): Promise<VideoMetadata> {
-  const videoId = row.sourceId.trim() || row.videoId;
   if (row.videoId === PLATFORM_FEED_VIDEO_ID) {
     return { providerUrl: row.providerUrl || row.url, status: 'skipped', error: '' };
   }
   const video = await prisma.video.findUnique({
-    where: { id: videoId },
+    where: { id: row.videoId },
     select: {
-      id: true, title: true, description: true, tags: true, visibility: true, thumbPath: true, durationSec: true,
-      viewCount: true, likeCount: true, commentCount: true, publishedAt: true, owner: { select: { displayName: true } },
+      id: true, visibility: true, durationSec: true, viewCount: true, likeCount: true, commentCount: true, publishedAt: true,
     },
   });
   if (!video || video.visibility === 'private') {
@@ -264,22 +267,21 @@ async function platformVideoMetadata(row: ResearchVideoRow): Promise<VideoMetada
     };
   }
   return {
-    title: video.title,
     providerUrl: `/watch/${video.id}`,
-    // Public and unlisted thumbnails need no media token.
-    ...(video.thumbPath ? { thumbnailUrl: `/media/videos/${video.id}/thumb` } : {}),
-    description: video.description,
-    channelTitle: video.owner.displayName,
     publishedAt: video.publishedAt.toISOString(),
     durationSeconds: video.durationSec,
     viewCount: String(video.viewCount),
     likeCount: String(video.likeCount),
     commentCount: String(video.commentCount),
-    tags: video.tags,
-    metadata: { provider: 'platform', videoId: video.id, visibility: video.visibility },
+    metadata: { provider: 'platform', videoId: video.id },
     status: 'complete',
     error: '',
   };
+}
+
+/** A real platform video row (not the platform-feed pseudo row): its details are catalog copies. */
+function isPlatformCopy(row: ResearchVideoRow): boolean {
+  return isPlatformSource(row.source) && row.videoId !== PLATFORM_FEED_VIDEO_ID;
 }
 
 async function enrichVideo(row: ResearchVideoRow, options: EnrichmentOptions): Promise<VideoMetadata> {
@@ -326,18 +328,23 @@ function enrichmentUpdate(
   row: ResearchVideoRow,
   metadata: VideoMetadata,
 ): Prisma.ResearchExperimentVideoUpdateManyMutationInput {
-  return {
+  // A platform row's details are catalog copies (syncPlatformVideoCopies):
+  // never written from this row's (possibly stale) values.
+  const details = isPlatformCopy(row) ? {} : {
     title: clipped(metadata.title, 1000) || row.title,
-    providerUrl: clipped(metadata.providerUrl, 2000) || row.providerUrl || row.url,
     thumbnailUrl: clipped(metadata.thumbnailUrl, 2000) || row.thumbnailUrl,
     description: clipped(metadata.description, 10000) || row.description,
     channelTitle: clipped(metadata.channelTitle, 1000) || row.channelTitle,
+    tags: clipped((metadata.tags ?? []).join('|'), 10000) || row.tags,
+  };
+  return {
+    ...details,
+    providerUrl: clipped(metadata.providerUrl, 2000) || row.providerUrl || row.url,
     publishedAt: clipped(metadata.publishedAt, 80) || row.publishedAt,
     durationSeconds: Math.max(0, Math.floor(metadata.durationSeconds ?? row.durationSeconds ?? 0)),
     viewCount: clipped(metadata.viewCount, 40) || row.viewCount,
     likeCount: clipped(metadata.likeCount, 40) || row.likeCount,
     commentCount: clipped(metadata.commentCount, 40) || row.commentCount,
-    tags: clipped((metadata.tags ?? []).join('|'), 10000) || row.tags,
     metadataJson: nullableJson(jsonValue(metadata.metadata ?? {})),
     enrichmentStatus: metadata.status,
     enrichedAt: new Date().toISOString(),
@@ -481,6 +488,12 @@ async function enrichClaimedRows(
     try {
       const metadata = await enrichVideo(row, options);
       await persistClaimedRow(row, claim.claimId, enrichmentUpdate(row, metadata));
+      if (isPlatformCopy(row)) {
+        await prisma.$transaction(
+          (tx) => syncPlatformVideoCopies(tx, { experimentId: row.experimentId, videoIds: [row.videoId] }),
+          SHORT_TRANSACTION,
+        );
+      }
       summarizeStatus(summary, metadata.status);
     } catch (err) {
       if (options.signal?.aborted) {

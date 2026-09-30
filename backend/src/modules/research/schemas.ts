@@ -19,8 +19,10 @@ import {
   RANKING_OUTCOMES,
 } from './ranking-events.js';
 import {
+  PLATFORM_VIDEO_ROW_MESSAGE,
   YOUTUBE_VIDEO_ROW_MESSAGE,
   isCanonicalYouTubeRow,
+  isPlatformVideoSource,
   isYouTubeSource,
   videoIdField,
   videoIdListField,
@@ -157,9 +159,11 @@ export type ParticipantLanguage = typeof PARTICIPANT_LANGUAGES[number];
 /**
  * `source` of the participant rows the server writes (contract C12): study
  * code, email invitation, the owner's own session, researcher import (kept
- * when a manual-mode participant claims it) and synthetic persona runs.
+ * when a manual-mode participant claims it), synthetic persona runs, and the
+ * contributions a participant kept when deleting their account
+ * (`anonymized`: unlinked, never claimable or replaced by an import).
  */
-export const PARTICIPANT_SOURCES = ['imported', 'open', 'invited', 'owner', 'synthetic'] as const;
+export const PARTICIPANT_SOURCES = ['imported', 'open', 'invited', 'owner', 'synthetic', 'anonymized'] as const;
 export type ParticipantSource = typeof PARTICIPANT_SOURCES[number];
 
 /**
@@ -527,6 +531,11 @@ export const SyncVideoRowSchema = z.object({
 }).strict().superRefine((video, ctx) => {
   if (isYouTubeSource(video.source) && !isCanonicalYouTubeRow(video)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['videoId'], message: YOUTUBE_VIDEO_ROW_MESSAGE });
+  }
+  // Availability, enrichment and the catalog copies all key a platform row by
+  // its videoId: one id, stated twice.
+  if (isPlatformVideoSource(video.source) && video.sourceId !== video.videoId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['sourceId'], message: PLATFORM_VIDEO_ROW_MESSAGE });
   }
 });
 

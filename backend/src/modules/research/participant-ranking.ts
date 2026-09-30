@@ -23,6 +23,7 @@ import {
   type PythonRankedItem,
   type SerializedInteractions,
 } from './python-filter-client.js';
+import { lostBindingError } from './participant-binding.js';
 import { pythonOutcomeReason, recordRankingEvent, type RankingEventInput } from './ranking-events.js';
 import { MAX_RUNTIME_INTERACTION_METADATA_LENGTH } from './schemas.js';
 import { toPythonExperimentInteraction } from './serializers.js';
@@ -96,6 +97,8 @@ export interface RankRequestContext {
   experiment: RankExperiment;
   /** The bound participant, or a placeholder for an owner preview. */
   participantId: string;
+  /** The account the participant id is bound to (absent for an owner preview). */
+  accountId?: string;
   algorithmId: string;
   candidateIds?: string[];
   sourceVideoId?: string;
@@ -349,9 +352,12 @@ export async function rankParticipantSlate(context: RankRequestContext): Promise
   const startedAt = Date.now();
   const selection = await selectCandidates(context);
 
-  const record = (event: Pick<RankingEventInput, 'outcome' | 'reason' | 'warnings' | 'returnedCount' | 'candidateCount'>) => {
-    if (context.preview) return Promise.resolve();
-    return recordRankingEvent({
+  // The event is written only while the participant is still bound (the
+  // ranking may take seconds): a participation withdrawn or anonymized
+  // meanwhile gets no event and the request is refused.
+  const record = async (event: Pick<RankingEventInput, 'outcome' | 'reason' | 'warnings' | 'returnedCount' | 'candidateCount'>) => {
+    if (context.preview) return;
+    const recorded = await recordRankingEvent({
       experimentId: experiment.id,
       participantId: context.participantId,
       algorithmId,
@@ -360,7 +366,8 @@ export async function rankParticipantSlate(context: RankRequestContext): Promise
       slateId,
       ...event,
       warnings: [...selection.notes, ...(event.warnings ?? [])],
-    }, logger);
+    }, logger, { accountId: context.accountId ?? '' });
+    if (!recorded) throw await lostBindingError(context.accountId ?? '');
   };
   const respond = (items: PythonRankedItem[], fallback: boolean, warnings: string[]): RankResponse => ({
     slateId,

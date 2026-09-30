@@ -81,7 +81,8 @@ interface PlatformVideoPickerProps {
  * their own uploads (public or unlisted — unlisted videos stay out of feeds
  * and search but play in a study; private ones never play for participants).
  * The picked videos, in study order, become the study's video table
- * (`source: 'platform'`); the draft keeps them as `id | title` lines.
+ * (`source: 'platform'`); the draft keeps their ids, one per line (the
+ * study rows copy each video's details from the catalog).
  */
 export default function PlatformVideoPicker({ selection, setSelection, uploadsEnabled }: PlatformVideoPickerProps) {
   const [source, setSource] = useState<PlatformPickerSource>('public')
@@ -189,7 +190,7 @@ export default function PlatformVideoPicker({ selection, setSelection, uploadsEn
               <li key={video.id} className="builder-platform__row">
                 <span className="builder-platform__position">{index + 1}</span>
                 <span className="builder-platform__text">
-                  <strong>{video.title || 'Untitled video'}</strong>
+                  <strong>{video.title || 'Unavailable video (deleted or private)'}</strong>
                   <code title="Platform video ID (use it in warm-up or training lists)">{video.id}</code>
                 </span>
                 <span className="builder-platform__actions">

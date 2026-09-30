@@ -21,7 +21,7 @@ export const nl: PrivacyNoticeText = {
         'Uw keuzes: of onderzoeksteams u opnieuw mogen contacteren voor toekomstige onderzoeken, dat u deze verklaring hebt gelezen, en wanneer u die keuzes maakte.',
         'Aanmeldsessies: wanneer elke aanmelding is gestart en wanneer ze verloopt (hoogstens 30 dagen). De sessiesleutel zelf wordt alleen als hash bewaard.',
         'Uw deelname aan onderzoeken: voor elk onderzoek waaraan u deelneemt, een onderzoeksspecifieke deelnemers-ID die het platform toekent, de rekruterings-ID die u invoert (bijvoorbeeld uw Prolific-ID), de onderzoeksgroep waarin u terechtkwam, wanneer u deelnam en akkoord ging met de onderzoeksinformatie, wat u in het onderzoek deed (getoonde en bekeken video’s, kijktijd, beoordelingen, keuzes, geschreven feedback) en uw antwoorden op de slotvragen.',
-        'Uw activiteit buiten onderzoeken: reacties, likes, abonnementen, kijkgeschiedenis en, als u video’s uploadt, die video’s en hun gegevens.',
+        'Uw activiteit buiten onderzoeken: reacties, likes, abonnementen, kijkgeschiedenis en, als u video’s uploadt, die video’s en hun gegevens. Onderzoeken die een van uw video’s gebruiken, tonen de titel, beschrijving, tags, miniatuur en uw kanaalnaam alleen zolang de video openbaar of niet-vermeld is: wordt hij privé gemaakt of verwijderd, dan verdwijnen ze uit alle onderzoeken.',
         'Uitnodigingen: als een onderzoeksteam u per e-mail uitnodigt, uw e-mailadres en of de uitnodiging werd verzonden en aanvaard.',
       ],
     },
@@ -29,7 +29,7 @@ export const nl: PrivacyNoticeText = {
       heading: 'Wie uw onderzoeksgegevens kan zien',
       paragraphs: [
         'Het onderzoeksteam dat een onderzoek uitvoert, kan de gegevens van dat onderzoek bekijken en downloaden, inclusief uw deelnemers-ID en de rekruterings-ID die u invoerde. Het ziet uw e-mailadres nooit, tenzij het u zelf per e-mail heeft uitgenodigd.',
-        'Als het team zijn dataset deelt met andere onderzoekers op dit platform, krijgen die een gepseudonimiseerde kopie: deelnemers-ID’s worden door codes vervangen, en rekruterings-ID’s, profielen, geschreven teksten en tijdstippen van deelname en toestemming worden verwijderd.',
+        'Als het team zijn dataset deelt met andere onderzoekers op dit platform, krijgen die een gepseudonimiseerde kopie: deelnemers-ID’s worden door codes vervangen, en rekruterings-ID’s, profielen, geschreven teksten en tijdstippen van deelname en toestemming worden verwijderd. Deze kopieën zijn niet aan uw account gekoppeld: kopieën die andere onderzoekers al hebben gemaakt, blijven bestaan wanneer u uw account verwijdert, wat u ook kiest voor uw onderzoeksgegevens.',
         'Onderzoekers die dit platform gebruiken, kunnen gegevens kopiëren die ze mogen downloaden; wat ze met zulke kopieën doen, is hun verantwoordelijkheid.',
       ],
     },
@@ -65,7 +65,7 @@ export const nl: PrivacyNoticeText = {
       heading: 'Hoe lang gegevens bewaard blijven',
       items: [
         'Accountgegevens: tot u uw account verwijdert.',
-        'Onderzoeksgegevens: zolang het onderzoeksteam zijn onderzoek bewaart. Wanneer u uw account verwijdert, kiest u of uw onderzoeksgegevens worden verwijderd of anoniem bewaard.',
+        'Onderzoeksgegevens: zolang het onderzoeksteam zijn onderzoek bewaart. Wanneer u uw account verwijdert, kiest u of uw onderzoeksgegevens worden verwijderd of zonder koppeling met uw account bewaard; gepseudonimiseerde kopieën die andere onderzoekers al van een gedeelde dataset hebben gemaakt, zijn niet aan uw account gekoppeld en blijven bestaan.',
         'Aanmeldsessies: hoogstens 30 dagen. Codes voor het tellen van weergaven: hoogstens 24 uur.',
         'Back-ups: kopieën van de database en van geüploade video’s, die alleen worden bewaard om het platform na een storing te herstellen, hoogstens {backupDays} dagen. Gegevens die u verwijdert, bijvoorbeeld door uw account te verwijderen, verdwijnen eruit wanneer ze verlopen.',
         'Serverlogboeken: hoogstens {logDays} dagen, daarna automatisch verwijderd.',
@@ -80,7 +80,7 @@ export const nl: PrivacyNoticeText = {
     items: [
       'een kopie van uw gegevens krijgen: ‘Mijn gegevens downloaden’ in uw accountinstellingen geeft u alles wat het platform over uw account bewaart, in een machineleesbaar bestand;',
       'uw gegevens verbeteren, of de beheerder vragen ze te verbeteren;',
-      'uw account verwijderen: in uw accountinstellingen, waarbij u kiest of uw onderzoeksantwoorden worden verwijderd of anoniem bewaard;',
+      'uw account verwijderen: in uw accountinstellingen, waarbij u kiest of uw onderzoeksantwoorden worden verwijderd of zonder koppeling met uw account bewaard;',
       'een toestemming op elk moment intrekken: uw contactvoorkeur in uw accountinstellingen; uw deelname aan een onderzoek door uw account te verwijderen of door contact op te nemen met het onderzoeksteam;',
       'bezwaar maken tegen de verwerking of de beperking ervan vragen, door contact op te nemen met de beheerder;',
       'een klacht indienen bij een toezichthoudende autoriteit voor gegevensbescherming.',

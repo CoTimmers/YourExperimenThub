@@ -68,7 +68,7 @@ development and tests, a Docker Compose stack in production.
   consent (stored with the account, changeable in the account settings);
   per-study informed consent before a participant's first data; a personal
   data download (JSON) and self-service account deletion — participants
-  choose to withdraw their study data or keep it anonymized. See
+  choose to withdraw their study data or keep it unlinked from their account. See
   [Privacy / GDPR](#privacy--gdpr).
 - **Seeded demo** — one command creates demo users, real playable
   ffmpeg-generated videos, comments, likes, and subscriptions.
@@ -281,11 +281,13 @@ resource-bounded ([OPERATIONS.md](OPERATIONS.md#container-hardening)).
 **Try it on your machine** (plain HTTP on `127.0.0.1:8080`):
 
 ```bash
-# 1. Secrets — JWT and Postgres secrets are required (no insecure fallback).
-#    Researcher sign-up is closed in production unless you set an access code
-#    (>= 12 characters) or ALLOW_OPEN_RESEARCHER_SIGNUP=true.
-printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGNUP_CODE=%s\n' \
-  "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" > .env
+# 1. Secrets — the JWT, data-key and Postgres secrets are required (no
+#    insecure fallback). DATA_KEY_SECRET keys the stored participant ids and
+#    pseudonyms: keep it forever (OPERATIONS.md "Secrets"). Researcher sign-up
+#    is closed in production unless you set an access code (>= 12 characters)
+#    or ALLOW_OPEN_RESEARCHER_SIGNUP=true.
+printf 'JWT_SECRET=%s\nDATA_KEY_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGNUP_CODE=%s\n' \
+  "$(openssl rand -hex 48)" "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" > .env
 
 # 2. Build and start. A one-shot migration service (same image as the API)
 #    applies the committed Postgres migrations before any API replica starts.
@@ -305,7 +307,7 @@ server):
 
 ```bash
 git clone <repository> /opt/yourexperimenthub && cd /opt/yourexperimenthub
-cp .env.example .env && editor .env        # JWT_SECRET, POSTGRES_PASSWORD, PRIVACY_*, …
+cp .env.example .env && editor .env        # JWT_SECRET, DATA_KEY_SECRET, POSTGRES_PASSWORD, PRIVACY_*, …
 cat >>.env <<'ENV'
 COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml
 PUBLIC_HOSTNAME=experiments.example.org
@@ -332,7 +334,8 @@ memory limits for a small VPS are in [Sizing](OPERATIONS.md#sizing).
 
 **Video uploads are off by default.** A fresh deployment accepts no uploads:
 `POST /api/v1/videos` answers `403 UPLOADS_DISABLED`, the web app hides
-Upload and Studio, and researchers build studies on imported YouTube or
+Upload (a researcher's "Your videos" stays, to edit, make private or delete
+videos already stored), and researchers build studies on imported YouTube or
 direct-URL videos, shared datasets, or videos already on the platform. To host
 videos, add `VIDEO_UPLOADS_ENABLED=true` to `.env` and run
 `docker compose up -d` again; the storage limits then apply — `MAX_UPLOAD_MB`
@@ -379,7 +382,7 @@ Operational notes:
   [OPERATIONS.md](OPERATIONS.md) is the guide: installation, encryption keys,
   off-site copies, restore, the disaster-recovery runbook for a new server,
   and what backups mean for GDPR. Keep a copy of `.env` (above all
-  `JWT_SECRET`) in your password manager: it is not in the backups.
+  `DATA_KEY_SECRET`) in your password manager: it is not in the backups.
 - **Schema migrations** — the `migrate` service runs `prisma migrate deploy`
   against the committed `backend/prisma/migrations/` (the same history
   development and CI use) and refuses to start without one;
@@ -391,10 +394,11 @@ Operational notes:
   CI fails when `backend/prisma/schema.prisma` has changes no migration covers
   (`npm --prefix backend run db:check`).
 - **Fail-closed configuration** — the API treats an unset `NODE_ENV` as
-  `production`: it refuses to start without a strong `JWT_SECRET` (≥ 32
-  characters), keeps researcher sign-up closed and hides error details. Only
-  an explicit `NODE_ENV=development` (backend/.env, `scripts/dev.sh`) or `test`
-  accepts the development secret.
+  `production`: it refuses to start without a strong `JWT_SECRET` and a
+  strong, different `DATA_KEY_SECRET` (≥ 32 characters each), keeps researcher
+  sign-up closed and hides error details. Only an explicit
+  `NODE_ENV=development` (backend/.env, `scripts/dev.sh`) or `test` accepts the
+  development secrets.
 - **Media storage** — uploads are off unless `VIDEO_UPLOADS_ENABLED=true`
   (see above); then they are for researcher accounts
   (`ALLOW_PARTICIPANT_UPLOADS=true` opens them to participants). Besides the
@@ -506,10 +510,19 @@ runs it, why, what is collected, how long it is kept and how to withdraw.
   account settings.
 - Lets everyone download their data (`/account` → "Download my data") and
   delete their account: participants choose between withdrawing their study
-  data and keeping it anonymized (re-keyed, unlinked); a researcher's studies,
-  uploads, environments and publications go with the account. Deletion is
-  audited in the API log without personal data (a random id, the account type,
-  the choice and counts) and resumed automatically if interrupted.
+  data and keeping it unlinked from their account (ids re-keyed; times, arm,
+  answers and their own free text kept — pseudonymization, not anonymity,
+  and the web app says so); a researcher's studies, uploads, environments and
+  publications go with the account. Pseudonymized copies of a shared dataset
+  that other researchers already made are not linked to the account and stay
+  (the deletion page and the privacy notice say so). A study that used one of
+  the account's platform videos keeps the row, without the video's title,
+  description or channel name. Deletion is audited in the API log without
+  personal data (a random id, the account type, the choice and counts),
+  answers `202` and finishes in the background when it takes more than a few
+  seconds, and is resumed automatically if interrupted. Re-authentication
+  (deletion, password change) is locked for a while after five wrong
+  passwords in a row.
 - Uses one cookie, the HttpOnly sign-in cookie; no analytics, trackers or
   third-party cookies. Studies may embed YouTube (privacy-enhanced mode) or
   other video hosts the researcher chose: those receive the viewer's IP.

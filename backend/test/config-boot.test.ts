@@ -15,6 +15,7 @@ afterAll(() => rmSync(emptyCwd, { recursive: true, force: true }));
 const tsxLoader = pathToFileURL(join(backendRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
 const configModule = pathToFileURL(join(backendRoot, 'src', 'config.ts')).href;
 const STRONG_SECRET = 'a'.repeat(48);
+const STRONG_DATA_KEY = 'b'.repeat(48);
 
 // config.ts validates at import time and exits the process, so it is exercised
 // in a child process (tsx is a dev dependency). `env` values of `undefined`
@@ -80,7 +81,7 @@ describe('environment validation at boot', () => {
 describe('video uploads switch (VIDEO_UPLOADS_ENABLED)', () => {
   it('is off when unset or empty, in every environment', () => {
     for (const [NODE_ENV, VIDEO_UPLOADS_ENABLED] of [['test', undefined], ['development', ''], [undefined, undefined]] as const) {
-      const run = bootConfig({ NODE_ENV, VIDEO_UPLOADS_ENABLED, JWT_SECRET: STRONG_SECRET });
+      const run = bootConfig({ NODE_ENV, VIDEO_UPLOADS_ENABLED, JWT_SECRET: STRONG_SECRET, DATA_KEY_SECRET: STRONG_DATA_KEY });
       expect(run.status, `${NODE_ENV}`).toBe(0);
       expect(bootedConfig(run).VIDEO_UPLOADS_ENABLED).toBe(false);
     }
@@ -113,7 +114,7 @@ describe('fail-closed defaults (NODE_ENV)', () => {
   });
 
   it('boots with production behaviour when NODE_ENV is unset and the secret is strong', () => {
-    const run = bootConfig({ NODE_ENV: undefined, JWT_SECRET: STRONG_SECRET, COOKIE_SECURE: undefined });
+    const run = bootConfig({ NODE_ENV: undefined, JWT_SECRET: STRONG_SECRET, DATA_KEY_SECRET: STRONG_DATA_KEY, COOKIE_SECURE: undefined });
     expect(run.status).toBe(0);
     // Secure refresh cookie; researcher sign-up and 500 details follow
     // isProd (derived from the same NODE_ENV).
@@ -122,10 +123,23 @@ describe('fail-closed defaults (NODE_ENV)', () => {
 
   it('accepts the development secret only when NODE_ENV is explicitly development or test', () => {
     for (const NODE_ENV of ['development', 'test']) {
-      const run = bootConfig({ NODE_ENV, JWT_SECRET: undefined });
+      const run = bootConfig({ NODE_ENV, JWT_SECRET: undefined, DATA_KEY_SECRET: undefined });
       expect(run.status, NODE_ENV).toBe(0);
-      expect(bootedConfig(run)).toMatchObject({ NODE_ENV, JWT_SECRET: 'dev-only-secret-change-me' });
+      expect(bootedConfig(run)).toMatchObject({
+        NODE_ENV, JWT_SECRET: 'dev-only-secret-change-me', DATA_KEY_SECRET: 'dev-only-data-key-change-me',
+      });
     }
+  });
+
+  it('requires in production a strong DATA_KEY_SECRET of its own, distinct from JWT_SECRET', () => {
+    for (const DATA_KEY_SECRET of [undefined, '', 'dev-only-data-key-change-me', 'short-key', STRONG_SECRET]) {
+      const run = bootConfig({ NODE_ENV: 'production', JWT_SECRET: STRONG_SECRET, DATA_KEY_SECRET });
+      expect(run.status, String(DATA_KEY_SECRET)).toBe(1);
+      expect(run.stderr).toContain('FATAL: DATA_KEY_SECRET must be set to a strong value');
+    }
+    const run = bootConfig({ NODE_ENV: 'production', JWT_SECRET: STRONG_SECRET, DATA_KEY_SECRET: STRONG_DATA_KEY });
+    expect(run.status, run.stderr).toBe(0);
+    expect(bootedConfig(run).DATA_KEY_SECRET).toBe(STRONG_DATA_KEY);
   });
 });
 
@@ -161,7 +175,7 @@ describe('database pool sizing', () => {
 });
 
 describe('privacy notice operator (PRIVACY_*)', () => {
-  const production = { NODE_ENV: 'production', JWT_SECRET: STRONG_SECRET };
+  const production = { NODE_ENV: 'production', JWT_SECRET: STRONG_SECRET, DATA_KEY_SECRET: STRONG_DATA_KEY };
   const unset = { PRIVACY_OPERATOR_NAME: undefined, PRIVACY_CONTACT_EMAIL: undefined, PRIVACY_POLICY_URL: undefined };
 
   it('warns at startup in production when the notice cannot name the operator', () => {

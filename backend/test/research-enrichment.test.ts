@@ -266,9 +266,12 @@ describe('research video enrichment', () => {
       playable: true,
     });
     expect(rows.get(unlistedId)).toMatchObject({ enrichmentStatus: 'complete', title: 'Stimulus B', thumbnailUrl: '' });
-    // Deleted or private: noted for the researcher; playability follows the live visibility when the study is read.
+    // Deleted or private: noted for the researcher, no catalog details copied (the
+    // label the save wrote is blanked); playability follows the live visibility when the study is read.
     for (const id of [privateId, '00000000-0000-4000-8000-000000000000']) {
-      expect(rows.get(id)).toMatchObject({ enrichmentStatus: 'partial', playable: true, title: expect.stringMatching(/^Platform video/) });
+      expect(rows.get(id)).toMatchObject({
+        enrichmentStatus: 'partial', playable: true, title: '', description: '', tags: '', channelTitle: '', thumbnailUrl: '',
+      });
       expect(rows.get(id)!.enrichmentError).toMatch(/deleted or made private/);
     }
     expect(rows.get('platform-feed')).toMatchObject({ enrichmentStatus: 'skipped', enrichmentError: '' });

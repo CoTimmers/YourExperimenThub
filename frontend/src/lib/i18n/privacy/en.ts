@@ -27,7 +27,7 @@ export const en = {
         'Your choices: whether research teams may contact you again for future studies, that you read this notice, and when you made these choices.',
         'Sign-in sessions: when each sign-in was issued and when it expires (at most 30 days). The session key itself is only stored as a hash.',
         'Your participation in studies: for each study you join, a study-specific participant ID assigned by the platform, the recruitment ID you enter (for example your Prolific ID), the study group you were assigned to, when you joined and agreed to the study information, what you did in the study (videos shown and watched, watch time, ratings, choices, written feedback) and your answers to the final questions.',
-        'Your activity outside studies: comments, likes, subscriptions, watch history and, if you upload videos, the videos and their details.',
+        'Your activity outside studies: comments, likes, subscriptions, watch history and, if you upload videos, the videos and their details. Studies that use one of your videos show its title, description, tags, thumbnail and your channel name only while it is public or unlisted: making it private or deleting it removes them from every study.',
         'Invitations: if a research team invites you by email, your email address and whether the invitation was sent and accepted.',
       ],
     },
@@ -35,7 +35,7 @@ export const en = {
       heading: 'Who can see your study data',
       paragraphs: [
         'The research team running a study can see and download the data of that study, including your participant ID and the recruitment ID you entered. It never sees your email address unless it invited you by email itself.',
-        'If the team shares its dataset with other researchers on this platform, they receive a pseudonymized copy: participant IDs are replaced by codes, and recruitment IDs, profiles, written texts, join and consent times are removed.',
+        'If the team shares its dataset with other researchers on this platform, they receive a pseudonymized copy: participant IDs are replaced by codes, and recruitment IDs, profiles, written texts, join and consent times are removed. These copies are not linked to your account: copies other researchers already made stay when you delete your account, whatever you choose for your study data.',
         'Researchers who use this platform may copy data they are allowed to download; what they do with such copies is their responsibility.',
       ],
     },
@@ -71,7 +71,7 @@ export const en = {
       heading: 'How long data is kept',
       items: [
         'Account data: until you delete your account.',
-        'Study data: as long as the research team keeps its study. When you delete your account you choose whether your study data is deleted or kept anonymously.',
+        'Study data: as long as the research team keeps its study. When you delete your account you choose whether your study data is deleted or kept without a link to your account; pseudonymized copies other researchers already made from a shared dataset are not linked to your account and stay.',
         'Sign-in sessions: at most 30 days. View counting codes: at most 24 hours.',
         'Backups: copies of the database and of uploaded videos, kept only to restore the platform after a failure, for at most {backupDays} days. Data you delete, for example by deleting your account, disappears from them when they expire.',
         'Server logs: at most {logDays} days, then deleted automatically.',
@@ -88,7 +88,7 @@ export const en = {
     items: [
       'get a copy of your data: “Download my data” in your account settings gives you everything the platform stores about your account, in a machine-readable file;',
       'correct your data, or ask the operator to correct it;',
-      'delete your account: in your account settings, choosing whether your study answers are deleted or kept anonymously;',
+      'delete your account: in your account settings, choosing whether your study answers are deleted or kept without a link to your account;',
       'withdraw a consent at any time: your contact preference in your account settings; your participation in a study by deleting your account or by contacting the research team;',
       'object to or restrict processing, by contacting the operator;',
       'lodge a complaint with a data protection supervisory authority.',

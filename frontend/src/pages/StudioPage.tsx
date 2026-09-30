@@ -7,6 +7,7 @@ import EmptyState from '../components/EmptyState.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { formatDuration, formatViews } from '../lib/format.ts'
 import { useModalFocus } from '../lib/modalFocus.ts'
+import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 
 const PAGE_SIZE = 30
 const MAX_TITLE_LEN = 100
@@ -460,7 +461,17 @@ function DeleteDialog({ video, onClose, onDeleted }: DeleteDialogProps) {
 
 /* ---------- page ---------- */
 
+/**
+ * "Your videos": the researcher's uploads, to edit (title, description, tags,
+ * visibility) or delete. It stays open where the operator turned uploads off
+ * (VIDEO_UPLOADS_ENABLED=false): videos already stored can still be made
+ * private or deleted; only the Upload entry points are hidden.
+ */
 export default function StudioPage() {
+  // While the switch loads the Upload entry points wait; if it cannot be read
+  // they show and the server decides (403 UPLOADS_DISABLED).
+  const { capabilities, failed } = usePlatformCapabilities()
+  const uploadsEnabled = capabilities ? capabilities.videoUploads : failed
   const [videos, setVideos] = useState<VideoStudio[] | null>(null)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -510,9 +521,11 @@ export default function StudioPage() {
       <div className="studio-head">
         <h1 className="studio-title">Channel content</h1>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Link to="/upload" className="btn btn-primary">
-            Upload video
-          </Link>
+          {uploadsEnabled && (
+            <Link to="/upload" className="btn btn-primary">
+              Upload video
+            </Link>
+          )}
           <Link to="/researcher/experiments/new" className="btn">
             Create experiment
           </Link>
@@ -530,15 +543,22 @@ export default function StudioPage() {
           }
         />
       ) : videos !== null && videos.length === 0 ? (
-        <EmptyState
-          title="No videos yet"
-          message="Videos you upload appear here. Public and unlisted uploads can be used in your studies (Create experiment → Videos on this platform)."
-          action={
-            <Link to="/upload" className="btn btn-primary">
-              Upload video
-            </Link>
-          }
-        />
+        capabilities && !capabilities.videoUploads ? (
+          <EmptyState
+            title="No videos"
+            message="You have no videos on this platform. This server does not accept new uploads (operators enable them with VIDEO_UPLOADS_ENABLED=true)."
+          />
+        ) : (
+          <EmptyState
+            title="No videos yet"
+            message="Videos you upload appear here. Public and unlisted uploads can be used in your studies (Create experiment → Videos on this platform)."
+            action={uploadsEnabled ? (
+              <Link to="/upload" className="btn btn-primary">
+                Upload video
+              </Link>
+            ) : undefined}
+          />
+        )
       ) : (
         <>
           <div className="studio-table-wrap">

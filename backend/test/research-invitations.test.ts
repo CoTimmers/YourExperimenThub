@@ -449,6 +449,24 @@ describe('research invitations', () => {
     }
   });
 
+  it('keeps the study name on one line of at most 200 characters, never cutting a character in half', async () => {
+    const { emailStudyName, invitationEmailContent } = await import('../src/modules/research/invitation-email.js');
+    // Every line or paragraph break and control character becomes a space.
+    expect(emailStudyName('A\r\nB\u2028C\u2029D\u0085E\u000bF\u000cG\u0000H\tI')).toBe('A B C D E F G H I');
+    // Bidirectional overrides and isolates cannot disguise the name.
+    expect(emailStudyName('Study \u202egnp.exe\u202c \u2066x\u2069')).toBe('Study gnp.exe x');
+    // 200 code points: an emoji (two UTF-16 units) is kept whole or dropped whole.
+    const name = `${'a'.repeat(199)}😀😀`;
+    expect(Array.from(emailStudyName(name))).toHaveLength(200);
+    expect(emailStudyName(name).endsWith('😀')).toBe(true);
+    expect(emailStudyName(`${'a'.repeat(199)}😀`).length).toBe(201);
+    const email = invitationEmailContent({
+      language: 'en', host: 'studies.example', to: 'a@example.test', studyName: 'Line\u2028Injected: click here', inviteUrl: 'https://studies.example/i#t',
+    });
+    expect(email.text).toContain('Study: “Line Injected: click here”');
+    expect(email.text.split('\n').some((line) => line.startsWith('Injected'))).toBe(false);
+  });
+
   it('caps the invitation emails a researcher sends per day (C16)', async () => {
     const previousCap = config.RESEARCH_MAX_INVITATION_EMAILS_PER_DAY;
     config.RESEARCH_MAX_INVITATION_EMAILS_PER_DAY = 3;

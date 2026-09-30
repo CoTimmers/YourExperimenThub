@@ -48,6 +48,14 @@ export function normalizeVideoIdList(value: string): string {
     .join('|');
 }
 
+export const PLATFORM_VIDEO_ROW_MESSAGE =
+  'A platform video row has the platform video id as both videoId and sourceId';
+
+/** A row of a video hosted on this platform (`source: platform`, any case). */
+export function isPlatformVideoSource(source: string): boolean {
+  return source.trim().toLowerCase() === 'platform';
+}
+
 export function isYouTubeSource(source: string): boolean {
   return source.trim().toLowerCase() === 'youtube';
 }

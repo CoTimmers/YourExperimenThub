@@ -68,7 +68,7 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   echo "Validating Docker Compose configurations…"
   # Each configuration gets only the variables it requires, so a base stack
   # that suddenly needs an overlay's variable fails here.
-  base=(JWT_SECRET=12345678901234567890123456789012 POSTGRES_PASSWORD=validation-only)
+  base=(JWT_SECRET=12345678901234567890123456789012 DATA_KEY_SECRET=abcdefghijklmnopqrstuvwxyz012345 POSTGRES_PASSWORD=validation-only)
   executor=(EXECUTOR_TOKEN=12345678901234567890123456789012 DOCKER_GID=0)
   tls=(PUBLIC_HOSTNAME=yeh.example.org ACME_EMAIL=ops@example.org)
   validate() { # label, then VAR=value… -- compose arguments

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import type { z } from 'zod';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { isUniqueConstraintError, prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { invitationTokenHash, isInvitationExpired } from './invitations.js';
 import {
   EMPTY_PROGRESS,
@@ -20,6 +21,7 @@ import {
 } from './participant-access.js';
 import { completionExperimentSelect, videoProgress } from './completion.js';
 import { consentTextHash, recordedConsent } from './consent.js';
+import { lockParticipantBinding, lostBindingError } from './participant-binding.js';
 import { rankExperimentSelect, rankParticipantSlate } from './participant-ranking.js';
 import { encodeQuestionnaireAnswer, isScaleQuestion } from './questionnaire.js';
 import { guardParticipantRanking } from './rank-guard.js';
@@ -258,11 +260,14 @@ export default async function participantRoutes(app: FastifyInstance) {
           ...(body.externalId !== undefined && !manual && existing.source !== 'imported' ? { externalId: body.externalId } : {}),
         };
         if (Object.keys(data).length === 0) return existing;
-        return prisma.researchExperimentUser.update({
-          where: { experimentId_participantId: { experimentId: id, participantId: existing.participantId } },
+        // Conditional on the binding: a participation withdrawn or anonymized
+        // since it was read is not written back.
+        const updated = await prisma.researchExperimentUser.updateMany({
+          where: { experimentId: id, participantId: existing.participantId, accountId: account.id },
           data,
-          select: participantUserSelect,
         });
+        if (updated.count !== 1) throw await lostBindingError(account.id);
+        return { ...existing, ...(data.externalId !== undefined ? { externalId: data.externalId } : {}) };
       };
 
       const existing = await boundParticipantRow(id, account.id);
@@ -462,6 +467,7 @@ export default async function participantRoutes(app: FastifyInstance) {
       return guardParticipantRanking(guardKey, fingerprint, () => rankParticipantSlate({
         experiment,
         participantId,
+        ...(body.preview ? {} : { accountId: account.id }),
         algorithmId,
         ...(body.candidateIds ? { candidateIds: body.candidateIds } : {}),
         ...(body.sourceVideoId ? { sourceVideoId: body.sourceVideoId } : {}),
@@ -595,30 +601,35 @@ export default async function participantRoutes(app: FastifyInstance) {
         textFeedback: interaction.textFeedback,
         metadata: interaction.metadata,
       };
-      let createdAt = new Date().toISOString();
-      const existing = await storedInteraction(id, interaction.interactionId);
-      if (existing) {
-        createdAt = await applyRepost(id, interaction.interactionId, existing, content);
-      } else {
-        try {
-          await prisma.researchExperimentInteraction.create({
-            data: {
-              experimentId: id,
-              interactionId: interaction.interactionId,
-              ...content,
-              algorithmId: assignment.algorithmId,
-              createdAt,
-              source: 'runtime',
-            },
-            select: { interactionId: true },
-          });
-        } catch (error) {
-          if (!isUniqueConstraintError(error)) throw error;
-          const raced = await storedInteraction(id, interaction.interactionId);
-          if (!raced) throw error;
-          createdAt = await applyRepost(id, interaction.interactionId, raced, content);
-        }
-      }
+      //
+      // The write re-checks the binding in its own transaction
+      // (participant-binding.ts): an event still in flight when the account
+      // is withdrawn or anonymized is refused and leaves nothing.
+      const accountId = req.user!.id;
+      const createdAt = await prisma.$transaction(async (tx) => {
+        if (!(await lockParticipantBinding(tx, id, assignment.participantId, accountId))) return null;
+        const existing = await storedInteraction(tx, id, interaction.interactionId);
+        if (existing) return applyRepost(tx, id, interaction.interactionId, existing, content);
+        const now = new Date().toISOString();
+        // ON CONFLICT DO NOTHING: a concurrent post of the same id that
+        // committed first (this insert waited for it) is a re-post.
+        const inserted = await tx.researchExperimentInteraction.createMany({
+          data: [{
+            experimentId: id,
+            interactionId: interaction.interactionId,
+            ...content,
+            algorithmId: assignment.algorithmId,
+            createdAt: now,
+            source: 'runtime',
+          }],
+          skipDuplicates: true,
+        });
+        if (inserted.count === 1) return now;
+        const raced = await storedInteraction(tx, id, interaction.interactionId);
+        if (!raced) throw conflict('That interaction was changed by another request; retry');
+        return applyRepost(tx, id, interaction.interactionId, raced, content);
+      }, SHORT_TRANSACTION);
+      if (createdAt === null) throw await lostBindingError(accountId);
 
       // A video counts once its required step is recorded; a reported
       // unavailable video is skipped (completion.ts).
@@ -723,15 +734,25 @@ export default async function participantRoutes(app: FastifyInstance) {
       });
 
       // One statement: every answer or none. The participant row is not
-      // touched (its fields belong to the assignment, contract C12).
+      // touched (its fields belong to the assignment, contract C12). The
+      // binding is re-checked in the same transaction (participant-binding.ts):
+      // answers in flight when the account is withdrawn or anonymized are
+      // refused and leave nothing.
+      const accountId = req.user!.id;
+      let stored: boolean;
       try {
-        await prisma.researchExperimentQuestionnaireResponse.createMany({ data: responseRows });
+        stored = await prisma.$transaction(async (tx) => {
+          if (!(await lockParticipantBinding(tx, id, assignment.participantId, accountId))) return false;
+          await tx.researchExperimentQuestionnaireResponse.createMany({ data: responseRows });
+          return true;
+        }, SHORT_TRANSACTION);
       } catch (error) {
         if (!isUniqueConstraintError(error)) throw error;
         const raced = await storedSubmission();
         if (raced) return raced;
         throw error;
       }
+      if (!stored) throw await lostBindingError(accountId);
 
       return {
         responses: responseRows.map((response) => ({
@@ -776,8 +797,8 @@ const storedInteractionSelect = {
   createdAt: true,
 } satisfies Prisma.ResearchExperimentInteractionSelect;
 
-function storedInteraction(experimentId: string, interactionId: string) {
-  return prisma.researchExperimentInteraction.findUnique({
+function storedInteraction(client: Prisma.TransactionClient, experimentId: string, interactionId: string) {
+  return client.researchExperimentInteraction.findUnique({
     where: { experimentId_interactionId: { experimentId, interactionId } },
     select: storedInteractionSelect,
   });
@@ -803,6 +824,7 @@ function interactionConflict(message: string): AppError {
  * for a `watch_time` of the same viewing, else 409.
  */
 async function applyRepost(
+  tx: Prisma.TransactionClient,
   experimentId: string,
   interactionId: string,
   stored: Prisma.ResearchExperimentInteractionGetPayload<{ select: typeof storedInteractionSelect }>,
@@ -818,7 +840,7 @@ async function applyRepost(
     const next = watchMs(content.watchTimeMs);
     if (next !== null) {
       // Atomic "keep the max": a concurrent smaller report never wins.
-      await prisma.$executeRaw`
+      await tx.$executeRaw`
         UPDATE "ResearchExperimentInteraction"
         SET "watchTimeMs" = ${content.watchTimeMs}, "metadata" = ${content.metadata}
         WHERE "experimentId" = ${experimentId}

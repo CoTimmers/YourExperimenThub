@@ -6,8 +6,10 @@
 #      without them — there is deliberately NO insecure default). Researcher
 #      sign-up is CLOSED in production unless you set an access code (>= 12
 #      chars) or ALLOW_OPEN_RESEARCHER_SIGNUP=true:
-#        printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGNUP_CODE=%s\n' \
-#          "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" > .env
+#        printf 'JWT_SECRET=%s\nDATA_KEY_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGNUP_CODE=%s\n' \
+#          "$(openssl rand -hex 48)" "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" > .env
+#      Keep a copy of .env in a password manager: DATA_KEY_SECRET keys the
+#      stored participant ids and pseudonyms and must never change.
 #   2. docker compose up -d --build
 #   3. Open http://localhost:8080  (smoke test: node scripts/e2e-smoke.mjs,
 #      with RESEARCHER_SIGNUP_CODE exported from the same .env)
@@ -256,10 +258,15 @@ services:
       DATABASE_POOL_TIMEOUT_SECONDS: ${DATABASE_POOL_TIMEOUT_SECONDS:-10}
       # Required, >= 32 chars, no default — generate with: openssl rand -hex 48
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required in .env — generate one with openssl rand -hex 48}
+      # Required, >= 32 chars, different from JWT_SECRET: keys participant ids
+      # and shared-dataset pseudonyms. Generate once; never change it once
+      # data exists (OPERATIONS.md "Secrets").
+      DATA_KEY_SECRET: ${DATA_KEY_SECRET:?DATA_KEY_SECRET is required in .env — generate one with openssl rand -hex 48}
       UPLOAD_DIR: /app/uploads
       # Video uploads are off unless enabled: POST /videos answers 403
-      # UPLOADS_DISABLED and the web app hides Upload and Studio; stored
-      # videos stay playable. The limits below apply once they are on.
+      # UPLOADS_DISABLED and the web app hides Upload; stored videos stay
+      # playable and manageable (Your videos). The limits below apply once
+      # they are on.
       VIDEO_UPLOADS_ENABLED: ${VIDEO_UPLOADS_ENABLED:-false}
       # Uploads. Above 500 MB, also raise client_max_body_size in
       # infra/nginx.conf (MAX_UPLOAD_MB + ~20 MB of multipart framing).

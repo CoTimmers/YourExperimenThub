@@ -189,13 +189,15 @@ function videoRowsForExperiment(
  * The researcher imports of a save, derived from a complete draft: videos
  * from the video lists (or the platform selection), imported participants
  * from `userIds`, imported interactions from the interaction CSV (an
- * interaction log is a dataset of its own: a `platform` study imports none).
+ * interaction log is a dataset of its own: only an `interactions` study imports one).
  * Only researcher imports are sent — arm and questionnaire rows are derived
  * by the server from the draft, and participant, questionnaire, LLM and
  * ranking rows are written by the server alone.
  */
 export function buildExperimentDatabase(experiment: ExperimentDraft): ExperimentImportTables {
-  const interactions = experiment.datasetMode === 'platform' ? [] : parseInteractionRows(experiment.interactions, experiment)
+  // Only an interaction-log study imports the log: text left from another
+  // mode (video ids, platform videos, a shared dataset) is never imported.
+  const interactions = experiment.datasetMode === 'interactions' ? parseInteractionRows(experiment.interactions, experiment) : []
   return {
     videos: videoRowsForExperiment(experiment, interactions),
     users: parseUserRows(experiment.userIds, experiment),

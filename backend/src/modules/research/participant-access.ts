@@ -4,6 +4,7 @@ import { forbidden, notFound, unauthorized } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { completionExperimentSelect, videoProgress, type CompletionExperiment } from './completion.js';
 import { participantIdDigest } from './identity-keys.js';
+import { NOT_BOUND_MESSAGE } from './participant-binding.js';
 
 // Who may see or take part in a study, and who a participant is (contracts
 // C12 and C16). Identities are derived by the server: a client cannot pick
@@ -107,7 +108,9 @@ export function boundParticipantRow(experimentId: string, accountId: string): Pr
 
 /**
  * Access check plus binding: the caller must have joined the study and act
- * under the participant id the server gave them.
+ * under the participant id the server gave them. Read without a lock: the
+ * write that follows re-checks the binding in its own transaction
+ * (participant-binding.ts).
  */
 export async function boundParticipant(
   experiment: StudyAccessExperiment,
@@ -116,7 +119,7 @@ export async function boundParticipant(
 ): Promise<{ assignment: ParticipantUser; access: StudyAccess }> {
   const access = await resolveStudyAccess(experiment, account, { participantAccount: true });
   const assignment = await boundParticipantRow(experiment.id, account.id);
-  if (!assignment) throw forbidden('Request a participant assignment before submitting study data');
+  if (!assignment) throw forbidden(NOT_BOUND_MESSAGE);
   if (assignment.participantId !== claimedParticipantId) {
     throw forbidden('The participant identifier does not belong to this account');
   }

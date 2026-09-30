@@ -16,6 +16,7 @@ import {
   type ImportedTablesInput,
 } from './imported-tables.js';
 import { guessableIdsMessage, guessableParticipantIds } from './participant-ids.js';
+import { assertPlatformVideosAllowed, platformSelectionIds, syncPlatformVideoCopies } from './platform-video-copies.js';
 import { deleteRemovedInvitations, invitationDeliveryConfigured } from './invitations.js';
 import { parseStoredProjectFiles } from './project-files.js';
 import { publishedAlgorithmArmId, resolvePublishedAlgorithmSnapshots } from './published-algorithms.js';
@@ -279,8 +280,13 @@ export default async function syncRoutes(app: FastifyInstance) {
       const now = new Date();
       const nextSyncVersion = (existing?.syncVersion ?? 0) + 1;
       // Raw imports omitted from an existing experiment's save keep their stored value.
+      // A platform study's list is its video ids only: a title label after `|`
+      // is dropped (titles live in the catalog copies, platform-video-copies.ts).
+      const rawVideoIds = experiment.videoIds ?? '';
       const rawImports = {
-        ...(experiment.videoIds !== undefined || !existing ? { videoIds: experiment.videoIds ?? '' } : {}),
+        ...(experiment.videoIds !== undefined || !existing
+          ? { videoIds: experiment.datasetMode === 'platform' ? platformSelectionIds(rawVideoIds) : rawVideoIds }
+          : {}),
         ...(experiment.interactions !== undefined || !existing ? { importedInteractions: experiment.interactions ?? '' } : {}),
         ...(experiment.metadata !== undefined || !existing ? { metadata: experiment.metadata ?? '' } : {}),
         ...(experiment.userIds !== undefined || !existing ? { userIds: experiment.userIds ?? '' } : {}),
@@ -465,8 +471,13 @@ export default async function syncRoutes(app: FastifyInstance) {
           // After data collection started the imported tables stay exactly as
           // stored (the lock above refused any change to them).
           if (!locked) {
+            // New platform videos follow the picker's rules; their catalog
+            // rows stay locked until this save commits.
+            if (tables.videos) await assertPlatformVideosAllowed(tx, id, ownerId, tables.videos);
             await writeImportedTables(tx, id, tables);
             rewroteVideos = tables.videos !== undefined;
+            // Platform rows carry the catalog's details, never the client's.
+            if (tables.videos) await syncPlatformVideoCopies(tx, { experimentId: id });
           }
           // Arm and questionnaire rows are derived from the draft (their ids
           // and structure are locked above; labels and wording may change).

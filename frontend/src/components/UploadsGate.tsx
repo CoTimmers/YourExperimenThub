@@ -5,11 +5,12 @@ import EmptyState from './EmptyState.tsx'
 import Spinner from './Spinner.tsx'
 
 /**
- * Upload and Studio exist only where the operator enabled video uploads
+ * The upload page exists only where the operator enabled video uploads
  * (`GET /capabilities` → `videoUploads`; `VIDEO_UPLOADS_ENABLED` on the
- * server). Anyone reaching them on a server without uploads is told so,
- * before any sign-in. When the capabilities cannot be read the page opens
- * and the server decides (it answers 403 UPLOADS_DISABLED).
+ * server). Anyone reaching it on a server without uploads is told so, before
+ * any sign-in. When the capabilities cannot be read the page opens and the
+ * server decides (it answers 403 UPLOADS_DISABLED). "Your videos" (/studio)
+ * is not gated: stored videos can still be edited, made private or deleted.
  */
 export default function UploadsGate({ children }: { children: ReactNode }) {
   const { capabilities, failed } = usePlatformCapabilities()
@@ -24,7 +25,7 @@ export default function UploadsGate({ children }: { children: ReactNode }) {
     return (
       <EmptyState
         title="Uploads are disabled on this server"
-        message="This server does not accept video uploads, so there is no upload page or studio here. Videos already on the platform can still be watched, and researchers can build studies on them or on imported videos. (Operators enable uploads with VIDEO_UPLOADS_ENABLED=true.)"
+        message="This server does not accept video uploads. Videos already on the platform can still be watched, and researchers can build studies on them or on imported videos; researchers manage the videos they already have (edit, make private, delete) under “Your videos” in the account menu. (Operators enable uploads with VIDEO_UPLOADS_ENABLED=true.)"
         action={
           <Link to="/" className="btn">
             Go home

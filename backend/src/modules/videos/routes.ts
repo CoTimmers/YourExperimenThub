@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
+import { dataKey } from '../../lib/data-keys.js';
 import { config } from '../../config.js';
 import { AppError, badRequest, forbidden, notFound, payloadTooLarge, storageFull, uploadsDisabled } from '../../lib/errors.js';
 import {
@@ -33,6 +34,7 @@ import {
   searchVideos,
 } from './search.js';
 import { viewCounts } from './view-counts.js';
+import { syncPlatformVideoCopies } from '../research/platform-video-copies.js';
 import {
   loadRecommendationProfile,
   orderCandidatesByRank,
@@ -255,11 +257,11 @@ const isMultipartFileTooLarge = (err: unknown) =>
 /**
  * The de-duplication key of an anonymous viewer: a keyed digest of the client
  * address and user agent (kept at most 24 h, see the retention job). Keyed
- * with a server-secret-derived key, so a stored key cannot be matched against
+ * with a key derived from DATA_KEY_SECRET, so a stored key cannot be matched against
  * candidate addresses (an unkeyed hash of an IPv4 address is reversible by
  * trying them all).
  */
-const anonymousViewerKeySecret = createHmac('sha256', config.JWT_SECRET).update('video-view-dedup-v1').digest();
+const anonymousViewerKeySecret = dataKey('video-view-dedup-v1');
 function anonymousViewerKey(ip: string, userAgent: string): string {
   return `a:${createHmac('sha256', anonymousViewerKeySecret).update(`${ip}|${userAgent}`).digest('hex').slice(0, 32)}`;
 }
@@ -663,11 +665,17 @@ export default async function videoRoutes(app: FastifyInstance) {
     if (body.tags !== undefined) data.tags = body.tags;
     if (body.visibility !== undefined) data.visibility = body.visibility;
 
-    const video = await prisma.video.update({
-      where: { id },
-      data,
-      include: { owner: { select: FULL_OWNER_SELECT } },
-    });
+    // Studies that use the video carry a copy of its details: rewritten in the
+    // same transaction (blanked when it becomes private).
+    const video = await prisma.$transaction(async (tx) => {
+      const updated = await tx.video.update({
+        where: { id },
+        data,
+        include: { owner: { select: FULL_OWNER_SELECT } },
+      });
+      await syncPlatformVideoCopies(tx, { videoIds: [id] });
+      return updated;
+    }, SHORT_TRANSACTION);
     const reaction = await prisma.videoReaction.findUnique({
       where: { userId_videoId: { userId: me, videoId: id } },
       select: { type: true },
@@ -691,6 +699,8 @@ export default async function videoRoutes(app: FastifyInstance) {
 
     await prisma.$transaction(async (tx) => {
       await tx.video.delete({ where: { id } });
+      // Studies that used the video keep their row, without its details.
+      await syncPlatformVideoCopies(tx, { videoIds: [id] });
       await tx.$executeRaw`
         UPDATE "User"
         SET "storageUsedBytes" = CASE

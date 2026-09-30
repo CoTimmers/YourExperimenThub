@@ -6,6 +6,7 @@ import {
 } from '../src/modules/research/schemas.js';
 import { configuredVideos, youtubeId } from '../src/modules/research/synthetic-preconditions.js';
 import {
+  PLATFORM_VIDEO_ROW_MESSAGE,
   PREFIXED_VIDEO_ID_MESSAGE,
   YOUTUBE_VIDEO_ROW_MESSAGE,
   isPrefixedYouTubeId,
@@ -44,7 +45,13 @@ describe('canonical video ids', () => {
 
   it('accepts canonical video rows and refuses prefixed or mismatched YouTube rows', () => {
     expect(SyncVideoRowSchema.safeParse(syncVideo(youtubeRow(YT))).success).toBe(true);
-    expect(SyncVideoRowSchema.safeParse(syncVideo(videoRow('exp-1', 'platform-video-1', { source: 'platform' }))).success).toBe(true);
+    expect(SyncVideoRowSchema.safeParse(syncVideo(videoRow('exp-1', 'platform-video-1', { source: 'platform', sourceId: 'platform-video-1' }))).success).toBe(true);
+    // A platform row names its video once: availability, enrichment and the
+    // catalog copies all key it by videoId, so sourceId must be the same id.
+    for (const source of ['platform', ' Platform ']) {
+      expect(issues(SyncVideoRowSchema.safeParse(syncVideo(videoRow('exp-1', 'platform-video-1', { source, sourceId: 'platform-video-2' })))))
+        .toEqual([`sourceId: ${PLATFORM_VIDEO_ROW_MESSAGE}`]);
+    }
 
     expect(issues(SyncVideoRowSchema.safeParse(syncVideo(youtubeRow(`youtube:${YT}`, { sourceId: YT })))))
       .toContain(`videoId: ${PREFIXED_VIDEO_ID_MESSAGE}`);

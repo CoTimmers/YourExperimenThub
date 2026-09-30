@@ -41,7 +41,8 @@ export default function Navbar() {
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const isResearcher = accountProfile?.accountType === 'researcher'
-  // Upload and Studio only where the server accepts uploads (GET /capabilities).
+  // Upload only where the server accepts uploads (GET /capabilities); "Your
+  // videos" (Studio) always, so stored videos can be made private or deleted.
   const uploadsEnabled = usePlatformCapabilities().capabilities?.videoUploads === true
   // Inside a study: no search, no platform links (the study language labels what remains).
   const studyMode = isStudyRoute(location.pathname, location.search)
@@ -179,15 +180,17 @@ export default function Navbar() {
                     Your channel
                   </Link>
                 )}
-                {isResearcher && !studyMode && uploadsEnabled && (
+                {isResearcher && !studyMode && (
                   <>
-                    <Link to="/upload" className="menu__item" role="menuitem">
-                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                        <path d="M12 16V4M7 9l5-5 5 5" strokeLinecap="round" strokeLinejoin="round" />
-                        <path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" strokeLinecap="round" />
-                      </svg>
-                      Upload video
-                    </Link>
+                    {uploadsEnabled && (
+                      <Link to="/upload" className="menu__item" role="menuitem">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                          <path d="M12 16V4M7 9l5-5 5 5" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" strokeLinecap="round" />
+                        </svg>
+                        Upload video
+                      </Link>
+                    )}
                     <Link to="/studio" className="menu__item" role="menuitem">
                       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                         <rect x="3" y="5" width="18" height="14" rx="2" />
