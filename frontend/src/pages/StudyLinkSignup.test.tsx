@@ -32,7 +32,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const YT = 'dQw4w9WgXcQ'
-const registered = vi.fn<(input: RegisterInput, profile?: AccountProfile) => void>()
+const registered = vi.fn<(input: RegisterInput) => void>()
 
 /** A minimal auth provider: registration signs the new participant in, as the real one does. */
 function FakeAuth({ children }: { children: ReactNode }) {
@@ -43,17 +43,18 @@ function FakeAuth({ children }: { children: ReactNode }) {
     accountProfile: profile,
     ready: true,
     login: vi.fn(),
-    register: async (input, accountProfile) => {
-      registered(input, accountProfile)
-      const created: User = { id: 'participant-new', email: input.email, handle: 'participant_abc', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x' }
+    register: async (input: RegisterInput) => {
+      registered(input)
+      const created: User = { id: 'participant-new', email: input.email, handle: 'participant_abc', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
       localStorage.setItem('yeh.activeAccountId', created.id)
-      setProfile(accountProfile ?? { accountType: 'participant' })
+      setProfile({ accountType: 'participant' })
       setUser(created)
       return created
     },
     logout: vi.fn(),
     refreshUser: vi.fn(),
-    setAccountProfile: vi.fn(),
+    updateUser: vi.fn(),
+    forgetDeletedAccount: vi.fn(),
   }), [profile, user])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
@@ -61,7 +62,7 @@ function FakeAuth({ children }: { children: ReactNode }) {
 function study(): { experiment: ExperimentDraft; database: unknown } {
   const experiment = {
     id: 'exp-1', code: 'RECO-1', name: 'Étude', status: 'published', experimentPurpose: 'recommender', trainingVideoSelection: 'random',
-    trainingVideoIds: '', participantInstructions: '', datasetMode: 'videoIds', datasetName: 'set', videoIds: `${YT} | Vidéo`, interactions: '', metadata: '',
+    trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '', datasetMode: 'videoIds', datasetName: 'set', videoIds: `${YT} | Vidéo`, interactions: '', metadata: '',
     videoFormat: 'long', userIds: '', participantMode: 'openCode', participantEmails: [], openRouterModel: '', syntheticPersonas: [],
     syntheticSystemPrompt: '', syntheticChoicePrompt: '', syntheticDecisionPrompt: '', syntheticQuestionnairePrompt: '', algorithms: ['popularity'],
     publishedAlgorithms: [], algorithmAssignmentMode: 'roundRobin', customAlgorithmName: '', customAlgorithmCode: '', customAlgorithmMode: 'function',
@@ -164,14 +165,27 @@ describe('a recruitment link opened by someone without an account', () => {
 
     expect(container.querySelector('h1')?.textContent).toBe('Créer votre compte')
     expect(container.textContent).toContain('J’accepte d’être recontacté(e) pour des études similaires')
+    // The privacy notice link keeps the study language.
+    const privacyLink = Array.from(container.querySelectorAll('a')).find((link) => link.textContent === 'politique de confidentialité')!
+    expect(privacyLink.getAttribute('href')).toBe('/privacy?lang=fr')
     await act(async () => setInput(container!.querySelector<HTMLInputElement>('#reg-email')!, 'new@example.com'))
     await act(async () => setInput(container!.querySelector<HTMLInputElement>('#reg-password')!, 'correct horse'))
+    // The privacy box is required: nothing is sent without it.
+    await act(async () => container!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+    await settle()
+    expect(registered).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Veuillez confirmer que vous avez lu la politique de confidentialité.')
+    const boxes = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+    await act(async () => boxes.forEach((box) => box.click()))
     await act(async () => container!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     await settle()
 
-    expect(registered.mock.calls[0]![0]).toEqual({ accountType: 'participant', email: 'new@example.com', password: 'correct horse' })
+    // The contact consent goes to the server with the account (never to browser storage).
+    expect(registered.mock.calls[0]![0]).toEqual({
+      accountType: 'participant', email: 'new@example.com', password: 'correct horse', privacyNoticeAcknowledged: true, contactAgain: true,
+    })
     // Back on the study link: the join carries the recruitment id from the URL.
-    expect(vi.mocked(endpoints.assignResearchExperimentParticipant).mock.calls[0]).toEqual(['exp-1', { externalId: 'PRO-7', contactAgain: false }])
+    expect(vi.mocked(endpoints.assignResearchExperimentParticipant).mock.calls[0]).toEqual(['exp-1', { externalId: 'PRO-7' }])
     expect(container.textContent).toContain('Vidéo 1 sur 1')
   })
 })

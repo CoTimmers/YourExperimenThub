@@ -21,6 +21,10 @@ export function toOwnUser(u: User) {
     avatarColor: u.avatarColor,
     accountType: u.accountType,
     createdAt: u.createdAt,
+    // Participants' "may contact me again for future studies" consent and when
+    // it was chosen (researchers: false / null). Changed with PATCH /account.
+    contactAgain: u.contactAgain,
+    contactAgainUpdatedAt: u.contactAgainUpdatedAt,
   };
 }
 

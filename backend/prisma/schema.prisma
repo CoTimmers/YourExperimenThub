@@ -24,19 +24,34 @@ datasource db {
 }
 
 model User {
-  id               String      @id
-  email            String      @unique
-  passwordHash     String
-  handle           String      @unique
-  displayName      String
-  description      String      @default("")
-  avatarColor      String
+  id                          String          @id
+  email                       String          @unique
+  passwordHash                String
+  handle                      String          @unique
+  displayName                 String
+  description                 String          @default("")
+  avatarColor                 String
   // Chosen at registration; no default.
-  accountType      AccountType
-  authVersion      Int         @default(0)
-  storageUsedBytes BigInt      @default(0)
-  subscriberCount  Int         @default(0)
-  createdAt        DateTime    @default(now())
+  accountType                 AccountType
+  authVersion                 Int             @default(0)
+  storageUsedBytes            BigInt          @default(0)
+  subscriberCount             Int             @default(0)
+  createdAt                   DateTime        @default(now())
+  // "May contact me again for future studies" (participants; false for
+  // researchers): chosen at registration, changed in the account settings.
+  // A study snapshots it when the participant joins; a withdrawal (false)
+  // propagates to every study the account joined (API-CONTRACT.md "Account").
+  contactAgain                Boolean         @default(false)
+  // When `contactAgain` was last chosen (registration or settings).
+  contactAgainUpdatedAt       DateTime?
+  // When the registration form's "I have read the privacy notice" box was ticked.
+  privacyNoticeAcknowledgedAt DateTime?
+  // Self-service account deletion (modules/account/deletion.ts): set when the
+  // owner confirmed it; the account can no longer sign in and is purged step
+  // by step (idempotent, resumed by a supervisor after a crash). The row goes
+  // last. `deletionChoice` is the participant's choice for their study data.
+  deletionRequestedAt         DateTime?
+  deletionChoice              DeletionChoice?
 
   videos                  Video[]
   comments                Comment[]
@@ -53,6 +68,8 @@ model User {
   researchComputeUsage    ResearchComputeUsage[]          @relation("ResearchComputeUsageOwner")
   researchInvitationUsage ResearchInvitationUsage[]       @relation("ResearchInvitationUsageOwner")
 
+  // The deletion supervisor looks for interrupted deletions.
+  @@index([deletionRequestedAt])
   // Search matches channel names (ILIKE '%…%').
   @@index([displayName(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_displayName_trgm_idx")
   @@index([handle(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_handle_trgm_idx")
@@ -193,6 +210,8 @@ model Comment {
   @@index([videoId, parentId, createdAt(sort: Desc)])
   @@index([videoId, parentId, likeCount(sort: Desc)])
   @@index([parentId, createdAt])
+  // An account's comments: its data export and deletion (and the FK cascade).
+  @@index([authorId, createdAt])
 }
 
 model CommentLike {
@@ -240,6 +259,10 @@ model ResearchExperiment {
   trainingVideoSelection       TrainingVideoSelection  @default(random)
   trainingVideoIds             String                  @default("")
   participantInstructions      String                  @default("")
+  // Informed-consent text written by the researcher (plain text; "" = no
+  // consent step). Participants agree to it before they join; locked once data
+  // collection started (a changed text would invalidate the consents given).
+  consentText                  String                  @default("")
   // datasetMode (where the videos come from) and videoFormat (below) are
   // closed sets: the web app opens no other value (frontend DATASET_MODES /
   // VIDEO_FORMATS, drift-tested).
@@ -363,6 +386,8 @@ model ResearchExperimentInvitation {
   @@unique([experimentId, email])
   @@index([experimentId, sentAt])
   @@index([acceptedByUserId])
+  // Invitations addressed to an account's email: its data export and deletion.
+  @@index([email])
 }
 
 model ResearchExperimentVideo {
@@ -419,16 +444,26 @@ model ResearchExperimentUser {
   // Open strings in the sync contract ("imported", "open", …), so text.
   source           String
   profile          String
+  // The account's contact consent when it joined (a later withdrawal sets it
+  // false in every study; a later grant does not change past studies).
   contactAgain     Boolean
   algorithmId      String
   assignmentSource String
   joinedAt         String
+  // When the participant agreed to the study's consent text, and the SHA-256
+  // (hex) of that text; null / "" for a study without consent text, imported
+  // rows nobody claimed, synthetic participants and the owner's rows.
+  consentedAt      DateTime?
+  consentTextHash  String             @default("")
   experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
   account          User?              @relation("ResearchParticipantAccount", fields: [accountId], references: [id], onDelete: SetNull)
 
   @@id([experimentId, participantId])
   @@unique([experimentId, accountId])
   @@index([experimentId, algorithmId])
+  // Every study an account joined: contact-consent withdrawal, data export,
+  // account deletion (and the FK's SET NULL).
+  @@index([accountId])
 }
 
 model ResearchExperimentInteraction {
@@ -649,6 +684,13 @@ enum ParticipantLanguage {
 enum AccountType {
   researcher
   participant
+}
+
+// What a deleted participant account's study data becomes: `withdraw` deletes
+// it, `anonymize` keeps it unlinked under fresh random identifiers.
+enum DeletionChoice {
+  withdraw
+  anonymize
 }
 
 enum VideoVisibility {

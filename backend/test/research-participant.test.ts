@@ -135,9 +135,9 @@ describe('research participant routes', () => {
     // Explicit allow-lists: exactly these keys, and no researcher diagnostics
     // (run state, counters, enrichment status and error text).
     expect(Object.keys(body.experiment).sort()).toEqual([
-      'algorithmAssignmentMode', 'algorithms', 'code', 'createdAt', 'customAlgorithmCode', 'customAlgorithmMode',
-      'customAlgorithmName', 'customPostFilterCode', 'customPostFilterName', 'customPreFilterCode', 'customPreFilterName',
-      'customProjectEnvironmentId', 'customProjectFiles', 'datasetMode', 'datasetName', 'endFormEnabled', 'experimentPurpose',
+      'algorithmAssignmentMode', 'algorithms', 'code', 'consentText', 'consentTextHash', 'createdAt', 'customAlgorithmCode',
+      'customAlgorithmMode', 'customAlgorithmName', 'customPostFilterCode', 'customPostFilterName', 'customPreFilterCode',
+      'customPreFilterName', 'customProjectEnvironmentId', 'customProjectFiles', 'datasetMode', 'datasetName', 'endFormEnabled', 'experimentPurpose',
       'feedbackTypes', 'id', 'interactionDepth', 'interactions', 'metadata', 'name', 'openRouterModel', 'participantEmails',
       'participantInstructions', 'participantLanguage', 'participantMode', 'postFilterMethods', 'preFilterMethods',
       'publishedAlgorithms', 'questions', 'recommendationLimit', 'shareAlgorithm', 'shareData', 'shareDataOnPublish', 'status',
@@ -546,21 +546,26 @@ describe('research participant routes', () => {
       })],
     });
     const user = await createTestUser({ accountType: 'participant' });
+    // The contact consent is the account's (registration, account settings), never part of a join.
+    await prisma.user.update({ where: { id: user.id }, data: { contactAgain: true } });
+    const joinWithContact = await join(user, manual.id, { externalId: 'P-300', contactAgain: true });
+    expect(joinWithContact.statusCode).toBe(400);
+    expect(joinWithContact.json().error.message).toMatch(/Unrecognized key.*contactAgain/);
     // Claiming an imported row with a profile is refused (the import is research data), and nothing is bound.
-    const claimWithProfile = await join(user, manual.id, { externalId: 'P-300', profile: '', contactAgain: true });
+    const claimWithProfile = await join(user, manual.id, { externalId: 'P-300', profile: '' });
     expect(claimWithProfile.statusCode).toBe(400);
     expect(claimWithProfile.json().error).toMatchObject({ code: 'VALIDATION', message: expect.stringMatching(/imported participant/) });
     expect(await prisma.researchExperimentUser.findUniqueOrThrow({
       where: { experimentId_participantId: { experimentId: manual.id, participantId: 'P-300' } },
     })).toMatchObject({ accountId: null, profile: 'age=41; panel=B' });
 
-    const claimed = await join(user, manual.id, { externalId: 'P-300', contactAgain: true });
+    const claimed = await join(user, manual.id, { externalId: 'P-300' });
     expect(claimed.statusCode, claimed.body).toBe(200);
     const ref = participantRef(manual.id, 'P-300');
     const storedRow = () => prisma.researchExperimentUser.findUniqueOrThrow({
       where: { experimentId_participantId: { experimentId: manual.id, participantId: 'P-300' } },
     });
-    // The imported profile survives the claim; the participant's consent is recorded.
+    // The imported profile survives the claim; the account's contact consent is recorded.
     const asAssigned = {
       profile: 'age=41; panel=B', contactAgain: true, algorithmId: 'recency', source: 'imported', assignmentSource: 'manual', accountId: user.id,
     };
@@ -594,7 +599,7 @@ describe('research participant routes', () => {
     expect(topLevel.statusCode).toBe(400);
     expect(topLevel.json().error.message).toMatch(/Unrecognized key.*contactAgain/);
 
-    // Re-joining may update the participant's consent but never the imported profile.
+    // Re-joining never rewrites the imported profile.
     const rejoinWithProfile = await join(user, manual.id, { externalId: 'P-300', profile: 'age=18' });
     expect(rejoinWithProfile.statusCode).toBe(400);
     expect(rejoinWithProfile.json().error).toMatchObject({ code: 'VALIDATION', message: expect.stringMatching(/imported participant/) });
@@ -940,7 +945,7 @@ describe('shared datasets (C15)', () => {
     expect(response.headers['content-type']).toContain('text/csv');
     expect(response.headers['content-disposition']).toMatch(/attachment; filename="shared-.*-users\.csv"/);
     const lines = response.body.replace(/^﻿/, '').trim().split('\r\n');
-    expect(lines[0]).toBe('experimentId,userId,source,profile,contactAgain,algorithmId,assignmentSource,joinedAt,skippedVideoCount');
+    expect(lines[0]).toBe('experimentId,userId,source,profile,contactAgain,algorithmId,assignmentSource,joinedAt,consentedAt,consentTextHash,skippedVideoCount');
     expect(lines).toHaveLength(4);
     expect(response.body).not.toContain('PROLIFIC-SECRET');
   });

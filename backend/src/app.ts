@@ -5,10 +5,12 @@ import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import { config, isTest } from './config.js';
 import { GLOBAL_RATE_LIMIT } from './lib/rate-limits.js';
+import { requestLogFields } from './lib/logging.js';
 import { storage } from './lib/storage.js';
 import authPlugin from './plugins/auth.js';
 import errorPlugin from './plugins/errors.js';
 import nulGuard from './plugins/nul-guard.js';
+import accountRoutes from './modules/account/routes.js';
 import authRoutes from './modules/auth/routes.js';
 import capabilityRoutes from './modules/capabilities/routes.js';
 import channelRoutes from './modules/channels/routes.js';
@@ -31,7 +33,11 @@ export interface BuildAppOptions {
 
 export async function buildApp(options: BuildAppOptions = {}) {
   const app = Fastify({
-    logger: isTest ? false : { level: 'info' },
+    logger: isTest ? false : {
+      level: 'info',
+      // Method and path only: no client address, no query string (lib/logging.ts).
+      serializers: { req: requestLogFields },
+    },
     bodyLimit: 1024 * 1024, // JSON bodies; large uploads go through multipart limits
     trustProxy: config.TRUST_PROXY.split(',').map((address) => address.trim()).filter(Boolean),
     // nginx overwrites/mints this at the only production ingress. Fastify then
@@ -121,6 +127,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
 
   await app.register(capabilityRoutes, { prefix: '/api/v1' });
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
+  await app.register(accountRoutes, { prefix: '/api/v1' });
   await app.register(channelRoutes, { prefix: '/api/v1' });
   await app.register(videoRoutes, { prefix: '/api/v1' });
   await app.register(commentRoutes, { prefix: '/api/v1' });

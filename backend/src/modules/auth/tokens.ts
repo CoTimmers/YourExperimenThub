@@ -55,7 +55,8 @@ export async function rotateRefreshToken(raw: string) {
       where: { tokenHash: hashToken(raw) },
       include: { user: true },
     });
-    if (!record || record.expiresAt < now) return { kind: 'invalid' } as const;
+    // An account being deleted has no session left (its tokens were deleted first).
+    if (!record || record.expiresAt < now || record.user.deletionRequestedAt) return { kind: 'invalid' } as const;
     if (record.revokedAt) {
       // Return instead of throwing inside the transaction so the family
       // revocation commits before the request is rejected.

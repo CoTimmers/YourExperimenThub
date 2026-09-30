@@ -18,6 +18,7 @@ development and tests, a Docker Compose stack in production.
 | Work on the React application | [frontend/README.md](frontend/README.md) |
 | Work on ranking or Python filters | [recommender/README.md](recommender/README.md) |
 | Deploy the complete stack | [Production deployment](#production-deployment-docker-compose) |
+| Run it for real participants (GDPR) | [Privacy / GDPR](#privacy--gdpr) |
 
 ## Features
 
@@ -57,6 +58,13 @@ development and tests, a Docker Compose stack in production.
   videos, and an optional Python recommender service for recommended feeds.
 - **Subscriptions & library** — subscribe/unsubscribe, subscriptions feed,
   watch history (clearable), liked-videos list.
+- **Privacy controls** — a privacy notice (`/privacy`, en/fr/nl/de) naming
+  the operator; the registration's privacy box and "may contact me again"
+  consent (stored with the account, changeable in the account settings);
+  per-study informed consent before a participant's first data; a personal
+  data download (JSON) and self-service account deletion — participants
+  choose to withdraw their study data or keep it anonymized. See
+  [Privacy / GDPR](#privacy--gdpr).
 - **Seeded demo** — one command creates demo users, real playable
   ffmpeg-generated videos, comments, likes, and subscriptions.
 
@@ -375,6 +383,65 @@ Operational notes:
   pinned; upgrading them follows the review procedure in
   [recommender/README.md](recommender/README.md#supply-chain-and-surface-drift).
 
+## Privacy / GDPR
+
+Whoever runs an installation for real participants is the **data controller**
+for it (together with the research teams, for their studies): the software
+provides the means, the operator provides the notice, the legal basis and the
+organisation around it.
+
+**What you must fill in** (`.env`): `PRIVACY_OPERATOR_NAME` (your
+institution or lab) and `PRIVACY_CONTACT_EMAIL` (where people send privacy
+requests — your data protection contact). The web app's privacy notice
+(`/privacy`, linked from sign-up, every page's footer and every study's
+consent step) shows them; the API warns at startup while they are empty.
+If your institution has its own privacy policy, add `PRIVACY_POLICY_URL`: the
+notice links it.
+
+**What you must check.** The notice describes what this software stores and
+does (below). Read it in the four languages and make sure it matches your
+installation: your retention of backups and server logs, your email
+provider (Resend, if you configured invitations), the countries your servers
+are in, your legal basis and supervisory authority. Where it does not fit,
+publish your own policy and link it with `PRIVACY_POLICY_URL` — the texts live
+in `frontend/src/lib/i18n/privacy/`. Researchers remain responsible for their
+studies: each study's informed-consent text (builder, step 1) must say who
+runs it, why, what is collected, how long it is kept and how to withdraw.
+
+**What the platform does**
+- Stores accounts (email, bcrypt password hash, consent choices with their
+  time), sign-in sessions (hashed, ≤ 30 days), study participation (a
+  study-specific participant id, the recruitment id typed, the arm, join and
+  consent time, interactions, questionnaire answers), platform activity
+  (comments, likes, subscriptions, history, uploads) and invitation emails.
+- Participant ids are keyed digests (not derivable from an account id or an
+  email); shared datasets are pseudonymized (no recruitment ids, profiles,
+  free text or times).
+- Asks for the privacy notice at registration and, per study, for informed
+  consent before the first data (declining stores nothing); the contact
+  consent is stored with the account and withdrawn everywhere from the
+  account settings.
+- Lets everyone download their data (`/account` → "Download my data") and
+  delete their account: participants choose between withdrawing their study
+  data and keeping it anonymized (re-keyed, unlinked); a researcher's studies,
+  uploads, environments and publications go with the account. Deletion is
+  audited in the API log without personal data (a random id, the account type,
+  the choice and counts) and resumed automatically if interrupted.
+- Uses one cookie, the HttpOnly sign-in cookie; no analytics, trackers or
+  third-party cookies. Studies may embed YouTube (privacy-enhanced mode) or
+  other video hosts the researcher chose: those receive the viewer's IP.
+- Keeps no client IP in its own logs (method and path only, no query
+  string); nginx access logs do record IPs — rotate them (Docker's
+  `json-file` driver keeps them until the container is removed unless you set
+  `max-size`/`max-file`). Anonymous view de-duplication keys are keyed digests
+  kept ≤ 24 h.
+
+**What it does not do**: it does not know your legal basis, keep a register
+of processing activities, sign data processing agreements, handle requests
+that arrive by email, or delete data from your backups — those are yours.
+Account deletion removes data from the live database and media store only;
+backups age out on your own schedule.
+
 ## Testing
 
 ```bash
@@ -407,7 +474,8 @@ Base path `/api/v1` — full contract with shapes and conventions in
 
 | Area | Endpoints |
 |---|---|
-| Capabilities | `GET /capabilities` (public: `videoUploads`) |
+| Capabilities | `GET /capabilities` (public: `videoUploads`, privacy notice operator) |
+| Account | `PATCH /account` (contact consent) · `GET /account/export` · `GET /account/deletion-preview` · `DELETE /account` |
 | Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` |
 | Channels | `GET /channels/:handle` · `GET /channels/:handle/videos` · `PATCH /channels/me` |
 | Videos | `GET /videos` (feed: `recommended` / `latest` / `popular`) · `GET /videos/search` · `GET /videos/liked` · `GET /videos/mine` · `GET /videos/:id` · `GET /videos/:id/related` · `POST /videos` (upload, when enabled) · `PATCH /videos/:id` · `DELETE /videos/:id` · `POST /videos/:id/view` · `PUT /videos/:id/reaction` |

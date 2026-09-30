@@ -18,7 +18,7 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const researcher: User = { id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x' }
+const researcher: User = { id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
 
 function auth(user: User | null): AuthContextValue {
   return {
@@ -29,7 +29,8 @@ function auth(user: User | null): AuthContextValue {
     register: vi.fn(),
     logout: vi.fn(),
     refreshUser: vi.fn(),
-    setAccountProfile: vi.fn(),
+    updateUser: vi.fn(),
+    forgetDeletedAccount: vi.fn(),
   }
 }
 

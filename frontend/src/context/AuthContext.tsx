@@ -20,7 +20,6 @@ import type { AccountProfile } from './auth-context.ts'
 
 export type { AccountProfile, AccountType, AuthContextValue } from './auth-context.ts'
 
-const PROFILE_PREFIX = 'yeh.accountProfile.'
 const ACTIVE_ACCOUNT_KEY = 'yeh.activeAccountId'
 
 /* Browser storage can be unavailable (private mode, blocked cookies) or full; preferences are safe to lose. */
@@ -48,27 +47,9 @@ function removeItem(key: string): void {
   }
 }
 
-function profileKey(userId: string): string {
-  return `${PROFILE_PREFIX}${userId}`
-}
-
-function readProfile(user: User): AccountProfile {
-  try {
-    const raw = readItem(profileKey(user.id))
-    if (!raw) return { accountType: user.accountType }
-    const parsed = JSON.parse(raw) as Partial<AccountProfile>
-    return {
-      accountType: user.accountType,
-      contactAgain: typeof parsed.contactAgain === 'boolean' ? parsed.contactAgain : undefined,
-    }
-  } catch {
-    return { accountType: user.accountType }
-  }
-}
-
-function writeProfile(userId: string, profile: AccountProfile): void {
-  // Role authorization belongs to the server. Persist preferences only.
-  writeItem(profileKey(userId), JSON.stringify({ contactAgain: profile.contactAgain }))
+/** The role of the signed-in account (the server's; nothing account-related is kept in this browser). */
+function profileOf(user: User): AccountProfile {
+  return { accountType: user.accountType }
 }
 
 /** The account whose research data this device holds (the shared key; this tab's memory when storage is unavailable). */
@@ -120,7 +101,7 @@ function endResearchSession(keepPending: boolean): void {
 
 function activateAccount(user: User): AccountProfile {
   switchAccount(user.id)
-  return readProfile(user)
+  return profileOf(user)
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -202,17 +183,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res.user
   }, [])
 
-  const register = useCallback(async (input: RegisterInput, profile?: AccountProfile) => {
+  const register = useCallback(async (input: RegisterInput) => {
     const res = await endpoints.register(input)
     setUser(res.user)
-    if (profile) {
-      const authoritative = { ...profile, accountType: res.user.accountType }
-      switchAccount(res.user.id) // resumes the outbox too (N1)
-      writeProfile(res.user.id, authoritative)
-      setAccountProfileState(authoritative)
-    } else {
-      setAccountProfileState(activateAccount(res.user))
-    }
+    // Resumes this account's kept answers too (N1).
+    setAccountProfileState(activateAccount(res.user))
     return res.user
   }, [])
 
@@ -260,19 +235,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const setAccountProfile = useCallback(
-    (profile: AccountProfile) => {
-      if (!user) return
-      const authoritative = { ...profile, accountType: user.accountType }
-      writeProfile(user.id, authoritative)
-      setAccountProfileState(authoritative)
-    },
-    [user],
-  )
+  const updateUser = useCallback((next: User) => {
+    setUser((current) => (current && current.id === next.id ? next : current))
+  }, [])
+
+  const forgetDeletedAccount = useCallback(async () => {
+    // Nothing of the deleted account stays on this device, not even answers
+    // still queued: its study data was just withdrawn or anonymized.
+    endResearchSession(false)
+    setUser(null)
+    setAccountProfileState(null)
+    // The server already revoked every session; this ends the local one and
+    // tells the other tabs (the refresh cookie was cleared by the deletion).
+    await endpoints.logout()
+  }, [])
 
   const value = useMemo(
-    () => ({ user, accountProfile, ready, login, register, logout, refreshUser, setAccountProfile }),
-    [user, accountProfile, ready, login, register, logout, refreshUser, setAccountProfile],
+    () => ({ user, accountProfile, ready, login, register, logout, refreshUser, updateUser, forgetDeletedAccount }),
+    [user, accountProfile, ready, login, register, logout, refreshUser, updateUser, forgetDeletedAccount],
   )
 
   return (

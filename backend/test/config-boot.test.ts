@@ -159,3 +159,41 @@ describe('database pool sizing', () => {
     expect(bad.stderr).toContain('DATABASE_URL');
   });
 });
+
+describe('privacy notice operator (PRIVACY_*)', () => {
+  const production = { NODE_ENV: 'production', JWT_SECRET: STRONG_SECRET };
+  const unset = { PRIVACY_OPERATOR_NAME: undefined, PRIVACY_CONTACT_EMAIL: undefined, PRIVACY_POLICY_URL: undefined };
+
+  it('warns at startup in production when the notice cannot name the operator', () => {
+    const run = bootConfig({ ...production, ...unset });
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain('Privacy notice incomplete: PRIVACY_OPERATOR_NAME and PRIVACY_CONTACT_EMAIL are not set');
+    const nameOnly = bootConfig({ ...production, ...unset, PRIVACY_OPERATOR_NAME: 'Example University' });
+    expect(nameOnly.stderr).toContain('Privacy notice incomplete: PRIVACY_CONTACT_EMAIL is not set');
+    // Outside production nobody is told off.
+    expect(bootConfig({ ...unset }).stderr).not.toContain('Privacy notice incomplete');
+  });
+
+  it('is satisfied by the operator\'s name and contact, or by a link to their own policy', () => {
+    const named = bootConfig({ ...production, PRIVACY_OPERATOR_NAME: 'Example University', PRIVACY_CONTACT_EMAIL: 'privacy@example.org' });
+    expect(named.status).toBe(0);
+    expect(named.stderr).not.toContain('Privacy notice incomplete');
+    expect(bootedConfig(named)).toMatchObject({
+      PRIVACY_OPERATOR_NAME: 'Example University', PRIVACY_CONTACT_EMAIL: 'privacy@example.org', PRIVACY_POLICY_URL: '',
+    });
+    const linked = bootConfig({ ...production, ...unset, PRIVACY_POLICY_URL: 'https://example.org/privacy' });
+    expect(linked.stderr).not.toContain('Privacy notice incomplete');
+    expect(bootedConfig(linked)).toMatchObject({ PRIVACY_OPERATOR_NAME: '', PRIVACY_CONTACT_EMAIL: '', PRIVACY_POLICY_URL: 'https://example.org/privacy' });
+  });
+
+  it('refuses a malformed contact address or policy link', () => {
+    const email = bootConfig({ PRIVACY_CONTACT_EMAIL: 'not an email' });
+    expect(email.status).toBe(1);
+    expect(email.stderr).toContain('PRIVACY_CONTACT_EMAIL');
+    const url = bootConfig({ PRIVACY_POLICY_URL: 'javascript:alert(1)' });
+    expect(url.status).toBe(1);
+    expect(url.stderr).toContain('PRIVACY_POLICY_URL');
+    // Empty values from a copied .env.example are unset.
+    expect(bootConfig({ PRIVACY_CONTACT_EMAIL: '', PRIVACY_POLICY_URL: '' }).status).toBe(0);
+  });
+});

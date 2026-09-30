@@ -10,7 +10,10 @@ clients, contexts, or shared components, and never call `fetch` directly.
 `UploadPage.tsx` (`/upload`) · `StudioPage.tsx` (`/studio`) ·
 `LoginPage.tsx` (`/login`) · `RegisterPage.tsx` (`/register`) ·
 `SubscriptionsPage.tsx` (`/subscriptions`) · `HistoryPage.tsx` (`/history`) ·
-`LikedPage.tsx` (`/liked`)
+`LikedPage.tsx` (`/liked`) ·
+`PrivacyPage.tsx` (`/privacy`, every visitor, `?lang=`) · `AccountSettingsPage.tsx`
+(`/account`, signed in: contact consent, data download, deletion) ·
+`AccountDeletedPage.tsx` (`/account/deleted`)
 
 - Each file `export default`s its component. They are lazy-loaded; `<Suspense>`
   already wraps the router outlet in `Layout` — no per-page Suspense needed.
@@ -36,7 +39,7 @@ api.download(path, fallbackName)      // authenticated GET of a streamed attachm
 api.post<T>(path, body?, options?)
 api.patch<T>(path, body?, options?)
 api.put<T>(path, body?, options?)
-api.del<T = void>(path, options?)
+api.del<T = void>(path, options?, body?)  // a JSON body only where the contract asks (DELETE /account)
 api.upload<T>(path, formData, onProgress?, options?)  // onProgress(percent: 0–100 int)
 // options = { signal?: AbortSignal; keepalive?: boolean } — aborted calls reject with ApiError(0, 'ABORTED');
 // keepalive issues fetch(…, { keepalive: true }) at once (single attempt, no 401 refresh) for pages going away
@@ -76,11 +79,17 @@ Lists return `Page<T> = { items: T[]; nextCursor: string | null }` — pass
 
 ```ts
 // Server capabilities (public; lib/usePlatformCapabilities.ts caches it per page load)
-getPlatformCapabilities(options?): Promise<PlatformCapabilities>  // { videoUploads: boolean }
+getPlatformCapabilities(options?): Promise<PlatformCapabilities>  // { videoUploads, privacy: { operatorName, contactEmail, policyUrl } }
+
+// Account (lib/accountContract.ts)
+updateAccount({ contactAgain }): Promise<User>                  // participants; a withdrawal reaches every joined study
+downloadPersonalData(options?): Promise<DownloadedFile>         // GET /account/export
+getAccountDeletionPreview(options?): Promise<AccountDeletionPreview>
+deleteAccount({ password, choice? }): Promise<'deleted' | 'pending'>   // 403 INVALID_PASSWORD; then /account/deleted ends the session
 
 // Auth (login/register start the in-memory session; logout ends it everywhere)
 getRegistrationOptions(options?): Promise<RegistrationOptions>   // { researcherSignup: 'open' | 'code' | 'closed' }
-register({ email, password, handle, displayName, accountType, researcherSignupCode? }): Promise<AuthResponse>
+register({ email, password, accountType, privacyNoticeAcknowledged: true, contactAgain? | handle, displayName, researcherSignupCode? }): Promise<AuthResponse>
 login({ email, password }): Promise<AuthResponse>                 // AuthResponse = { user, accessToken }
 logout(): Promise<void>
 changePassword({ currentPassword, newPassword }): Promise<AuthResponse>
@@ -142,11 +151,15 @@ On a 401/403 from a media URL, refetch `getVideo(id)` to re-mint.
 ## src/context/AuthContext.tsx
 
 ```ts
-const { user, ready, login, register, logout, refreshUser } = useAuth()
+const { user, ready, login, register, logout, refreshUser, updateUser, forgetDeletedAccount } = useAuth()
 // user: User | null      ready: boolean (startup refresh + /auth/me settled)
 // login(email, password): Promise<User>
-// register({ email, password, handle, displayName }): Promise<User>
-// logout(): Promise<void>        refreshUser(): Promise<void>
+// register(RegisterInput): Promise<User>   (the contact consent goes to the server; nothing is kept in the browser)
+// logout(): Promise<boolean>     refreshUser(): Promise<void>
+// updateUser(user): adopt the own shape a request returned (PATCH /account)
+// forgetDeletedAccount(): after DELETE /account — purges every research key (queued answers too) and ends the session;
+//   AccountDeletedPage calls it once shown (navigate there with state { accountDeleted: true }): ending the session on
+//   the signed-in page itself would let its RequireAuth redirect to /login while the navigation is still pending
 ```
 
 `AuthProvider` is wired in main.tsx. Auth errors from login/register throw

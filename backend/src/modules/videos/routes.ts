@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import path from 'node:path';
 import { Prisma, type VideoReactionType } from '@prisma/client';
 import { z } from 'zod';
@@ -251,6 +251,18 @@ async function rejectWhenUploadsDisabled(): Promise<void> {
 
 const isMultipartFileTooLarge = (err: unknown) =>
   typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'FST_REQ_FILE_TOO_LARGE';
+
+/**
+ * The de-duplication key of an anonymous viewer: a keyed digest of the client
+ * address and user agent (kept at most 24 h, see the retention job). Keyed
+ * with a server-secret-derived key, so a stored key cannot be matched against
+ * candidate addresses (an unkeyed hash of an IPv4 address is reversible by
+ * trying them all).
+ */
+const anonymousViewerKeySecret = createHmac('sha256', config.JWT_SECRET).update('video-view-dedup-v1').digest();
+function anonymousViewerKey(ip: string, userAgent: string): string {
+  return `a:${createHmac('sha256', anonymousViewerKeySecret).update(`${ip}|${userAgent}`).digest('hex').slice(0, 32)}`;
+}
 
 export default async function videoRoutes(app: FastifyInstance) {
   // onClose runs once in-flight requests are done: the views they counted
@@ -707,13 +719,7 @@ export default async function videoRoutes(app: FastifyInstance) {
     const { id } = IdParam.parse(req.params);
     await loadVisibleVideo(id, req.user?.id);
 
-    const viewerKey = req.user
-      ? `u:${req.user.id}`
-      : 'a:' +
-        createHash('sha256')
-          .update(`${req.ip}|${req.headers['user-agent'] ?? ''}`)
-          .digest('hex')
-          .slice(0, 32);
+    const viewerKey = req.user ? `u:${req.user.id}` : anonymousViewerKey(req.ip, req.headers['user-agent'] ?? '');
     const bucket = Math.floor(Date.now() / 21_600_000); // 6 h buckets
 
     let counted: number;

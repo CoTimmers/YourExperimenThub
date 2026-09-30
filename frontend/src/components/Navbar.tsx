@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/useAuth.ts'
-import { languageFromSearch, participantStrings, useShellLanguage } from '../lib/i18n/participant.ts'
+import { languageFromSearch, participantStrings, useShellLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { signInHref } from '../lib/safeRedirect.ts'
 import { SEARCH_QUERY_LIMITS, SEARCH_TOO_SHORT_HINT, searchableQuery } from '../lib/searchQuery.ts'
 import { isStudyRoute } from '../lib/studyShell.ts'
@@ -215,6 +215,13 @@ export default function Navbar() {
                     Join experiment
                   </Link>
                 )}
+                <Link to={withLanguageParam('/account', shellLanguage)} className="menu__item" role="menuitem">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" strokeLinejoin="round" />
+                    <path d="m9 12 2 2 4-4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  {studyStrings?.shell.accountSettings ?? 'Account and privacy'}
+                </Link>
                 <button type="button" className="menu__item" role="menuitem" onClick={onSignOut}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                     <path d="M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4" strokeLinecap="round" />

@@ -187,6 +187,10 @@ export type StudyJoinErrorKind =
   | 'accountType'
   /** 404: the study is closed, unpublished, or the invitation was withdrawn. */
   | 'notFound'
+  /** 409 CONSENT_REQUIRED: the study asks for the participant's consent before the first join (nothing was stored). */
+  | 'consentRequired'
+  /** 409 CONSENT_CHANGED: the consent text changed since the page loaded; reload the study and ask again. */
+  | 'consentChanged'
   | 'other'
 
 export class StudyJoinError extends Error {
@@ -205,6 +209,8 @@ const JOIN_ERROR_MESSAGES: Record<Exclude<StudyJoinErrorKind, 'other'>, string> 
   externalIdTaken: 'This participant identifier is already used by another account. Sign in with the account you used before, or contact the research team.',
   accountType: 'Only participant accounts can take part in a study. Sign in with a participant account.',
   notFound: 'This study is no longer available to your account. It may have closed, or your invitation was withdrawn.',
+  consentRequired: 'This study asks for your consent before you take part.',
+  consentChanged: 'The study information changed. Read it again before you take part.',
 }
 
 /** Maps an assignment failure to what the participant can do about it (by status and code, contract C12). */
@@ -212,6 +218,12 @@ export function classifyJoinError(error: unknown, input: { manual: boolean; exte
   if (error instanceof StudyJoinError) return error
   if (!(error instanceof ApiError)) {
     return new StudyJoinError('other', error instanceof Error ? error.message : 'Could not join the study. Check your connection and try again.')
+  }
+  if (error.status === 409 && error.code === RESEARCH_ERROR_CODES.consentRequired) {
+    return new StudyJoinError('consentRequired', JOIN_ERROR_MESSAGES.consentRequired)
+  }
+  if (error.status === 409 && error.code === RESEARCH_ERROR_CODES.consentChanged) {
+    return new StudyJoinError('consentChanged', JOIN_ERROR_MESSAGES.consentChanged)
   }
   if (input.manual && error.status === 400 && !input.externalId) {
     return new StudyJoinError('externalIdRequired', JOIN_ERROR_MESSAGES.externalIdRequired)
@@ -233,7 +245,17 @@ export function classifyJoinError(error: unknown, input: { manual: boolean; exte
 
 export interface JoinStudyInput {
   externalId?: string | null
-  contactAgain?: boolean
+  /**
+   * The participant agreed to the study's consent text: the study payload's
+   * `consentTextHash`. Needed by the first join of a study with a consent
+   * text; a returning participant joins without it.
+   */
+  consentTextHash?: string | null
+}
+
+/** A 409 about the consent step: the join itself must not be retried differently. */
+function isConsentConflict(error: ApiError): boolean {
+  return error.code === RESEARCH_ERROR_CODES.consentRequired || error.code === RESEARCH_ERROR_CODES.consentChanged
 }
 
 export interface JoinStudyResult {
@@ -281,14 +303,15 @@ export async function joinStudy(
 ): Promise<JoinStudyResult> {
   const manual = experiment.algorithmAssignmentMode === 'manual'
   const externalId = input.externalId?.trim() || undefined
-  const body = { externalId, contactAgain: input.contactAgain }
+  const consentTextHash = input.consentTextHash || undefined
+  const body = { externalId, consentTextHash }
   try {
     return { assignment: normalizeAssignment(await assignWithBusyRetry(experiment.id, body)), externalIdIgnored: false }
   } catch (error) {
-    if (externalId && error instanceof ApiError && error.status === 409) {
+    if (externalId && error instanceof ApiError && error.status === 409 && !isConsentConflict(error)) {
       try {
         const assignment = normalizeAssignment(
-          await assignWithBusyRetry(experiment.id, { contactAgain: input.contactAgain }),
+          await assignWithBusyRetry(experiment.id, { consentTextHash }),
         )
         return { assignment, externalIdIgnored: assignment.externalId !== externalId }
       } catch {

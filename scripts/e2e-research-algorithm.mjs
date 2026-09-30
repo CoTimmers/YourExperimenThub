@@ -98,7 +98,8 @@ async function registerUser(label, accountType) {
     // Participants register with credentials only; the server names them.
     ...(accountType === 'researcher' ? { handle: `e2e${label}${uniq}`.slice(0, 30), displayName: `E2E ${label}` } : {}),
   };
-  const body = { ...user };
+  // The registration form's required "I have read the privacy notice" box.
+  const body = { ...user, privacyNoticeAcknowledged: true };
   if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
   const { res, json } = await authApi('POST', '/api/v1/auth/register', { body });
   if (res.status === 403 && accountType === 'researcher') {
@@ -117,6 +118,7 @@ async function registerUser(label, accountType) {
 // the interaction weights of each candidate's own rows (numpy), minus a small
 // popularity penalty — an ordering no built-in algorithm produces.
 const ALGORITHM_NAME = 'numpy-cf-e2e';
+const CONSENT_TEXT = 'E2E study information: your ratings are used to test a recommender. Taking part is voluntary.';
 const ALGORITHM_SOURCE = `import numpy as np
 
 def score_candidate(candidate, context):
@@ -211,6 +213,8 @@ function experimentDraft() {
     feedbackTypes: ['rating'],
     endFormEnabled: true,
     questions: [{ id: 'q1', text: 'The recommendations matched my interests.', type: 'agreement' }],
+    // Informed consent: participants agree to this text before they join.
+    consentText: CONSENT_TEXT,
     syncVersion: 0,
   };
 }
@@ -257,11 +261,26 @@ async function main() {
 
   const participant = await step('register participant', () => registerUser('part', 'participant'));
 
-  const assignment = await step('participant algorithm assignment', async () => {
+  const consentTextHash = await step('the study payload carries the consent text; a join without the agreement is 409 CONSENT_REQUIRED', async () => {
+    const payload = await api('GET', `/api/v1/research/experiments/code/${CODE}`, { token: participant.token });
+    expectStatus(payload.res, payload.json, 200, 'participant payload');
+    const experiment = payload.json?.experiment;
+    assert(experiment?.consentText === CONSENT_TEXT, 'payload: consent text missing');
+    assert(/^[0-9a-f]{64}$/.test(experiment?.consentTextHash ?? ''), `payload: bad consentTextHash ${experiment?.consentTextHash}`);
+    const refused = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/assignment`, {
+      token: participant.token,
+      body: { externalId: 'PROLIFIC-E2E-1' },
+    });
+    expectStatus(refused.res, refused.json, 409, 'assignment without consent');
+    assert(refused.json?.error?.code === 'CONSENT_REQUIRED', `expected CONSENT_REQUIRED, got ${refused.json?.error?.code}`);
+    return experiment.consentTextHash;
+  });
+
+  const assignment = await step('participant algorithm assignment (with the consent agreement)', async () => {
     const { res, json } = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/assignment`, {
       token: participant.token,
       // The participant id is assigned by the server; the recruitment id is metadata.
-      body: { externalId: 'PROLIFIC-E2E-1' },
+      body: { externalId: 'PROLIFIC-E2E-1', consentTextHash },
     });
     expectStatus(res, json, 200, 'assignment');
     const algorithmId = json?.algorithmId;
@@ -398,6 +417,14 @@ async function main() {
     const second = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/questionnaire-responses`, { token: participant.token, body: body('e2e-sub-2') });
     expectStatus(second.res, second.json, 409, 'second questionnaire');
     assert(second.json?.error?.code === 'QUESTIONNAIRE_ALREADY_SUBMITTED', `second questionnaire: ${second.json?.error?.code}`);
+  });
+
+  await step('the owner table records the participant\'s consent (time and text hash)', async () => {
+    const users = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/tables/users`, { token: researcher.token });
+    expectStatus(users.res, users.json, 200, 'users table');
+    const row = users.json?.items?.find((item) => item.userId === assignment.participantId);
+    assert(row && /^\d{4}-\d{2}-\d{2}T/.test(row.consentedAt) && row.consentTextHash === consentTextHash,
+      `users table: consent not recorded (${JSON.stringify(row)})`);
   });
 
   await step('the owner ranking summary aggregates exactly the raw ranking-event rows', async () => {

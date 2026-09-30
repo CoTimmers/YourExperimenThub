@@ -138,6 +138,7 @@ export default function CreateExperimentPage() {
   const [trainingVideoSelection, setTrainingVideoSelection] = useState<TrainingVideoSelection>('random')
   const [trainingVideoIds, setTrainingVideoIds] = useState('')
   const [participantInstructions, setParticipantInstructions] = useState('')
+  const [consentText, setConsentText] = useState('')
   const [datasetMode, setDatasetMode] = useState<DatasetMode>('existing')
   const [datasetName, setDatasetName] = useState('')
   const [availableDatasets, setAvailableDatasets] = useState<SharedResearchDatasetSummary[]>([])
@@ -354,6 +355,7 @@ export default function CreateExperimentPage() {
         setTrainingVideoSelection(experiment.trainingVideoSelection === 'predefined' ? 'predefined' : 'random')
         setTrainingVideoIds(experiment.trainingVideoIds ?? '')
         setParticipantInstructions(experiment.participantInstructions ?? '')
+        setConsentText(experiment.consentText ?? '')
         setDatasetMode(experiment.datasetMode ?? 'existing')
         setDatasetName(experiment.datasetName ?? '')
         // A platform study's `videoIds` is its selection; the free-text list belongs to the other modes.
@@ -621,6 +623,9 @@ export default function CreateExperimentPage() {
       trainingVideoSelection,
       trainingVideoIds: experimentPurpose === 'training' && trainingVideoSelection === 'predefined' ? trainingVideoIds.trim() : '',
       participantInstructions: participantInstructions.trim(),
+      consentText: consentText.trim(),
+      // Derived by the server from the saved text; never sent.
+      consentTextHash: '',
       datasetMode,
       datasetName,
       // A platform study lists its picked videos here; it imports no interaction log.
@@ -870,6 +875,7 @@ export default function CreateExperimentPage() {
     const issue = validateExperimentDraft({
       name,
       participantInstructions,
+      consentText,
       datasetName,
       metadata,
       experimentPurpose,
@@ -1122,6 +1128,8 @@ export default function CreateExperimentPage() {
               setVideoFormat={setVideoFormat}
               participantInstructions={participantInstructions}
               setParticipantInstructions={setParticipantInstructions}
+              consentText={consentText}
+              setConsentText={setConsentText}
               participantLanguage={participantLanguage}
               setParticipantLanguage={setParticipantLanguage}
               structureLocked={structureLocked}
@@ -1309,6 +1317,7 @@ export default function CreateExperimentPage() {
               syntheticRunCount={syntheticRunCount}
               userIds={userIds}
               participantInstructions={participantInstructions}
+              consentText={consentText}
               feedbackTypes={feedbackTypes}
               endFormEnabled={endFormEnabled}
               questions={questions}

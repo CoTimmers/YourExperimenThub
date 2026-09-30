@@ -294,6 +294,7 @@ describe('hand-written schema objects (init migration, section 3)', () => {
       'ResearchExperimentSyntheticLlmCall.status:SyntheticLlmCallStatus',
       'ResearchExperimentVideo.metadataJson:jsonb?',
       'User.accountType:AccountType',
+      'User.deletionChoice:DeletionChoice?',
       // NOT NULL is hand-written: Prisma creates scalar lists nullable.
       'Video.tags:_text',
       'Video.visibility:VideoVisibility',
@@ -338,6 +339,7 @@ describe('hand-written schema objects (init migration, section 3)', () => {
       'ResearchExperimentRankingEvent_returnedCount_nonnegative',
       'ResearchExperimentRankingEvent_warnings_array',
       'ResearchExperimentSyntheticLlmCall_parsedAnswer_not_json_null',
+      'ResearchExperimentUser_consent_recorded',
       'ResearchExperimentVideo_metadataJson_not_json_null',
       'ResearchExperiment_algorithms_array',
       'ResearchExperiment_customProjectFiles_object',
@@ -397,6 +399,17 @@ describe('hand-written schema objects (init migration, section 3)', () => {
     await rejects(`UPDATE "ResearchExperiment" SET "algorithms" = '{}' WHERE "id" = '${draft.id}'`, /ResearchExperiment_algorithms_array/);
     await rejects(`UPDATE "ResearchExperiment" SET "customProjectFiles" = '[]' WHERE "id" = '${draft.id}'`, /ResearchExperiment_customProjectFiles_object/);
     await rejects(`UPDATE "ResearchExperimentVideo" SET "metadataJson" = 'null' WHERE "experimentId" = '${draft.id}'`, /metadataJson_not_json_null/);
+    // A consent is a time and the SHA-256 of the agreed text together, or neither.
+    await prisma.researchExperimentUser.create({
+      data: {
+        experimentId: draft.id, participantId: 'p-1', source: 'open', profile: '', contactAgain: false, algorithmId: 'a',
+        assignmentSource: 'single', joinedAt: '',
+      },
+    });
+    await rejects(`UPDATE "ResearchExperimentUser" SET "consentedAt" = now() WHERE "experimentId" = '${draft.id}'`, /ResearchExperimentUser_consent_recorded/);
+    await rejects(`UPDATE "ResearchExperimentUser" SET "consentTextHash" = '${'a'.repeat(64)}' WHERE "experimentId" = '${draft.id}'`, /ResearchExperimentUser_consent_recorded/);
+    await rejects(`UPDATE "ResearchExperimentUser" SET "consentedAt" = now(), "consentTextHash" = 'not-hex' WHERE "experimentId" = '${draft.id}'`, /ResearchExperimentUser_consent_recorded/);
+    await prisma.$executeRawUnsafe(`UPDATE "ResearchExperimentUser" SET "consentedAt" = now(), "consentTextHash" = '${'a'.repeat(64)}' WHERE "experimentId" = '${draft.id}'`);
     await rejects(`UPDATE "ResearchEnvironment" SET "sizeBytes" = -1 WHERE "ownerId" = '${owner.id}'`, /ResearchEnvironment_sizeBytes_nonnegative/);
     await rejects(`UPDATE "ResearchComputeUsage" SET "cpuMs" = -1 WHERE "ownerId" = '${owner.id}'`, /ResearchComputeUsage_cpuMs_nonnegative/);
     await rejects(`UPDATE "ResearchInvitationUsage" SET "emailCount" = -1 WHERE "ownerId" = '${owner.id}'`, /ResearchInvitationUsage_emailCount_nonnegative/);

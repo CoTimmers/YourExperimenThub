@@ -4,11 +4,10 @@ import { requireResearcher } from '../../lib/authz.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { studyPlatformVideosAvailable } from '../../lib/videos.js';
 import { isUniqueConstraintError, lockRowForUpdate, prisma } from '../../lib/prisma.js';
-import { forgetCompletionCaches } from './completion.js';
 import { enrichResearchExperimentVideoBatch, enrichResearchExperimentVideos } from './enrichment.js';
+import { forgetExperimentCaches } from './experiment-caches.js';
 import { assertExperimentProjectConfiguration, environmentLimits, pythonProjectsAvailable } from './environments.js';
 import { deleteExecutorSandboxes } from './executor-client.js';
-import { forgetImportedInteractions } from './imported-interactions.js';
 import {
   applyShareAlgorithm,
   derivedAlgorithmRows,
@@ -17,7 +16,6 @@ import {
   type ImportedTablesInput,
 } from './imported-tables.js';
 import { guessableIdsMessage, guessableParticipantIds } from './participant-ids.js';
-import { forgetRankingCaches } from './participant-ranking.js';
 import { deleteRemovedInvitations, invitationDeliveryConfigured } from './invitations.js';
 import { parseStoredProjectFiles } from './project-files.js';
 import { publishedAlgorithmArmId, resolvePublishedAlgorithmSnapshots } from './published-algorithms.js';
@@ -62,7 +60,6 @@ import {
   structuralSelect,
   type IncomingStructure,
 } from './structural-lock.js';
-import { forgetParticipantStudyPayloads } from './study-payload.js';
 import { largeSyncBodyGate, releaseLargeSyncSlot } from './sync-body-gate.js';
 import {
   OWNER_TABLE_COLUMNS,
@@ -96,14 +93,6 @@ import {
 
 /** At most this many rows come back from one enrichment call. */
 const MAX_ENRICHED_ROWS_IN_ANSWER = 200;
-
-/** This replica's derived caches of an experiment (other replicas key them by version). */
-function forgetExperimentCaches(experimentId: string): void {
-  forgetImportedInteractions(experimentId);
-  forgetParticipantStudyPayloads(experimentId);
-  forgetCompletionCaches(experimentId);
-  forgetRankingCaches(experimentId);
-}
 
 async function ownedExperimentOrThrow(id: string, ownerId: string): Promise<{ id: string; dataEpoch: string }> {
   const owned = await prisma.researchExperiment.findFirst({ where: { id, ownerId }, select: { id: true, dataEpoch: true } });
@@ -306,6 +295,7 @@ export default async function syncRoutes(app: FastifyInstance) {
         trainingVideoSelection: experiment.trainingVideoSelection,
         trainingVideoIds: experiment.trainingVideoIds,
         participantInstructions: experiment.participantInstructions,
+        consentText: experiment.consentText,
         datasetMode: experiment.datasetMode,
         datasetName: experiment.datasetName,
         ...rawImports,
@@ -390,6 +380,7 @@ export default async function syncRoutes(app: FastifyInstance) {
         trainingVideoIds: experiment.trainingVideoIds,
         endFormEnabled: experiment.endFormEnabled,
         questions: experiment.questions,
+        consentText: experiment.consentText,
         videos: videosInOrder,
         importedUsers: tables.users ?? null,
         importedInteractions: tables.interactions ?? null,

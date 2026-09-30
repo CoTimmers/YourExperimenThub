@@ -13,6 +13,14 @@ export function platformCapabilities() {
     // answers 403 UPLOADS_DISABLED and the web app hides Upload and Studio;
     // stored videos stay playable either way.
     videoUploads: config.VIDEO_UPLOADS_ENABLED,
+    // Who runs this installation and how to reach them about personal data,
+    // for the privacy notice (/privacy); "" when the operator did not say.
+    // `policyUrl`: the operator's own full privacy policy, linked by the notice.
+    privacy: {
+      operatorName: config.PRIVACY_OPERATOR_NAME,
+      contactEmail: config.PRIVACY_CONTACT_EMAIL,
+      policyUrl: config.PRIVACY_POLICY_URL,
+    },
   };
 }
 

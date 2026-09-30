@@ -1,9 +1,23 @@
 import { Suspense } from 'react'
-import { Outlet, useLocation } from 'react-router-dom'
+import { Link, Outlet, useLocation } from 'react-router-dom'
+import { participantStrings, useShellLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { isStudyRoute } from '../lib/studyShell.ts'
 import Navbar from './Navbar.tsx'
 import Sidebar from './Sidebar.tsx'
 import Spinner from './Spinner.tsx'
+
+/**
+ * The footer every page ends with: the privacy notice, in the language the
+ * page speaks (a study's language inside a study, `?lang=` on participant pages).
+ */
+function SiteFooter() {
+  const language = useShellLanguage()
+  return (
+    <footer className="site-footer">
+      <Link to={withLanguageParam('/privacy', language)}>{participantStrings(language).shell.privacy}</Link>
+    </footer>
+  )
+}
 
 /**
  * App shell: sticky navbar, sidebar, and the routed page in <main>. Inside a
@@ -38,6 +52,7 @@ export default function Layout() {
           >
             <Outlet />
           </Suspense>
+          <SiteFooter />
         </main>
       </div>
     </div>

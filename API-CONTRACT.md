@@ -37,7 +37,7 @@ applies the same check as `GET /videos/:id`:
 ## Capabilities
 | Method | Path | Auth | Returns |
 |---|---|---|---|
-| GET | /capabilities | – | `{ videoUploads: boolean }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload and Studio (a direct visit explains it); videos already stored stay playable, editable and deletable, and studies can still use them |
+| GET | /capabilities | – | `{ videoUploads: boolean, privacy: { operatorName, contactEmail, policyUrl } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload and Studio (a direct visit explains it); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured |
 
 Researcher-only integrations are `GET /research/capabilities` (below). The web
 app reads both field by field (frontend `lib/platformCapabilities.ts` and
@@ -48,7 +48,7 @@ answers).
 | Method | Path | Auth | Body | Returns |
 |---|---|---|---|---|
 | GET | /auth/registration-options | – | – | `{ researcherSignup: "open" \| "code" \| "closed" }` |
-| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode? }`; participant `{ accountType: "participant", email, password }` — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie |
+| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, contactAgain? }` — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie |
 | POST | /auth/login | – | `{ email, password }` | `{ user, accessToken }` + session cookie |
 | POST | /auth/refresh | cookie + `X-YEH-Session: 1` | – | `{ user, accessToken }` + rotated session cookie |
 | POST | /auth/logout | cookie + `X-YEH-Session: 1` | – | `204`, deletes the presented refresh token and clears the cookie (idempotent; no Bearer needed) |
@@ -86,12 +86,116 @@ registration carrying `handle`, `displayName` or `researcherSignupCode` is
 Researcher handles are 3–30 characters `[a-z0-9_]` (lower-cased) and may not
 start with `participant_` (`400 VALIDATION`).
 
-`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt }`.
+`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt, contactAgain, contactAgainUpdatedAt }`.
 Public shapes never include `email`.
+
+Registration consents: `privacyNoticeAcknowledged` is the form's required
+"I have read the privacy notice" box — anything but `true` is `400
+VALIDATION` ("Confirm that you have read the privacy notice"); its time is
+stored with the account. `contactAgain` (participants only, default `false`)
+is "research teams may contact me again for future studies": stored with the
+account together with the time it was chosen (`contactAgainUpdatedAt`; `null`
+for researchers, whose `contactAgain` is always `false`) and changed with
+`PATCH /account` ([Account](#account)). A study records the value the account
+has when the participant joins it (the `users` row's `contactAgain`); the
+browser keeps nothing of it. An account being deleted ([Account](#account))
+cannot sign in (`401` "Invalid credentials"), refresh or use an access token.
 Duplicate register → `409 CONFLICT` with the deliberately vague
 `"Email or handle already taken"`; residual email-oracle risk is accepted and
 mitigated by the tight `/auth/*` rate limit. Unknown-email and wrong-password
 logins take the same bcrypt time.
+
+## Account
+The signed-in account's own data (frontend `lib/accountContract.ts` mirrors
+the constants, drift-tested).
+
+| Method | Path | Auth | Body → Returns / notes |
+|---|---|---|---|
+| PATCH | /account | ✓ participant | `{ contactAgain: boolean }` (strict) → `{ user }` (own shape). A researcher is `400 VALIDATION` (no contact preference). Setting it `false` also sets `contactAgain: false` on every study row of the account (a withdrawal reaches every study already joined); `true` applies to studies joined from then on (a study keeps what was given when joining). `contactAgainUpdatedAt` is set either way |
+| GET | /account/export | ✓ | The personal-data export: a streamed JSON attachment (`content-disposition: attachment; filename="personal-data-<YYYY-MM-DD>.json"`, `cache-control: no-store`), read in keyset batches of at most 500 rows. See below. 5 per hour per account |
+| GET | /account/deletion-preview | ✓ | `{ accountType, participation: { studies, interactions, questionnaireResponses }, platform: { comments, commentLikes, reactions, subscriptions, watchHistory, videos, videoBytes }, invitations, research }` — what `DELETE /account` removes; `research` (researchers, else `null`): `{ studies, publishedStudies, sharedDatasets, participants, interactions, questionnaireResponses, activeSyntheticRuns, environments, publishedAlgorithms }` |
+| DELETE | /account | ✓ | `{ password, choice? }` (strict; `choice` ∈ `withdraw \| anonymize`, required for a participant account — `400 VALIDATION` without it — and refused for a researcher account) → `204` (deleted) or `202 { status: "pending" }` (the account is locked out and the rest is removed in the background, see below). The refresh cookie is cleared. Wrong password: `403 INVALID_PASSWORD`, nothing changes. 5/min per account, and nginx bounds it per IP like the credential endpoints |
+
+**Export** (`{ format: "yourexperimenthub-personal-data", version: 1,
+exportedAt, account, consents, sessions, videos, comments, commentLikes,
+videoReactions, subscriptions, watchHistory, research }`): `account` = the own
+shape plus `subscriberCount` and `storageUsedBytes` (a decimal string);
+`consents` = `{ contactAgain, contactAgainUpdatedAt,
+privacyNoticeAcknowledgedAt }`; `sessions` = `[{ createdAt, expiresAt,
+replacedAt }]` (never a token or its hash; the password hash never appears
+either); `videos` = the account's uploads (metadata, not the files); comments,
+comment likes, reactions (`{ videoId, type, createdAt }`), subscriptions
+(`{ channelId, channelHandle, createdAt }`) and watch history (`{ videoId,
+watchedAt }`) of the account. `research` = `{ participations, invitations,
+ownedStudies, environments, publishedAlgorithms, computeUsage,
+invitationEmailUsage }`: a participation is `{ experimentId, studyName,
+participantId, externalId, source, profile, algorithmId, assignmentSource,
+joinedAt, consentedAt, consentTextHash, contactAgain, interactions,
+questionnaireResponses, recommendationSlates }` (the participant's
+interactions, answers, and the slates the study showed them — slate id, arm,
+sizes; the researcher's ranking diagnostics stay out); `invitations` are those
+addressed to the account's email (`{ experimentId, studyName, email, status,
+sentAt, acceptedAt, expiresAt }`); a researcher's `ownedStudies` are listed
+(`{ id, code, name, status, participantMode, participantCount, sharedDataset,
+createdAt, updatedAt, dataExport }`) with `dataExport` =
+`/api/v1/research/experiments/<id>/export?format=json`, the owner export that
+holds the study's data (not duplicated here). No other person's email,
+comment or answer is included.
+
+**Deletion.** The request re-checks the password, then flags the account:
+from that commit it cannot sign in, every refresh token is deleted and every
+access token is stale (`authVersion`). The data is then removed step by step,
+each step in bounded batches or one bounded transaction per study or video,
+each one deleting only what is still there — so a purge that stops half-way
+(crash, restart; the answer is then `202`) finishes when it runs again: a
+supervisor on every API replica resumes accounts flagged more than 5 minutes
+ago, at boot and every 10 minutes. The account row goes last, once nothing
+references it (its row is locked first, so a request that was already past
+authentication either committed before and is handled by another pass, or
+fails on the missing account). A log line records the deletion without
+personal data: a random deletion id, the account type, the choice and the
+counts.
+- **Study data of a participant** — `withdraw`: in every study the account
+  joined, its participant row, runtime interactions, questionnaire answers and
+  the ranking events of its slates are deleted, and the study's
+  `participantCount` drops by one. `anonymize`: those rows stay, unlinked — a
+  fresh random participant id (`anon-` + 24 hex) and fresh interaction ids
+  (`anon-` + 32 hex; impression and watch-time ids are derived from the
+  participant id, so they are replaced too), no account, `externalId`,
+  `profile` and `contactAgain` cleared; the join time, the arm and the consent
+  record (`consentedAt`, `consentTextHash`: the kept data was given with
+  consent) stay, and `participantCount` is unchanged. Nothing left derives from
+  the account, its email or the former participant id. A researcher's own
+  imports stay as imported (an imported row the participant had claimed is
+  deleted or re-keyed with it; imported interactions under the imported id
+  stay). Free text the participant wrote is kept as written by `anonymize`.
+- **Invitations** — every invitation addressed to the account's email or
+  accepted by it is deleted, and the address leaves every study's invitee list
+  (so a later send does not invite the person again); such a study's
+  `syncVersion` moves on, so an open builder reloads instead of saving the
+  address back.
+- **Platform activity** — comment likes (each comment counts one less),
+  reactions (the video's `likeCount`/`dislikeCount` follow), subscriptions (the
+  channel's `subscriberCount` follows), comments (replies: the parent's
+  `replyCount` and the video's `commentCount` follow; top-level comments with
+  the replies under them, the video's `commentCount` recounted), the
+  subscribers of the account's channel, watch history and view de-duplication
+  keys.
+- **Uploads** — each video row (its comments, reactions, views and history
+  entries by cascade) with its storage accounting in one transaction, then its
+  media file and thumbnail through the storage adapter (best effort, logged);
+  the account's `storageUsedBytes` — and so the platform-wide media total —
+  is released as each video goes.
+- **A researcher's research** — each study the account owns with all its
+  tables (a queued or running synthetic run is failed with `Interrupted: the
+  study owner deleted their account` and a runner in this process aborted
+  first; warm sandboxes are released), its Python environments (an executor
+  image nobody else's environment uses is deleted — best effort, logged) and
+  its published algorithms. What other researchers made from them stays
+  theirs: copies of a shared dataset, and the algorithm snapshots their
+  studies pinned (which keep the author's display name). Other researchers'
+  studies that listed the account's platform videos keep their rows; those
+  videos become unplayable (see "platform" rows).
 
 ## Channels
 | Method | Path | Auth | Returns |
@@ -270,7 +374,7 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   `EXPERIMENT_SAVE_FIELDS`, drift-tested; `status` only on the save that
   creates the experiment): `id, code, name, status,
   experimentPurpose, trainingVideoSelection, trainingVideoIds,
-  participantInstructions, datasetMode, datasetName, videoIds?, interactions?,
+  participantInstructions, consentText, datasetMode, datasetName, videoIds?, interactions?,
   metadata?, videoFormat, userIds?, participantMode, participantEmails,
   openRouterModel, syntheticPersonas, syntheticSystemPrompt,
   syntheticChoicePrompt, syntheticDecisionPrompt, syntheticQuestionnairePrompt,
@@ -290,7 +394,12 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   and applied to `shareData` when the study is published — by a publish PATCH
   from any client, or at once by the save that creates a `published` study (a
   new draft starts unshared). Owner drafts and summaries carry it; the
-  participant draft carries `false`. Limits: `videoIds` ≤
+  participant draft carries `false`. `consentText` (plain text ≤ 20 000
+  characters, default `""` = no consent step) is the study's
+  [informed consent](#informed-consent); every draft (owner, summary,
+  participant, shared) also carries the read-only `consentTextHash` (its
+  SHA-256, hex; `""` without text), which a save refuses like any unknown
+  field. Limits: `videoIds` ≤
   1 000 000, `interactions` ≤ 2 000 000, `metadata` ≤ 1 500 000, `userIds` ≤
   500 000 characters; ≤ 50 personas with unique ids, `runCount` ≤ 100 each and
   ≤ 500 in total; ≤ 1 000 `questions` `{ id, text, type }` with unique ids. The
@@ -393,6 +502,8 @@ differs from the stored one — so the draft and the tables never diverge; the
 first tab- or comma-separated field of a line, the one completion reads, so a
 label after it may change — changing them would
 retroactively complete or un-complete participants' videos) and the
+informed-consent text (`consentText`: participants agreed to exactly that
+text, see [Informed consent](#informed-consent)) and the
 questionnaire's structure (`endFormEnabled` and the question ids and types in
 order — answers are keyed by them) — and answers `409 EXPERIMENT_LOCKED` with a
 message listing what changed. Other fields (texts, instructions, the wording
@@ -411,7 +522,7 @@ are never deleted by a save.
 #### Table rows
 Owner rows (tables endpoint, exports):
 - `videos`: `{ experimentId, videoId, source, sourceId, title, url, providerUrl, thumbnailUrl, description, channelTitle, publishedAt, durationSeconds, viewCount, likeCount, commentCount, tags, metadataJson, enrichmentStatus, enrichedAt, enrichmentError, datasetName, position, playable, inDataset }` (summaries omit `metadataJson`; participant video rows are the allow-list of `GET …/code/:code`, without `inDataset`)
-- `users`: `{ experimentId, userId, externalId, source, profile, contactAgain, algorithmId, assignmentSource, joinedAt, skippedVideoCount }` — `source` ∈ `imported | open | invited | owner | synthetic`; `skippedVideoCount` (read-only, computed) = the distinct study videos the participant reported `video_unavailable` (see [Completion](#completion): owners can exclude participants who skipped a lot)
+- `users`: `{ experimentId, userId, externalId, source, profile, contactAgain, algorithmId, assignmentSource, joinedAt, consentedAt, consentTextHash, skippedVideoCount }` — `source` ∈ `imported | open | invited | owner | synthetic`; `contactAgain` the account's "may contact me again" consent when it joined (a later withdrawal sets it `false`, see [Account](#account)); `consentedAt` (ISO, `""` without consent) and `consentTextHash` (the SHA-256 of the consent text agreed to, `""` without) — see [Informed consent](#informed-consent); `skippedVideoCount` (read-only, computed) = the distinct study videos the participant reported `video_unavailable` (see [Completion](#completion): owners can exclude participants who skipped a lot)
 - `interactions`: `{ experimentId, interactionId, userId, videoId, eventType, rating, liked, watchTimeMs, algorithmId, rank, recommendationSetId, recommendedVideoIds, recommendationLatencyMs, textFeedback, createdAt, source, metadata }` — `source` ∈ `imported` (researcher import) `| runtime` (a participant's event) `| synthetic` (a persona run); `videoId` and the `|`-separated `recommendedVideoIds` are [video ids](#video-ids)
 - `questionnaireResponses`: `{ experimentId, participantId, questionId, questionText, questionType, answerText, answerValue, submissionId, submittedAt }`
 - `syntheticLlmCalls`: `{ experimentId, callId, participantId, personaId, personaName, personaRun, callType, phase, sequence, attempt, videoId, recommendationSetId, model, systemPrompt, userPrompt, rawAnswer, parsedAnswer, status, error, latencyMs, resultStatus, createdAt }`
@@ -474,11 +585,35 @@ ranking event names the condition).
 | Method | Path | Auth | Body → Returns / notes |
 |---|---|---|---|
 | GET | /research/experiments/code/:code | opt | Published study `{ experiment, database: { experiment, videos, algorithms, feedbackQuestions } }` — the participant draft and the definition tables only (videos without `metadataJson`), never result tables. Sent with `etag` (`cache-control: private, no-cache`, `vary: Authorization`); `If-None-Match` with the current ETag → `304` without body. The body is cached per study version (saves, patches, background enrichment and platform-video visibility change it). Open-code studies are public; email studies need a current accepted invitation; synthetic studies are owner-only; anything else — including a draft — is the same `404 NOT_FOUND` "Experiment not found" as an unknown code. Platform videos that were deleted or made private are served with `playable: false`. The payload is an explicit allow-list: never `researcherId`, Python source, emails, personas, prompts, audit rows, ranking events or result tables (owner-only content keeps its key with an empty value); researcher diagnostics are left out entirely — the draft has no `participantCount` or `syntheticRun*`, and videos have no `enrichmentStatus`, `enrichedAt` or `enrichmentError` (participant video row: `{ experimentId, videoId, source, sourceId, title, url, providerUrl, thumbnailUrl, description, channelTitle, publishedAt, durationSeconds, viewCount, likeCount, commentCount, tags, datasetName, position, playable }`). The version probe (enrichment, platform visibility) is reused for 5 s per replica, so such changes show up within that delay |
-| POST | /research/experiments/:id/assignment | participant / owner | `{ externalId?: string (trimmed, 1–500 — the imported id limit), profile?, contactAgain? }` (any other field, e.g. a client-chosen `participantId`, → `400`) → `{ participantId, externalId, algorithmId, assignmentSource, progress, ownerParticipant }`. Idempotent: joining again returns the same binding (omitted `profile`/`contactAgain` keep their stored values). This is the only request that writes the participant row's `profile` and `contactAgain`; `profile` is refused (`400 VALIDATION`, nothing written or bound) when the row is a researcher-imported participant (manual claim or re-join), whose profile is imported research data. See [Participant identity](#participant-identity). `ownerParticipant: true` means the experiment owner joined outside preview: the rows are real study data (excluded from `participantCount`) A join waits at most 5 s for the study row, which a save of a large import can hold: beyond that `503 STUDY_BUSY` with `retry-after: 2` (retry the same join) |
+| POST | /research/experiments/:id/assignment | participant / owner | `{ externalId?: string (trimmed, 1–500 — the imported id limit), profile?, consentTextHash? }` (any other field, e.g. a client-chosen `participantId` or `contactAgain`, → `400`) → `{ participantId, externalId, algorithmId, assignmentSource, progress, ownerParticipant }`. Idempotent: joining again returns the same binding (an omitted `profile` keeps its stored value). The first join of a study with a consent text must carry `consentTextHash` — see [Informed consent](#informed-consent): without it `409 CONSENT_REQUIRED`, for another text `409 CONSENT_CHANGED`, nothing written. The row's `contactAgain` is the account's value at the first join (never sent). This is the only request that writes the participant row's `profile`; `profile` is refused (`400 VALIDATION`, nothing written or bound) when the row is a researcher-imported participant (manual claim or re-join), whose profile is imported research data. See [Participant identity](#participant-identity). `ownerParticipant: true` means the experiment owner joined outside preview: the rows are real study data (excluded from `participantCount`) A join waits at most 5 s for the study row, which a save of a large import can hold: beyond that `503 STUDY_BUSY` with `retry-after: 2` (retry the same join) |
 | GET | /research/experiments/:id/progress | participant / owner | `{ participantId, progress, preview }` for the caller's binding (`403` before joining). An owner without a binding gets `{ participantId: "", progress: <empty>, preview: true }` |
 | POST | /research/experiments/code/:code/rank | participant / owner | `{ participantId, algorithmId?, candidateIds?: string[] (≤ 5 000), sourceVideoId?, limit (1–500), preview?: boolean }` → `{ slateId, algorithmId, items: [{ videoId, score? }], fallback, warnings }` (items carry nothing else: the recommender's per-item `reason` stays server-side). See [Ranking](#ranking) |
 | POST | /research/experiments/:id/interactions | participant / owner | `{ user: { experimentId, userId }, interaction }` (`user.userId` = the assigned `participantId`; any other `user` field — `profile`, `contactAgain`, `source`, `algorithmId`, … — or top-level field → `400 VALIDATION`) → `{ saved, interactionId, createdAt, completedVideoCount, skippedVideoCount, videoPhaseComplete }`. Only the interaction is written, never the participant row. `interaction` is strict: the row fields `{ experimentId, interactionId, userId, videoId, eventType, rating, liked, watchTimeMs, algorithmId, rank, recommendationSetId, recommendedVideoIds, recommendationLatencyMs, textFeedback, source: "runtime", metadata }` and nothing else — no `createdAt` (`400`): the server stamps every row with its own time; `metadata` ≤ 4 000 characters (participant events carry small JSON; the client clock goes there, `clientCreatedAt`). `interaction.videoId` and every id of `recommendedVideoIds` must be [video ids](#video-ids) of the study (`400` otherwise); rows are stored with `source: "runtime"`. See [Participant events](#participant-events) for what the pages record. Re-posting a stored `interactionId`: identical → idempotent `200` with the stored `createdAt`; a `watch_time` of the same viewing → merged (the larger watch time is kept); other content → `409 INTERACTION_CONFLICT` (see [Participant events](#participant-events)). `completedVideoCount`, `skippedVideoCount` and `videoPhaseComplete` follow the [completion rule](#completion) |
 | POST | /research/experiments/:id/questionnaire-responses | participant / owner | `{ user: { experimentId, userId }, submissionId?: string (1–120, [A-Za-z0-9._:-]), responses: [{ questionId, answerText?, answerValue? }] }` (any other field, in `user`, in a response or at the top level → `400 VALIDATION`; the participant row is never written) → `{ responses }`; one normalized answer per question, stored **once** per participant. A second submission is `409 QUESTIONNAIRE_ALREADY_SUBMITTED`; re-posting the stored `submissionId` answers `200` with the stored rows (idempotent retry). Answers must cover exactly the study's current questions: other question ids (a question missing or unknown), or a study without a questionnaire, are `409 QUESTIONNAIRE_CHANGED` — the client holds another version of the questionnaire; reload the study and ask again (the [structural lock](#structural-lock) keeps ids and types fixed once collection started, so only an outdated client copy gets there). An invalid answer to a current question (blank text, missing scale value) is `400 VALIDATION`. Scale answers store the value in `answerValue` and a readable `answerText` (`agreement`: "Strongly disagree" … "Strongly agree"; `likert`: the number) — the encoding synthetic answers use too |
+
+#### Informed consent
+A study's `consentText` is the researcher's information and consent text,
+plain text (rendered as written, never as HTML), shown in the participant
+pages before the first join together with the study-language chrome and a
+required "I agree" box; declining leaves the study with nothing stored. The
+participant payload carries it with its `consentTextHash`, and the first join
+(`POST …/assignment`) sends that hash back as the participant's agreement:
+- no `consentTextHash` → `409 CONSENT_REQUIRED` "This study asks for your
+  consent before you take part." (the web app shows the consent step); a
+  returning participant (a binding exists) needs none;
+- another hash → `409 CONSENT_CHANGED` (the text changed since the page loaded:
+  reload the study and ask again) — checked again under the study row lock,
+  so a save between the page load and the join cannot slip through;
+- accepted → the participant row records `consentedAt` (the join time) and
+  `consentTextHash`. The owner's own join (outside preview) follows the same
+  rule; synthetic participants and unclaimed imported rows have no consent.
+A study without consent text has no consent step (`consentedAt` `""`). Once
+data collection started the text is locked ([structural lock](#structural-lock)),
+so every consent of a study names the same text; owner tables and exports
+carry `consentedAt` and `consentTextHash`, shared datasets the hash only (the
+time is blanked like the join time), and the shared experiment carries the
+text. A participant who deletes their account and keeps their answers
+anonymized keeps the consent record ([Account](#account)).
 
 `progress = { completedVideoIds: string[] (oldest completion first),
 completedVideoCount, skippedVideoIds: string[] (oldest report first),
@@ -557,20 +692,24 @@ participant pages require the same steps before moving on (frontend
 #### Participant identity
 Identities are assigned by the server; a client can neither choose nor reuse
 another participant's id.
-- Open-code study: `participantId = "p-" + sha256(experimentId + ":" + accountId)` (hex, first 20 characters),
+- Open-code study: `participantId = "p-" + HMAC-SHA256(k, "account:" + experimentId + ":" + accountId)` (hex, first 20
+  characters; `k` derived from the server secret, so knowing an account id —
+  public as a comment author id — does not give its study id),
   one row per account, `source: "open"`. `externalId` (e.g. a recruitment
   platform id) is stored on the row and may change only while the participant
   has no runtime interaction (`409 CONFLICT` afterwards).
-- Email-invitation study: the accepted invitation's `participantId`,
-  `source: "invited"`; `externalId` optional.
+- Email-invitation study: the accepted invitation's `participantId`
+  (`"invite-" + HMAC-SHA256(k, "invitation:" + experimentId + ":" + email)`, same
+  key: knowing an invitee's email does not give their id), `source: "invited"`;
+  `externalId` optional.
 - Manual assignment mode (`algorithmAssignmentMode: "manual"`): `externalId`
   is required (`400`) and must be an imported participant id (`404 NOT_FOUND`
   "Unknown participant identifier" otherwise; the typed value is trimmed, and
   imported ids never have surrounding whitespace, both ≤ 500 characters). The
   first account claiming it is bound to that row; its `algorithmId`, `source`
   (`imported`) and `profile` are never rewritten (a claim or re-join that sends
-  `profile` is `400 VALIDATION`; `contactAgain` is the participant's own
-  consent and is stored); claimed by another account → `409 CONFLICT`;
+  `profile` is `400 VALIDATION`; `contactAgain` is the account's own consent
+  and is recorded); claimed by another account → `409 CONFLICT`;
   concurrent claims by the same account (double submit, retries) all answer
   `200` with the same binding. The participant id is the imported id.
   (Email-invitation studies in manual mode additionally require the invitation
@@ -653,8 +792,15 @@ invitation and sign-in pages speak the study language before acceptance. Invitat
 of `participantEmails`, allowed after data collection started) deletes its
 invitation in the same save, and study access always requires a current
 accepted invitation, so a removed invitee loses access at once. Email
-identities are study-specific opaque participant IDs; raw emails and tokens
-never appear in participant or public-dataset responses.
+identities are study-specific opaque participant IDs (keyed digests, see
+[Participant identity](#participant-identity)); raw emails and tokens
+never appear in participant or public-dataset responses. An invitee who
+deletes their account ([Account](#account)) loses the invitation and leaves
+the study's list: the owner's list shows one address less, and a later send
+does not invite them again. The email of an accepted invitation is kept while
+the invitation exists: list removal revokes access by address, and the owner's
+invitation list shows it (the owner typed it; a hash of it would be reversible
+from that same list).
 
 Emails are sent from the platform (`EMAIL_FROM`) in the study's
 `participantLanguage`, with a subject fixed per language that never names the
@@ -781,7 +927,7 @@ ids (`recommendationSetId`) and questionnaire `submissionId`s are replaced by
 stable keyed pseudonyms (`participant-<16 hex>` etc., HMAC over the study, its
 incarnation and the raw id with a key derived from the server secret, identical
 on every page and export; an experiment id deleted and created again gets new
-pseudonyms, so recreating a shared study with guessed ids reveals nothing); users lose `externalId`, `profile`, `contactAgain`, `joinedAt`;
+pseudonyms, so recreating a shared study with guessed ids reveals nothing); users lose `externalId`, `profile`, `contactAgain`, `joinedAt`, `consentedAt` (the `consentTextHash` stays);
 interactions lose `textFeedback` and `metadata`; free-text questionnaire
 answers are blanked; video `metadataJson` and `enrichmentError` are blanked.
 The shared experiment carries algorithm settings (quick-function source, never
@@ -921,6 +1067,9 @@ client stops reading Python responses after 2 MiB.
     behind one NAT address is not logged out by a `429` on refresh ·
     registration options 60/min
   - core mutations: 60/min/user · `POST /videos`: 10/hour/user · `POST /videos/:id/view`: 30/min/IP
+  - account: `PATCH /account` 60/min · `GET /account/export` 5/hour ·
+    `GET /account/deletion-preview` 30/min · `DELETE /account` 5/min per
+    account, and 10/min per IP (burst 5) at nginx
   - research: validate 30/min · rank 120/min per user, and per participant and
     experiment one ranking in flight and 30/min · interactions 120/min ·
     questionnaire 10/min · assignment 30/min · PUT database 30/min · PATCH 60/min ·
@@ -935,11 +1084,13 @@ client stops reading Python responses after 2 MiB.
   `TRUST_PROXY`.
 - Status codes: validation `400 VALIDATION` · auth `401 UNAUTHORIZED` ·
   ownership/CSRF `403 FORBIDDEN` · uploads disabled on this server
-  `403 UPLOADS_DISABLED` · missing-or-private `404 NOT_FOUND` ·
+  `403 UPLOADS_DISABLED` · account deletion with a wrong password
+  `403 INVALID_PASSWORD` · missing-or-private `404 NOT_FOUND` ·
   conflicts `409 CONFLICT` (plus `CODE_TAKEN`, `EXPERIMENT_LOCKED`,
   `SYNTHETIC_RESULTS_EXIST`, `SYNTHETIC_RUN_ACTIVE`, `ENVIRONMENT_QUOTA_EXCEEDED`,
   `ENVIRONMENT_IN_USE`, `COMPUTE_QUOTA_EXCEEDED`, `QUESTIONNAIRE_ALREADY_SUBMITTED`,
-  `QUESTIONNAIRE_CHANGED`, `INVITATION_QUOTA_EXCEEDED`, `INTERACTION_CONFLICT`) · size/quota
+  `QUESTIONNAIRE_CHANGED`, `INVITATION_QUOTA_EXCEEDED`, `INTERACTION_CONFLICT`,
+  `CONSENT_REQUIRED`, `CONSENT_CHANGED`) · size/quota
   `413 PAYLOAD_TOO_LARGE` / `QUOTA_EXCEEDED` · rate `429 RATE_LIMITED` · search
   `400 SEARCH_TERMS_TOO_SHORT`, `503 SEARCH_TIMEOUT` · study save `503 SAVE_BUSY` ·
   study join `503 STUDY_BUSY` ·

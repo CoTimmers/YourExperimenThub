@@ -23,9 +23,10 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const capabilities = vi.mocked(endpoints.getPlatformCapabilities)
+const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '' }
 
 const researcher: User = {
-  id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x',
+  id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null,
 }
 
 function auth(user: User | null): AuthContextValue {
@@ -37,7 +38,8 @@ function auth(user: User | null): AuthContextValue {
     register: vi.fn(),
     logout: vi.fn(),
     refreshUser: vi.fn(),
-    setAccountProfile: vi.fn(),
+    updateUser: vi.fn(),
+    forgetDeletedAccount: vi.fn(),
   }
 }
 
@@ -78,21 +80,28 @@ afterEach(async () => {
 
 describe('video uploads switch (GET /capabilities)', () => {
   it('reads only an explicit true as "uploads enabled"', () => {
-    expect(normalizePlatformCapabilities({ videoUploads: true })).toEqual({ videoUploads: true })
-    expect(normalizePlatformCapabilities({ videoUploads: 'true' })).toEqual({ videoUploads: false })
-    expect(normalizePlatformCapabilities(null)).toEqual({ videoUploads: false })
+    expect(normalizePlatformCapabilities({ videoUploads: true })).toEqual({ videoUploads: true, privacy: NO_OPERATOR })
+    expect(normalizePlatformCapabilities({ videoUploads: 'true' })).toEqual({ videoUploads: false, privacy: NO_OPERATOR })
+    expect(normalizePlatformCapabilities(null)).toEqual({ videoUploads: false, privacy: NO_OPERATOR })
+  })
+
+  it('reads the privacy notice operator field by field, linking only a web page', () => {
+    const operator = { operatorName: 'Example University', contactEmail: 'privacy@example.org', policyUrl: 'https://example.org/privacy' }
+    expect(normalizePlatformCapabilities({ videoUploads: false, privacy: operator })).toEqual({ videoUploads: false, privacy: operator })
+    expect(normalizePlatformCapabilities({ privacy: { ...operator, policyUrl: 'javascript:alert(1)' } }).privacy.policyUrl).toBe('')
+    expect(normalizePlatformCapabilities({ privacy: { operatorName: 42 } }).privacy).toEqual(NO_OPERATOR)
   })
 
   it('asks the server once per page load and retries after a failure', async () => {
-    capabilities.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValue({ videoUploads: true })
+    capabilities.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })
     await expect(loadPlatformCapabilities()).rejects.toThrow('offline')
-    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true })
-    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true })
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, privacy: NO_OPERATOR })
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, privacy: NO_OPERATOR })
     expect(capabilities).toHaveBeenCalledTimes(2)
   })
 
   it('shows a clear page instead of Upload/Studio on a server without uploads, before any sign-in', async () => {
-    capabilities.mockResolvedValue({ videoUploads: false })
+    capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })
     await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
     expect(container.textContent).toContain('Uploads are disabled on this server')
     expect(container.textContent).toContain('Videos already on the platform can still be watched')
@@ -100,7 +109,7 @@ describe('video uploads switch (GET /capabilities)', () => {
   })
 
   it('opens the page where uploads are enabled, and lets the server decide when the switch cannot be read', async () => {
-    capabilities.mockResolvedValue({ videoUploads: true })
+    capabilities.mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })
     await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
     expect(container.textContent).toContain('UPLOAD-FORM')
     await act(async () => root!.unmount())
@@ -124,17 +133,17 @@ describe('video uploads switch (GET /capabilities)', () => {
       })
       return Array.from(container.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent?.trim())
     }
-    capabilities.mockResolvedValue({ videoUploads: false })
+    capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })
     await mount(<Navbar />, researcher, '/researcher')
-    expect(await menuItems()).toEqual(['Your channel', 'Researcher dashboard', 'Join experiment', 'Sign out'])
+    expect(await menuItems()).toEqual(['Your channel', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
     await act(async () => root!.unmount())
     container.remove()
 
     resetPlatformCapabilitiesForTests()
-    capabilities.mockResolvedValue({ videoUploads: true })
+    capabilities.mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })
     await mount(<Navbar />, researcher, '/researcher')
     const items = await menuItems()
-    expect(items).toEqual(['Your channel', 'Upload video', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Sign out'])
+    expect(items).toEqual(['Your channel', 'Upload video', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
     expect(container.querySelector('a[href="/upload"]')).not.toBeNull()
     expect(container.querySelector('a[href="/studio"]')).not.toBeNull()
   })

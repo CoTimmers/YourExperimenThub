@@ -35,7 +35,7 @@ describe('platform and research capabilities', () => {
   it('publishes the upload switch and the web app reads exactly these fields', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/capabilities' });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ videoUploads: true });
+    expect(response.json()).toEqual({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } });
     expect(normalizePlatformCapabilities(response.json())).toEqual(response.json());
     const { UPLOADS_DISABLED_CODE: backendCode } = await import('../src/lib/errors.js');
     expect(UPLOADS_DISABLED_CODE).toBe(backendCode);

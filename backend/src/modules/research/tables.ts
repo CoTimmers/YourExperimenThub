@@ -155,7 +155,7 @@ const users: TableSource<UserTableRow> = {
     table: 'ResearchExperimentUser',
     keys: ['participantId'],
     order: 'asc',
-    size: sizeOf(['participantId', 'externalId', 'source', 'profile', 'algorithmId', 'assignmentSource', 'joinedAt']),
+    size: sizeOf(['participantId', 'externalId', 'source', 'profile', 'algorithmId', 'assignmentSource', 'joinedAt', 'consentTextHash']),
   },
 };
 
@@ -495,7 +495,7 @@ export const OWNER_TABLE_COLUMNS: Record<ResearchTable, readonly string[]> = {
   ],
   users: [
     'experimentId', 'userId', 'externalId', 'source', 'profile', 'contactAgain', 'algorithmId', 'assignmentSource', 'joinedAt',
-    'skippedVideoCount',
+    'consentedAt', 'consentTextHash', 'skippedVideoCount',
   ],
   interactions: [
     'experimentId', 'interactionId', 'userId', 'videoId', 'eventType', 'rating', 'liked', 'watchTimeMs', 'algorithmId',

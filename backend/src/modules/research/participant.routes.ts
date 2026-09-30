@@ -19,6 +19,7 @@ import {
   type ParticipantUser,
 } from './participant-access.js';
 import { completionExperimentSelect, videoProgress } from './completion.js';
+import { consentTextHash, recordedConsent } from './consent.js';
 import { rankExperimentSelect, rankParticipantSlate } from './participant-ranking.js';
 import { encodeQuestionnaireAnswer, isScaleQuestion } from './questionnaire.js';
 import { guardParticipantRanking } from './rank-guard.js';
@@ -61,9 +62,10 @@ const assignmentSelect = {
   publishedAlgorithms: true,
   customAlgorithmName: true,
   algorithmAssignmentMode: true,
+  consentText: true,
 } satisfies Prisma.ResearchExperimentSelect;
 
-/** Arm configuration re-read under the experiment row lock taken by the join. */
+/** Arm configuration (and consent text) re-read under the experiment row lock taken by the join. */
 interface LockedJoinConfig {
   nextAssignmentIndex: number;
   status: string;
@@ -73,6 +75,41 @@ interface LockedJoinConfig {
   algorithms: Prisma.JsonValue;
   publishedAlgorithms: Prisma.JsonValue;
   customAlgorithmName: string;
+  consentText: string;
+}
+
+/**
+ * Informed consent (API-CONTRACT.md "Informed consent"): the first join of a
+ * study with a consent text must carry the participant's agreement — the
+ * `consentTextHash` of the payload they read. Missing: `409 CONSENT_REQUIRED`
+ * (the web app shows the consent step); another text (edited since the page
+ * loaded): `409 CONSENT_CHANGED`. Nothing is written either way.
+ */
+function assertConsent(consentText: string, agreedHash: string | undefined): void {
+  const current = consentTextHash(consentText);
+  if (!current) return;
+  if (!agreedHash) {
+    throw new AppError(409, RESEARCH_ERROR_CODES.consentRequired, 'This study asks for your consent before you take part.');
+  }
+  if (agreedHash !== current) {
+    throw new AppError(
+      409,
+      RESEARCH_ERROR_CODES.consentChanged,
+      'The consent information of this study changed. Read it again before you take part.',
+    );
+  }
+}
+
+/**
+ * The account's "may contact me again" consent, snapshotted on the row a
+ * first join creates. Read under a share lock of the account row: a
+ * withdrawal (PATCH /account) updates that row first, then every study row
+ * of the account, so it either precedes this read or waits for the new row.
+ */
+async function accountContactConsent(tx: Prisma.TransactionClient, accountId: string): Promise<boolean> {
+  const [row] = await tx.$queryRaw<Array<{ contactAgain: boolean }>>`
+    SELECT "contactAgain" FROM "User" WHERE "id" = ${accountId} FOR SHARE`;
+  return row?.contactAgain ?? false;
 }
 
 function armIds(config: {
@@ -121,7 +158,7 @@ async function lockJoinConfig(
     WHERE "id" = ${experimentId}
     RETURNING "nextAssignmentIndex", "status"::text AS "status", "participantMode"::text AS "participantMode",
       "algorithmAssignmentMode"::text AS "algorithmAssignmentMode", "experimentPurpose"::text AS "experimentPurpose",
-      "algorithms", "publishedAlgorithms", "customAlgorithmName"`;
+      "algorithms", "publishedAlgorithms", "customAlgorithmName", "consentText"`;
   if (!config) throw notFound(STUDY_NOT_FOUND_MESSAGE);
   return config;
 }
@@ -218,7 +255,6 @@ export default async function participantRoutes(app: FastifyInstance) {
         }
         const data = {
           ...(body.profile !== undefined ? { profile: body.profile } : {}),
-          ...(body.contactAgain !== undefined ? { contactAgain: body.contactAgain } : {}),
           ...(body.externalId !== undefined && !manual && existing.source !== 'imported' ? { externalId: body.externalId } : {}),
         };
         if (Object.keys(data).length === 0) return existing;
@@ -231,6 +267,11 @@ export default async function participantRoutes(app: FastifyInstance) {
 
       const existing = await boundParticipantRow(id, account.id);
       if (existing) return respond(await rejoin(existing));
+
+      // A first join records the participant's consent to the study's text
+      // (checked again under the row lock below: a save may change the text
+      // until the first participant joined).
+      assertConsent(experiment.consentText, body.consentTextHash);
 
       // The owner's own session is study data but not a participant: it
       // neither counts as one nor consumes a round-robin slot.
@@ -255,6 +296,8 @@ export default async function participantRoutes(app: FastifyInstance) {
             const config = await lockJoinConfig(tx, id, { assignmentIndex: 0, participantCount: participantIncrement });
             await recheckAccessUnderLock(tx, config, id, account.id, access.owner);
             if (config.algorithmAssignmentMode !== 'manual') throw new JoinRaceError();
+            assertConsent(config.consentText, body.consentTextHash);
+            const contactAgain = await accountContactConsent(tx, account.id);
             if (!armIds(config).includes(imported.algorithmId)) {
               throw badRequest('No valid manual algorithm assignment exists for this participant');
             }
@@ -266,7 +309,8 @@ export default async function participantRoutes(app: FastifyInstance) {
                 accountId: account.id,
                 externalId,
                 assignmentSource: 'manual',
-                ...(body.contactAgain !== undefined ? { contactAgain: body.contactAgain } : {}),
+                contactAgain,
+                ...recordedConsent(config.consentText, new Date()),
               },
             });
             // Claimed meanwhile: roll back (the participant count included) and
@@ -294,6 +338,7 @@ export default async function participantRoutes(app: FastifyInstance) {
             if (config.algorithmAssignmentMode === 'manual' || config.participantMode !== experiment.participantMode) {
               throw new JoinRaceError();
             }
+            assertConsent(config.consentText, body.consentTextHash);
             const arms = armIds(config);
             if (arms.length === 0) throw badRequest('This experiment has no configured algorithm arms');
             // A participant takes the slot the increment reserved; the owner
@@ -308,10 +353,11 @@ export default async function participantRoutes(app: FastifyInstance) {
                 accountId: account.id,
                 source,
                 profile: body.profile ?? '',
-                contactAgain: body.contactAgain ?? false,
+                contactAgain: await accountContactConsent(tx, account.id),
                 algorithmId,
                 assignmentSource: arms.length === 1 ? 'single' : 'roundRobin',
                 joinedAt,
+                ...recordedConsent(config.consentText, new Date(joinedAt)),
               },
               select: participantUserSelect,
             });

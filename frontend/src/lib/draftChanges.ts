@@ -25,6 +25,8 @@ const IGNORED_FIELDS = new Set<string>([
   'syntheticRunStatus',
   'syntheticRunCompleted',
   'syntheticRunError',
+  // Server-derived from `consentText` (never saved).
+  'consentTextHash',
 ])
 
 export const PROMPT_FIELDS: Record<SyntheticPromptKind, 'syntheticSystemPrompt' | 'syntheticChoicePrompt' | 'syntheticDecisionPrompt' | 'syntheticQuestionnairePrompt'> = {

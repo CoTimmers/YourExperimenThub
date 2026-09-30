@@ -61,6 +61,10 @@ export const MAX_USER_IDS_LENGTH = 500_000;
 export const MINE_PAGE_LIMIT = 50;
 /** Questions of the end-of-study questionnaire (`experiment.questions`). */
 export const MAX_QUESTIONS = 1_000;
+/** The informed-consent text of a study (`experiment.consentText`, plain text). */
+export const MAX_CONSENT_TEXT_LENGTH = 20_000;
+/** SHA-256 of a consent text as the participant payload carries it (64 lowercase hex characters). */
+export const CONSENT_TEXT_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 /**
  * Body limit of `PUT …/database` (API-CONTRACT.md "Saving a study"). Sized for
@@ -112,6 +116,13 @@ export const RESEARCH_ERROR_CODES = {
   // `POST …/assignment`: the study row is locked by a long save (a large
   // import) right now (503 with Retry-After); retry the same join.
   studyBusy: 'STUDY_BUSY',
+  // `POST …/assignment`: the study has a consent text and this first join did
+  // not carry the participant's agreement (`consentTextHash`) (409): show the
+  // consent step. Nothing is written.
+  consentRequired: 'CONSENT_REQUIRED',
+  // `POST …/assignment`: the agreed consent text is not the study's current
+  // one (409): reload the study and ask again. Nothing is written.
+  consentChanged: 'CONSENT_CHANGED',
 } as const;
 
 /**
@@ -276,6 +287,9 @@ export const ExperimentDraftSchema = z.object({
   trainingVideoSelection: z.enum(['random', 'predefined']).default('random'),
   trainingVideoIds: z.string().max(100_000).default(''),
   participantInstructions: z.string().max(10_000).default(''),
+  // Informed consent (plain text; "" = no consent step), shown to every
+  // participant before they join; locked once data collection started.
+  consentText: z.string().max(MAX_CONSENT_TEXT_LENGTH).default(''),
   datasetMode: z.enum(DATASET_MODES),
   datasetName: z.string().max(300).default(''),
   // Raw researcher imports. Omitted on a PUT of an existing experiment: the
@@ -679,12 +693,15 @@ export const ParticipantInteractionSchema = z.object({
 // Contract C12: the participant id is derived by the server. `externalId` is
 // a recruitment-platform id (open code), or, in manual assignment mode, the
 // imported participant id to claim. This is the only request that writes the
-// participant row's profile/contactAgain; omitted, they keep the stored values
-// on a re-join.
+// participant row's profile; omitted, it keeps the stored value on a re-join.
+// The contact consent is the account's (snapshotted at the first join), never
+// part of the request. `consentTextHash` is the participant's agreement to the
+// study's consent text: the `consentTextHash` of the study payload they read,
+// required by the first join of a study that has a consent text.
 export const ParticipantAssignmentSchema = z.object({
   externalId: z.string().trim().min(1).max(MAX_EXTERNAL_ID_LENGTH).optional(),
   profile: z.string().max(5_000).optional(),
-  contactAgain: z.boolean().optional(),
+  consentTextHash: z.string().regex(CONSENT_TEXT_HASH_PATTERN, 'Expected the consent text hash of the study payload').optional(),
 }).strict();
 
 export const QuestionnaireSubmissionSchema = z.object({

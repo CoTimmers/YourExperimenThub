@@ -79,6 +79,17 @@ export interface ExperimentDraft {
   trainingVideoSelection: TrainingVideoSelection
   trainingVideoIds: string
   participantInstructions: string
+  /**
+   * Informed consent (plain text, the researcher's): participants agree to it
+   * before they join; empty = no consent step. Locked once data collection
+   * started (contract C14).
+   */
+  consentText: string
+  /**
+   * Read-only (server-derived, never saved): the SHA-256 of `consentText` a
+   * participant's first join sends back as their agreement; empty without one.
+   */
+  consentTextHash: string
   datasetMode: DatasetMode
   datasetName: string
   videoIds: string
@@ -234,6 +245,10 @@ export interface ExperimentUserRow {
   algorithmId: string
   assignmentSource: AlgorithmAssignmentSource
   joinedAt: string
+  /** Server rows only: when the participant agreed to the consent text (ISO; '' without consent, and in shared datasets). */
+  consentedAt?: string
+  /** Server rows only: the SHA-256 of the consent text they agreed to ('' without consent). */
+  consentTextHash?: string
   /** Server rows only: distinct videos the participant reported unavailable (owner and shared tables, exports). */
   skippedVideoCount?: number
 }

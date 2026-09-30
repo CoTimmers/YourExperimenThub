@@ -31,7 +31,8 @@ at http://localhost:3001.
   invitation-token capture (`/participant/invite#<token>`).
 - `src/pages/` contains route-level screens. Large screens are thin route
   components over a folder of their parts:
-  - `ExperimentPage.tsx` (phase router) + `pages/experiment/` — players,
+  - `ExperimentPage.tsx` (phase router) + `pages/experiment/` — the consent
+    step (`ConsentStep`: informed consent before the first join), players,
     instructions, warmup, training, questionnaire, one external sequence
     view for long and short formats, the platform shorts view and the
     end-of-list screen (`NoPlayableVideosLeft`: the video phase ends only once
@@ -40,7 +41,11 @@ at http://localhost:3001.
     — one component per builder step, the Python method editor, prompt
     editor, published-algorithm catalog, and dialogs;
   - `ResearcherDashboardPage.tsx` + `pages/dashboard/` — experiment table,
-    live synthetic activity, invitations, enrichment, ranking outcomes.
+    live synthetic activity, invitations, enrichment, ranking outcomes;
+  - `PrivacyPage.tsx` (`/privacy`: the notice, its texts in
+    `lib/i18n/privacy/`, lazy per language) and `AccountSettingsPage.tsx`
+    (`/account`: contact consent, "Download my data", account deletion;
+    constants in `lib/accountContract.ts`, drift-tested).
 - `src/components/` contains reusable interface elements, including the
   `DatabaseViewer` shared by the dashboard and public datasets.
 - `src/api/client.ts` owns authentication-aware HTTP behavior (in-memory access

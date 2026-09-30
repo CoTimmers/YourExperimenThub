@@ -93,6 +93,8 @@ async function registerUser(label, accountType) {
     email: `e2e-${label}-${uniq}@example.com`,
     password: 'e2e-password-123',
     accountType,
+    // The registration form's required "I have read the privacy notice" box.
+    privacyNoticeAcknowledged: true,
     // Participants register with credentials only; the server names them.
     ...(accountType === 'researcher' ? { handle: `e2e${label}${uniq}`.slice(0, 30), displayName: `E2E ${label}` } : {}),
   };

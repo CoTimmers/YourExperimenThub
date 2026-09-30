@@ -642,7 +642,8 @@ export const api = {
   post: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('POST', path, body, options),
   patch: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('PATCH', path, body, options),
   put: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('PUT', path, body, options),
-  del: <T = void>(path: string, options?: RequestOptions) => request<T>('DELETE', path, undefined, options),
+  /** DELETE; a JSON `body` only where the contract asks for one (`DELETE /account`: the password). */
+  del: <T = void>(path: string, options?: RequestOptions, body?: unknown) => request<T>('DELETE', path, body, options),
   upload,
   download,
 }

@@ -39,7 +39,7 @@ const YT2 = 'M7lc1UVf-VE'
 const PARTICIPANT_ID = 'p-0123456789abcdef0123'
 
 function user(accountType: 'participant' | 'researcher'): User {
-  return { id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000', accountType, createdAt: 'x' }
+  return { id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000', accountType, createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
 }
 
 function auth(current: User | null): AuthContextValue {
@@ -51,7 +51,8 @@ function auth(current: User | null): AuthContextValue {
     register: vi.fn(),
     logout: vi.fn(),
     refreshUser: vi.fn(),
-    setAccountProfile: vi.fn(),
+    updateUser: vi.fn(),
+    forgetDeletedAccount: vi.fn(),
   }
 }
 
@@ -64,7 +65,7 @@ function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     experimentPurpose: 'recommender',
     trainingVideoSelection: 'random',
     trainingVideoIds: '',
-    participantInstructions: '',
+    participantInstructions: '', consentText: '', consentTextHash: '',
     datasetMode: 'videoIds',
     datasetName: 'set',
     videoIds: `${YT1} | First video\n${YT2} | Second video`,
@@ -245,7 +246,7 @@ describe('ExperimentPage — participant join and resume (contract C12)', () => 
   it('joins with the PROLIFIC_PID of the link and ranks with server-chosen candidates', async () => {
     vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined({}, { externalId: 'PRO-42' }))
     await renderAt('/experiment/RECO-1?PROLIFIC_PID=PRO-42', user('participant'))
-    expect(vi.mocked(endpoints.assignResearchExperimentParticipant).mock.calls[0]).toEqual(['exp-1', { externalId: 'PRO-42', contactAgain: false }])
+    expect(vi.mocked(endpoints.assignResearchExperimentParticipant).mock.calls[0]).toEqual(['exp-1', { externalId: 'PRO-42' }])
     expect(vi.mocked(endpoints.rankResearchExperiment).mock.calls[0]![1]).toEqual({ participantId: PARTICIPANT_ID, limit: 2 })
     // The server slate orders the list; the impression carries its slateId.
     const titles = Array.from(container!.querySelectorAll('.external-row strong')).map((node) => node.textContent)
@@ -328,7 +329,7 @@ describe('ExperimentPage — participant join and resume (contract C12)', () => 
     const assign = vi.mocked(endpoints.assignResearchExperimentParticipant)
     assign.mockRejectedValueOnce(new ApiError(400, 'VALIDATION', 'Enter the participant identifier the research team gave you'))
     await renderAt('/experiment/RECO-1', user('participant'))
-    expect(assign.mock.calls[0]).toEqual(['exp-1', { contactAgain: false }])
+    expect(assign.mock.calls[0]).toEqual(['exp-1', {}])
     expect(text()).toContain('Participant ID')
 
     assign.mockRejectedValueOnce(new ApiError(404, 'NOT_FOUND', 'Unknown participant identifier'))
@@ -336,14 +337,14 @@ describe('ExperimentPage — participant join and resume (contract C12)', () => 
     await act(async () => setInputValue(input, 'P-9'))
     await act(async () => container!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     await settle()
-    expect(assign.mock.calls[1]).toEqual(['exp-1', { externalId: 'P-9', contactAgain: false }])
+    expect(assign.mock.calls[1]).toEqual(['exp-1', { externalId: 'P-9' }])
     expect(text()).toContain('not part of the study')
 
     assign.mockResolvedValueOnce(joined({}, { participantId: 'P-1', externalId: 'P-1', assignmentSource: 'manual' }))
     await act(async () => setInputValue(container!.querySelector<HTMLInputElement>('input')!, 'P-1'))
     await act(async () => container!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     await settle()
-    expect(assign.mock.calls[2]).toEqual(['exp-1', { externalId: 'P-1', contactAgain: false }])
+    expect(assign.mock.calls[2]).toEqual(['exp-1', { externalId: 'P-1' }])
     expect(vi.mocked(endpoints.rankResearchExperiment).mock.calls[0]![1]).toEqual({ participantId: 'P-1', limit: 2 })
   })
 })
@@ -654,5 +655,91 @@ describe('ExperimentPage — owner preview keeps a clearly labelled fallback', (
     expect(container!.querySelector('.external-title')?.textContent).toBe('First video')
     // A single preview banner (the study's preview bar), no second layout banner.
     expect(container!.querySelectorAll('.study-preview-bar')).toHaveLength(1)
+  })
+})
+
+describe('ExperimentPage — informed consent before the first join', () => {
+  const CONSENT = 'Étude menée par le laboratoire Exemple.\nVos réponses servent uniquement à la recherche.'
+  const HASH = 'a'.repeat(64)
+  const consentStudy = (overrides: Partial<ExperimentDraft> = {}) =>
+    payload({ participantLanguage: 'fr', consentText: CONSENT, consentTextHash: HASH, ...overrides })
+
+  function checkbox(): HTMLInputElement {
+    return container!.querySelector<HTMLInputElement>('.study-consent__agree input')!
+  }
+  function button(label: string): HTMLButtonElement {
+    return Array.from(container!.querySelectorAll('button')).find((node) => node.textContent === label)!
+  }
+
+  it('shows the researcher\'s text in the study language and joins only after "I agree"', async () => {
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(consentStudy())
+    const assign = vi.mocked(endpoints.assignResearchExperimentParticipant)
+    assign.mockRejectedValueOnce(new ApiError(409, 'CONSENT_REQUIRED', 'This study asks for your consent before you take part.'))
+    assign.mockResolvedValue(joined())
+    await renderAt('/experiment/RECO-1', user('participant'))
+
+    expect(text()).toContain('Informations sur l’étude et consentement')
+    expect(container!.querySelector('.study-consent__text')?.textContent).toBe(CONSENT)
+    expect(container!.querySelector('a[href="/privacy?lang=fr"]')?.textContent).toBe('politique de confidentialité')
+    // Nothing is recorded or ranked before the agreement.
+    expect(endpoints.rankResearchExperiment).not.toHaveBeenCalled()
+    expect(endpoints.appendResearchExperimentInteraction).not.toHaveBeenCalled()
+    const agree = button('Accepter et continuer')
+    expect(agree.disabled).toBe(true)
+    await act(async () => checkbox().click())
+    expect(agree.disabled).toBe(false)
+    await act(async () => agree.click())
+    await settle()
+
+    expect(assign.mock.calls).toEqual([['exp-1', {}], ['exp-1', { consentTextHash: HASH }]])
+    expect(endpoints.rankResearchExperiment).toHaveBeenCalled()
+    expect(text()).not.toContain('Informations sur l’étude et consentement')
+  })
+
+  it('leaves without storing anything when the participant declines, and lets them read again', async () => {
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(consentStudy())
+    const assign = vi.mocked(endpoints.assignResearchExperimentParticipant)
+    assign.mockRejectedValue(new ApiError(409, 'CONSENT_REQUIRED', 'consent'))
+    await renderAt('/experiment/RECO-1', user('participant'))
+    await act(async () => button('Je ne souhaite pas participer').click())
+    await settle()
+
+    expect(text()).toContain('Vous avez choisi de ne pas participer')
+    expect(text()).toContain('Rien vous concernant n’a été enregistré pour cette étude.')
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(endpoints.appendResearchExperimentInteraction).not.toHaveBeenCalled()
+    expect(Object.keys(localStorage).filter((key) => key.startsWith('yeh.research.'))).toEqual([])
+    await act(async () => button('Relire les informations').click())
+    expect(text()).toContain('Informations sur l’étude et consentement')
+  })
+
+  it('reloads the study and asks again when the text changed meanwhile', async () => {
+    const study = vi.mocked(endpoints.getResearchExperimentByCode)
+    study.mockResolvedValueOnce(consentStudy())
+    study.mockResolvedValue(consentStudy({ consentText: `${CONSENT}\nVersion 2`, consentTextHash: 'b'.repeat(64) }))
+    const assign = vi.mocked(endpoints.assignResearchExperimentParticipant)
+    // The server's view: version 1 was replaced by version 2 before the participant agreed.
+    assign.mockImplementation(async (_id, body) => {
+      if (body?.consentTextHash === 'b'.repeat(64)) return joined()
+      if (body?.consentTextHash === HASH) throw new ApiError(409, 'CONSENT_CHANGED', 'changed')
+      throw new ApiError(409, 'CONSENT_REQUIRED', 'consent')
+    })
+    await renderAt('/experiment/RECO-1', user('participant'))
+    await act(async () => checkbox().click())
+    await act(async () => button('Accepter et continuer').click())
+    await settle()
+
+    expect(study.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(text()).toContain('Les informations sur l’étude ont été mises à jour.')
+    expect(container!.querySelector('.study-consent__text')?.textContent).toContain('Version 2')
+    // The earlier agreement is not reused for the new text.
+    expect(checkbox().checked).toBe(false)
+    await act(async () => checkbox().click())
+    await act(async () => button('Accepter et continuer').click())
+    await settle()
+    expect(assign.mock.calls.at(-1)).toEqual(['exp-1', { consentTextHash: 'b'.repeat(64) }])
+    // The agreement to the old text was sent once, never again.
+    expect(assign.mock.calls.filter(([, body]) => body?.consentTextHash === HASH)).toHaveLength(1)
+    expect(endpoints.rankResearchExperiment).toHaveBeenCalled()
   })
 })

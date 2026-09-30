@@ -69,7 +69,7 @@ describe('denormalized state under concurrent requests', () => {
       method: 'POST',
       url: `/api/v1/research/experiments/${draft.id}/assignment`,
       headers: participant.headers,
-      payload: { externalId: `panel-${index % participants.length}`, profile: '', contactAgain: false },
+      payload: { externalId: `panel-${index % participants.length}`, profile: '' },
     })));
     expect(responses.map((response) => response.statusCode)).toEqual(Array(16).fill(200));
     const experiment = await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } });

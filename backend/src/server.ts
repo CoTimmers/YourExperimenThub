@@ -3,6 +3,7 @@ import { config, isTest } from './config.js';
 import { prisma } from './lib/prisma.js';
 import { storage } from './lib/storage.js';
 import { viewCounts } from './modules/videos/view-counts.js';
+import { startAccountDeletionSupervisor } from './modules/account/deletion.js';
 import { startResearchVideoEnrichmentWorker } from './modules/research/enrichment.js';
 import { startEnvironmentRefreshWorker } from './modules/research/environments.js';
 import { waitForInvitationDeliveries } from './modules/research/invitations.js';
@@ -20,6 +21,9 @@ const syntheticRuns = isTest ? null : startSyntheticRunSupervisor(app.log);
 // Mirrors executor build states for environments nobody is polling (the
 // dashboard refreshes the ones it shows); a no-op without EXECUTOR_URL.
 const environmentRefresh = isTest ? null : startEnvironmentRefreshWorker(app.log);
+// Finishes account deletions a crash or a failed step interrupted (the
+// accounts are already locked out); idempotent, safe on N replicas.
+const accountDeletions = isTest ? null : startAccountDeletionSupervisor(app.log);
 
 // Retention: view-dedup rows only matter within their 6 h bucket, and expired
 // refresh-token rows no longer contribute to rotation/reuse detection. Run at
@@ -77,6 +81,7 @@ const shutdown = async (signal: string) => {
     viewCounts.stop();
     syntheticRuns?.stop();
     environmentRefresh?.stop();
+    accountDeletions?.stop();
     // Let an in-flight enrichment batch release or persist its claimed rows
     // before the database connection goes away.
     await videoEnrichment?.stop();

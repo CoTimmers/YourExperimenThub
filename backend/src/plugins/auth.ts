@@ -67,9 +67,10 @@ async function authenticatedUser(token: string): Promise<AuthUser | null> {
   if (!claims) return null;
   const user = await prisma.user.findUnique({
     where: { id: claims.id },
-    select: { id: true, handle: true, accountType: true, authVersion: true },
+    select: { id: true, handle: true, accountType: true, authVersion: true, deletionRequestedAt: true },
   });
-  if (!user || user.authVersion !== claims.authVersion) return null;
+  // A deletion bumps authVersion too; the flag also covers a token minted in between.
+  if (!user || user.authVersion !== claims.authVersion || user.deletionRequestedAt) return null;
   return {
     id: user.id,
     handle: user.handle,

@@ -202,6 +202,47 @@ export async function abortActiveSyntheticRuns(reason: string, logger?: FastifyB
   await Promise.allSettled(runs.map(([, run]) => run.done));
 }
 
+/** How long `cancelSyntheticRun` waits for a runner of this process to unwind. */
+const CANCEL_WAIT_MS = 10_000;
+
+/**
+ * Stops the queued/running synthetic run of one experiment (its owner is
+ * deleting their account): the run is marked failed with `reason` whoever
+ * holds its lease — a runner on another replica sees the lease gone at its
+ * next heartbeat and stops — and a runner in this process is aborted and
+ * awaited (bounded). Returns true when a run was active.
+ */
+export async function cancelSyntheticRun(experimentId: string, reason: string, logger?: FastifyBaseLogger): Promise<boolean> {
+  const row = await prisma.researchExperiment.findUnique({
+    where: { id: experimentId },
+    select: { syntheticRunStatus: true, syntheticRunLeaseId: true, syntheticRunCompleted: true },
+  });
+  const active = row !== null && (ACTIVE_STATUSES as readonly string[]).includes(row.syntheticRunStatus);
+  if (row && active) {
+    const finished = await finishSyntheticRun({ experimentId, leaseId: row.syntheticRunLeaseId }, {
+      status: 'failed',
+      completed: row.syntheticRunCompleted,
+      error: reason,
+    });
+    if (finished) await failRunningCallRows(experimentId, reason);
+  }
+  const local = activeRuns.get(experimentId);
+  if (local) {
+    local.controller.abort(new DOMException(reason, 'AbortError'));
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      local.done.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, CANCEL_WAIT_MS);
+        timer.unref();
+      }),
+    ]);
+    clearTimeout(timer);
+    logger?.info({ experimentId }, 'synthetic run cancelled');
+  }
+  return active;
+}
+
 async function currentCompleted(experimentId: string): Promise<number> {
   const row = await prisma.researchExperiment.findUnique({
     where: { id: experimentId },

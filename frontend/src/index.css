@@ -410,6 +410,26 @@ fieldset.field {
   width: 100%;
 }
 
+/* Every page ends with the privacy notice link (Layout's SiteFooter). */
+.site-footer {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 40px;
+  padding: 16px 0 4px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.site-footer a {
+  color: var(--text-2);
+}
+
+.site-footer a:hover,
+.site-footer a:focus-visible {
+  color: var(--text);
+}
+
 @media (max-width: 640px) {
   .app-main {
     padding: 16px 12px;

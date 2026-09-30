@@ -5,7 +5,8 @@
 //   capabilities -> registration-options -> register -> login -> upload mp4
 //   -> fetch video -> Range-stream (206) -> comment -> like -> subscribe
 //   (from a 2nd user) -> view counting ({ counted }) -> search -> refresh
-//   (HttpOnly cookie + CSRF header) -> logout.
+//   (HttpOnly cookie + CSRF header) -> logout -> personal-data export and
+//   account deletion of the 2nd user (password re-check, counters follow).
 //
 // Video uploads are off unless the server sets VIDEO_UPLOADS_ENABLED=true.
 // On such a server the script checks that an upload is refused (403
@@ -25,7 +26,7 @@
 //
 // Prints PASS/FAIL per step and exits non-zero on any failure.
 // Note: nginx rate-limits /api/v1/auth/ globally (10 req/min/IP, burst 5); this
-// script makes 7 auth calls per run, so authApi() waits out a 429 and retries
+// script makes 9 auth calls per run, so authApi() waits out a 429 and retries
 // instead of failing a legitimate run.
 //
 // Session contract exercised here (API-CONTRACT.md "Auth"): the refresh token
@@ -144,7 +145,8 @@ async function registerUser(label, accountType = 'researcher') {
     displayName: `Smoke ${label} ${rand}`,
     accountType,
   };
-  const body = { ...user };
+  // The registration form's required "I have read the privacy notice" box.
+  const body = { ...user, privacyNoticeAcknowledged: true };
   if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
   const { res, json, setCookies } = await authApi('POST', '/api/v1/auth/register', { body });
   expectStatus(res, json, 201, 'register');
@@ -189,6 +191,11 @@ async function main() {
     const { res, json } = await api('GET', '/api/v1/capabilities');
     expectStatus(res, json, 200, 'capabilities');
     assert(typeof json?.videoUploads === 'boolean', `capabilities: videoUploads must be a boolean, got ${JSON.stringify(json)}`);
+    const privacy = json?.privacy;
+    assert(
+      privacy && ['operatorName', 'contactEmail', 'policyUrl'].every((key) => typeof privacy[key] === 'string'),
+      `capabilities: privacy must name the operator fields (strings), got ${JSON.stringify(privacy)}`,
+    );
     if (EXPECT_VIDEO_UPLOADS === 'true' || EXPECT_VIDEO_UPLOADS === 'false') {
       assert(
         String(json.videoUploads) === EXPECT_VIDEO_UPLOADS,
@@ -297,6 +304,14 @@ async function main() {
     });
   }
 
+  await step('registration without the privacy notice box is refused (400)', async () => {
+    const { res, json } = await authApi('POST', '/api/v1/auth/register', {
+      body: { accountType: 'participant', email: `smoke_noprivacy_${uniq}@example.com`, password: 'password123!' },
+    });
+    expectStatus(res, json, 400, 'register without privacyNoticeAcknowledged');
+    assert(/privacy/i.test(json?.error?.message ?? ''), `expected a privacy-notice message, got ${json?.error?.message}`);
+  });
+
   const bob = await step('register user 2 (subscriber)', () => registerUser('b'));
 
   await step("subscribe user 2 to user 1's channel", async () => {
@@ -371,6 +386,35 @@ async function main() {
       headers: SESSION_HEADERS,
     });
     expectStatus(again.res, again.json, 401, 'refresh after logout');
+  });
+
+  // --- Personal data (API-CONTRACT.md "Account") ---------------------------
+  await step('user 2 downloads their personal data (JSON attachment, no secrets)', async () => {
+    const res = await fetch(`${BASE_URL}/api/v1/account/export`, { headers: { authorization: `Bearer ${bob.token}` } });
+    const text = await res.text();
+    assert(res.status === 200, `export: expected 200, got ${res.status} ${text.slice(0, 200)}`);
+    assert(/^attachment; filename="personal-data-\d{4}-\d{2}-\d{2}\.json"$/.test(res.headers.get('content-disposition') ?? ''),
+      `export: unexpected content-disposition ${res.headers.get('content-disposition')}`);
+    const data = JSON.parse(text);
+    assert(data.format === 'yourexperimenthub-personal-data' && data.account?.email === bob.email, 'export: wrong document or account');
+    assert(data.subscriptions?.some((item) => item.channelHandle === alice.handle), 'export: the subscription to user 1 is missing');
+    assert(!/passwordHash|tokenHash|\$2[aby]\$/.test(text), 'export: a password or token hash leaked');
+  });
+
+  await step('user 2 deletes their account: wrong password 403, then 204; the subscriber count follows', async () => {
+    const wrong = await api('DELETE', '/api/v1/account', { token: bob.token, body: { password: 'not-my-password' } });
+    expectStatus(wrong.res, wrong.json, 403, 'delete with a wrong password');
+    assert(wrong.json?.error?.code === 'INVALID_PASSWORD', `expected INVALID_PASSWORD, got ${wrong.json?.error?.code}`);
+    const before = await api('GET', `/api/v1/channels/${alice.handle}`);
+    const deleted = await api('DELETE', '/api/v1/account', { token: bob.token, body: { password: bob.password } });
+    expectStatus(deleted.res, deleted.json, 204, 'delete account');
+    const after = await api('GET', `/api/v1/channels/${alice.handle}`);
+    assert(after.json?.channel?.subscriberCount === before.json?.channel?.subscriberCount - 1,
+      `subscriberCount: expected ${before.json?.channel?.subscriberCount - 1}, got ${after.json?.channel?.subscriberCount}`);
+    const me = await api('GET', '/api/v1/auth/me', { token: bob.token });
+    expectStatus(me.res, me.json, 401, 'the deleted account\'s access token');
+    const login = await authApi('POST', '/api/v1/auth/login', { body: { email: bob.email, password: bob.password } });
+    expectStatus(login.res, login.json, 401, 'login of the deleted account');
   });
 }
 

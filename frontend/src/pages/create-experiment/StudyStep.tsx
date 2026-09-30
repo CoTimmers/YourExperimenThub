@@ -21,6 +21,8 @@ interface StudyStepProps {
   setVideoFormat: Dispatch<SetStateAction<VideoFormat>>
   participantInstructions: string
   setParticipantInstructions: Dispatch<SetStateAction<string>>
+  consentText: string
+  setConsentText: Dispatch<SetStateAction<string>>
   participantLanguage: ParticipantLanguage
   setParticipantLanguage: Dispatch<SetStateAction<ParticipantLanguage>>
   /** Data collection started: the study purpose can no longer change (contract C14). */
@@ -37,6 +39,8 @@ export default function StudyStep({
   setVideoFormat,
   participantInstructions,
   setParticipantInstructions,
+  consentText,
+  setConsentText,
   participantLanguage,
   setParticipantLanguage,
   structureLocked,
@@ -117,8 +121,29 @@ export default function StudyStep({
           maxLength={EXPERIMENT_LIMITS.participantInstructionsMaxLength}
           value={participantInstructions}
           onChange={(event) => setParticipantInstructions(event.currentTarget.value)}
-          placeholder="Add consent reminders, study-specific tasks, or other instructions shown before the first video."
+          placeholder="Add study-specific tasks or other instructions shown before the first video."
         />
+      </div>
+      <div className="field" style={{ marginTop: 16 }}>
+        <label htmlFor="consent-text">Informed consent (optional)</label>
+        <textarea
+          id="consent-text"
+          className="input"
+          rows={8}
+          maxLength={EXPERIMENT_LIMITS.consentTextMaxLength}
+          value={consentText}
+          disabled={structureLocked}
+          aria-describedby="consent-text-help"
+          onChange={(event) => setConsentText(event.currentTarget.value)}
+          placeholder="Who runs the study and why, what participants do, what data is collected and how it is used, stored and shared, that taking part is voluntary and how to withdraw, and whom to contact."
+        />
+        <span id="consent-text-help" className="muted">
+          Shown as plain text before a participant joins; they must tick “I agree” to take part, and declining records nothing.
+          Each participant row keeps when they agreed and which text ({consentText.length.toLocaleString()} / {EXPERIMENT_LIMITS.consentTextMaxLength.toLocaleString()} characters).
+          Write it in the participant language; the surrounding buttons follow that language.
+          {structureLocked ? ' Locked: participants have already agreed to this text.' : ' Once the first participant joins, the text can no longer change.'}
+          {' '}Leave it empty for no consent step.
+        </span>
       </div>
     </section>
   )

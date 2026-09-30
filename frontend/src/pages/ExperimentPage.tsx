@@ -46,6 +46,7 @@ import {
 } from '../lib/studySession.ts'
 import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import HomePage from './HomePage.tsx'
+import ConsentStep from './experiment/ConsentStep.tsx'
 import ExternalIdForm from './experiment/ExternalIdForm.tsx'
 import ExternalSequenceView from './experiment/ExternalSequenceView.tsx'
 import FinalQuestionnaire from './experiment/FinalQuestionnaire.tsx'
@@ -120,7 +121,7 @@ function PageSpinner({ label }: { label: string }) {
  */
 export default function ExperimentPage() {
   const { code = '' } = useParams()
-  const { user, accountProfile, ready, logout } = useAuth()
+  const { user, ready, logout } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -200,10 +201,20 @@ export default function ExperimentPage() {
 
   const arms = useMemo(() => (experiment ? configuredArmIds(experiment) : []), [experiment])
   const [previewArm, choosePreviewArm] = usePreviewArm(experiment?.id ?? '', arms)
-  const contactAgain = accountProfile?.contactAgain ?? false
   const externalId = linkExternalId ?? (code && user ? rememberedExternalId(code) : null)
-  const session = useStudySession(participantAccount && !owner ? experiment : null, { preview: false, externalId, contactAgain })
+  const session = useStudySession(participantAccount && !owner ? experiment : null, { preview: false, externalId })
   const assignment = session.assignment
+  // Informed consent (API-CONTRACT.md "Informed consent"): the participant
+  // declined (nothing was stored), or the text changed while they read it —
+  // the study is loaded again and the consent step says so.
+  const [declinedStudy, setDeclinedStudy] = useState<string | null>(null)
+  const [consentChanged, setConsentChanged] = useState(false)
+  const sessionError = session.error
+  useEffect(() => {
+    if (sessionError?.kind !== 'consentChanged') return
+    setConsentChanged(true)
+    setLookupAttempt((value) => value + 1)
+  }, [sessionError])
 
   const participantKey = owner ? 'preview' : assignment?.participantId ?? ''
   const flagKeys = useMemo(
@@ -316,6 +327,31 @@ export default function ExperimentPage() {
   }
 
   if (!owner) {
+    if (declinedStudy === experiment.id) {
+      return wrap(
+        <EmptyState
+          title={t.consent.declinedTitle}
+          message={t.consent.declinedMessage}
+          action={(
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
+              <button type="button" className="btn" onClick={() => setDeclinedStudy(null)}>{t.consent.reconsider}</button>
+              <Link to={withLanguageParam('/participant', language)} className="btn btn-primary">{t.completion.backToStudies}</Link>
+            </div>
+          )}
+        />,
+      )
+    }
+    if (session.status === 'needsConsent') {
+      return wrap(
+        <ConsentStep
+          key={experiment.consentTextHash}
+          experiment={experiment}
+          changed={consentChanged}
+          onAgree={session.acceptConsent}
+          onDecline={() => setDeclinedStudy(experiment.id)}
+        />,
+      )
+    }
     if (session.status === 'needsExternalId') {
       const kind = session.error?.kind
       return wrap(

@@ -12,17 +12,47 @@ export interface PlatformCapabilities {
    * the API answers `403 UPLOADS_DISABLED`; stored videos stay playable.
    */
   videoUploads: boolean
+  /** Who runs this installation, for the privacy notice (`''` when the operator did not say). */
+  privacy: PrivacyOperator
+}
+
+/**
+ * `PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL` and `PRIVACY_POLICY_URL`
+ * (the operator's own full policy, linked from the notice).
+ */
+export interface PrivacyOperator {
+  operatorName: string
+  contactEmail: string
+  policyUrl: string
 }
 
 /** Error code of `POST /videos` on a server with uploads disabled (403). */
 export const UPLOADS_DISABLED_CODE = 'UPLOADS_DISABLED'
 
+export const EMPTY_PRIVACY_OPERATOR: PrivacyOperator = { operatorName: '', contactEmail: '', policyUrl: '' }
+
 /** What the web app assumes until the server answered (or when it could not be reached): nothing optional. */
-export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = { videoUploads: false }
+export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = { videoUploads: false, privacy: EMPTY_PRIVACY_OPERATOR }
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function normalizePrivacyOperator(value: unknown): PrivacyOperator {
+  if (!value || typeof value !== 'object') return EMPTY_PRIVACY_OPERATOR
+  const candidate = value as Partial<Record<keyof PrivacyOperator, unknown>>
+  const policyUrl = text(candidate.policyUrl)
+  return {
+    operatorName: text(candidate.operatorName),
+    contactEmail: text(candidate.contactEmail),
+    // Only a web page is linked (never a javascript: or data: URL).
+    policyUrl: /^https?:\/\//i.test(policyUrl) ? policyUrl : '',
+  }
+}
 
 /** Field by field: anything but an exact `true` reads as unavailable. */
 export function normalizePlatformCapabilities(value: unknown): PlatformCapabilities {
   if (!value || typeof value !== 'object') return DEFAULT_PLATFORM_CAPABILITIES
   const candidate = value as Partial<Record<keyof PlatformCapabilities, unknown>>
-  return { videoUploads: candidate.videoUploads === true }
+  return { videoUploads: candidate.videoUploads === true, privacy: normalizePrivacyOperator(candidate.privacy) }
 }

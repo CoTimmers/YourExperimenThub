@@ -25,6 +25,10 @@ export interface RegisterBody {
   handle?: string;
   displayName?: string;
   researcherSignupCode?: string;
+  /** The required "I have read the privacy notice" box (`true`). */
+  privacyNoticeAcknowledged?: boolean;
+  /** Participants only: "may contact me again for future studies". */
+  contactAgain?: boolean;
 }
 
 /** A valid registration: researchers get a handle and display name, participants credentials only. */
@@ -35,6 +39,7 @@ export function registerBody(overrides: Partial<RegisterBody> = {}): RegisterBod
     email: `${suffix}@example.test`,
     password: 'password123',
     accountType,
+    privacyNoticeAcknowledged: true,
     ...(accountType === 'researcher' ? { handle: `h_${suffix}`, displayName: `User ${suffix}` } : {}),
     ...overrides,
   };

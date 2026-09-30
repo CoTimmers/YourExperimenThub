@@ -31,6 +31,9 @@ CREATE TYPE "ParticipantLanguage" AS ENUM ('en', 'fr', 'nl', 'de');
 CREATE TYPE "AccountType" AS ENUM ('researcher', 'participant');
 
 -- CreateEnum
+CREATE TYPE "DeletionChoice" AS ENUM ('withdraw', 'anonymize');
+
+-- CreateEnum
 CREATE TYPE "VideoVisibility" AS ENUM ('public', 'unlisted', 'private');
 
 -- CreateEnum
@@ -104,6 +107,11 @@ CREATE TABLE "User" (
     "storageUsedBytes" BIGINT NOT NULL DEFAULT 0,
     "subscriberCount" INTEGER NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "contactAgain" BOOLEAN NOT NULL DEFAULT false,
+    "contactAgainUpdatedAt" TIMESTAMP(3),
+    "privacyNoticeAcknowledgedAt" TIMESTAMP(3),
+    "deletionRequestedAt" TIMESTAMP(3),
+    "deletionChoice" "DeletionChoice",
 
     CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );
@@ -246,6 +254,7 @@ CREATE TABLE "ResearchExperiment" (
     "trainingVideoSelection" "TrainingVideoSelection" NOT NULL DEFAULT 'random',
     "trainingVideoIds" TEXT NOT NULL DEFAULT '',
     "participantInstructions" TEXT NOT NULL DEFAULT '',
+    "consentText" TEXT NOT NULL DEFAULT '',
     "datasetMode" "DatasetMode" NOT NULL,
     "datasetName" TEXT NOT NULL,
     "videoIds" TEXT NOT NULL DEFAULT '',
@@ -368,6 +377,8 @@ CREATE TABLE "ResearchExperimentUser" (
     "algorithmId" TEXT NOT NULL,
     "assignmentSource" TEXT NOT NULL,
     "joinedAt" TEXT NOT NULL,
+    "consentedAt" TIMESTAMP(3),
+    "consentTextHash" TEXT NOT NULL DEFAULT '',
 
     CONSTRAINT "ResearchExperimentUser_pkey" PRIMARY KEY ("experimentId","participantId")
 );
@@ -531,6 +542,9 @@ CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
 CREATE UNIQUE INDEX "User_handle_key" ON "User"("handle");
 
 -- CreateIndex
+CREATE INDEX "User_deletionRequestedAt_idx" ON "User"("deletionRequestedAt");
+
+-- CreateIndex
 CREATE INDEX "User_displayName_trgm_idx" ON "User" USING GIN ("displayName" gin_trgm_ops);
 
 -- CreateIndex
@@ -591,6 +605,9 @@ CREATE INDEX "Comment_videoId_parentId_likeCount_idx" ON "Comment"("videoId", "p
 CREATE INDEX "Comment_parentId_createdAt_idx" ON "Comment"("parentId", "createdAt");
 
 -- CreateIndex
+CREATE INDEX "Comment_authorId_createdAt_idx" ON "Comment"("authorId", "createdAt");
+
+-- CreateIndex
 CREATE INDEX "CommentLike_commentId_idx" ON "CommentLike"("commentId");
 
 -- CreateIndex
@@ -621,6 +638,9 @@ CREATE INDEX "ResearchExperimentInvitation_experimentId_sentAt_idx" ON "Research
 CREATE INDEX "ResearchExperimentInvitation_acceptedByUserId_idx" ON "ResearchExperimentInvitation"("acceptedByUserId");
 
 -- CreateIndex
+CREATE INDEX "ResearchExperimentInvitation_email_idx" ON "ResearchExperimentInvitation"("email");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "ResearchExperimentInvitation_experimentId_email_key" ON "ResearchExperimentInvitation"("experimentId", "email");
 
 -- CreateIndex
@@ -634,6 +654,9 @@ CREATE INDEX "ResearchExperimentVideo_enrichmentStatus_enrichmentClaimedA_idx" O
 
 -- CreateIndex
 CREATE INDEX "ResearchExperimentUser_experimentId_algorithmId_idx" ON "ResearchExperimentUser"("experimentId", "algorithmId");
+
+-- CreateIndex
+CREATE INDEX "ResearchExperimentUser_accountId_idx" ON "ResearchExperimentUser"("accountId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ResearchExperimentUser_experimentId_accountId_key" ON "ResearchExperimentUser"("experimentId", "accountId");
@@ -826,6 +849,14 @@ ALTER TABLE "ResearchExperiment"
   ADD CONSTRAINT "ResearchExperiment_postFilterMethods_array" CHECK (jsonb_typeof("postFilterMethods") = 'array'),
   ADD CONSTRAINT "ResearchExperiment_feedbackTypes_array" CHECK (jsonb_typeof("feedbackTypes") = 'array'),
   ADD CONSTRAINT "ResearchExperiment_questions_array" CHECK (jsonb_typeof("questions") = 'array');
+
+-- A participant's informed consent: a time together with the SHA-256 (hex) of
+-- the text agreed to, or neither.
+ALTER TABLE "ResearchExperimentUser"
+  ADD CONSTRAINT "ResearchExperimentUser_consent_recorded" CHECK (
+    ("consentedAt" IS NULL AND "consentTextHash" = '')
+    OR ("consentedAt" IS NOT NULL AND "consentTextHash" ~ '^[0-9a-f]{64}$')
+  );
 
 -- "No value" is SQL NULL ("" on the wire), never JSON null.
 ALTER TABLE "ResearchExperimentVideo"

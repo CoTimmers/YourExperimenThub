@@ -101,8 +101,10 @@ export const PROGRESS_DRAIN_TIMEOUT_MS = 1_500
 
 /** Failures the participant fixes by (re)entering a participant identifier. */
 const EXTERNAL_ID_ERRORS: ReadonlySet<StudyJoinErrorKind> = new Set(['externalIdRequired', 'unknownExternalId', 'externalIdTaken'])
+/** Failures the participant resolves on the consent step (a changed text: after the study is reloaded). */
+const CONSENT_ERRORS: ReadonlySet<StudyJoinErrorKind> = new Set(['consentRequired', 'consentChanged'])
 
-export type StudySessionStatus = 'idle' | 'preview' | 'joining' | 'ready' | 'needsExternalId' | 'error'
+export type StudySessionStatus = 'idle' | 'preview' | 'joining' | 'ready' | 'needsConsent' | 'needsExternalId' | 'error'
 
 export interface StudySessionState {
   status: StudySessionStatus
@@ -114,6 +116,13 @@ export interface StudySessionState {
   submitExternalId: (externalId: string) => void
   /** The identifier the participant typed last (kept in the form after a refusal), null when none. */
   typedExternalId: string | null
+  /**
+   * The participant agreed to the consent text of `experiment` (its
+   * `consentTextHash`): the join is attempted again with that agreement. An
+   * agreement only counts for the text it was given to — a study reloaded
+   * with another text asks again.
+   */
+  acceptConsent: (consentTextHash: string) => void
   retry: () => void
   /** Records a progress change this page caused (e.g. the questionnaire was stored). */
   setProgress: (progress: StudyProgress) => void
@@ -127,15 +136,18 @@ export interface StudySessionState {
  */
 export function useStudySession(
   experiment: ExperimentDraft | null,
-  options: { preview: boolean; externalId: string | null; contactAgain: boolean },
+  options: { preview: boolean; externalId: string | null },
 ): StudySessionState {
-  const { preview, externalId, contactAgain } = options
+  const { preview, externalId } = options
   const [assignment, setAssignment] = useState<StudyAssignment | null>(null)
   const [error, setError] = useState<StudyJoinError | null>(null)
   const [status, setStatus] = useState<StudySessionStatus>('idle')
   const [externalIdIgnored, setExternalIdIgnored] = useState(false)
   const [typedExternalId, setTypedExternalId] = useState<string | null>(null)
+  const [agreedConsentHash, setAgreedConsentHash] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  // The agreement is sent only with the text it was given to.
+  const consentTextHash = experiment && agreedConsentHash && agreedConsentHash === experiment.consentTextHash ? agreedConsentHash : null
 
   useEffect(() => {
     if (!experiment) {
@@ -167,7 +179,7 @@ export function useStudySession(
           return cached
         }
       }
-      return ensureStudyJoin(experiment, { externalId: typedExternalId ?? externalId, contactAgain })
+      return ensureStudyJoin(experiment, { externalId: typedExternalId ?? externalId, consentTextHash })
     }
     run()
       .then((result) => {
@@ -184,15 +196,23 @@ export function useStudySession(
         })
         setAssignment(null)
         setError(joinError)
-        setStatus(EXTERNAL_ID_ERRORS.has(joinError.kind) ? 'needsExternalId' : 'error')
+        // The agreement named a text the study no longer has: never send it again.
+        if (joinError.kind === 'consentChanged') setAgreedConsentHash(null)
+        setStatus(
+          CONSENT_ERRORS.has(joinError.kind) ? 'needsConsent' : EXTERNAL_ID_ERRORS.has(joinError.kind) ? 'needsExternalId' : 'error',
+        )
       })
     return () => {
       cancelled = true
     }
-  }, [attempt, contactAgain, experiment, externalId, preview, typedExternalId])
+  }, [attempt, consentTextHash, experiment, externalId, preview, typedExternalId])
 
   const submitExternalId = useCallback((value: string) => {
     setTypedExternalId(value.trim())
+    setAttempt((current) => current + 1)
+  }, [])
+  const acceptConsent = useCallback((hash: string) => {
+    setAgreedConsentHash(hash)
     setAttempt((current) => current + 1)
   }, [])
   const retry = useCallback(() => setAttempt((current) => current + 1), [])
@@ -202,7 +222,7 @@ export function useStudySession(
     setAssignment((current) => (current ? { ...current, progress } : current))
   }, [experimentId])
 
-  return { status, assignment, error, externalIdIgnored, submitExternalId, typedExternalId, retry, setProgress }
+  return { status, assignment, error, externalIdIgnored, submitExternalId, typedExternalId, acceptConsent, retry, setProgress }
 }
 
 /* ---------- recording ---------- */

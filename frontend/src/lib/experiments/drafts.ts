@@ -131,6 +131,10 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
     trainingVideoSelection: experiment.trainingVideoSelection === 'predefined' ? 'predefined' : 'random',
     trainingVideoIds: experiment.trainingVideoIds ?? '',
     participantInstructions: experiment.participantInstructions ?? '',
+    consentText: typeof experiment.consentText === 'string' ? experiment.consentText : '',
+    consentTextHash: typeof experiment.consentTextHash === 'string' && /^[0-9a-f]{64}$/.test(experiment.consentTextHash)
+      ? experiment.consentTextHash
+      : '',
     videoIds: experiment.videoIds ?? '',
     interactions: experiment.interactions ?? '',
     metadata: experiment.metadata ?? '',

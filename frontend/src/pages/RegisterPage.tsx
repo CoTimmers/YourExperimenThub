@@ -10,7 +10,7 @@ import type { AccountType } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { isParticipantHandle } from '../lib/accounts.ts'
 import { participantAuthErrorMessage } from '../lib/authErrors.ts'
-import { languageFromSearch, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
+import { languageFromSearch, linkParts, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { redirectTarget } from '../lib/safeRedirect.ts'
 import { AUTH_LIMITS } from '../lib/authLimits.ts'
 
@@ -47,7 +47,11 @@ interface FieldErrors {
   displayName?: string
   password?: string
   signupCode?: string
+  privacy?: string
 }
+
+/** English text of the registration's privacy box (researchers, and participants outside a study link). */
+const PRIVACY_ACKNOWLEDGE_EN = 'I have read the [privacy notice]'
 
 export default function RegisterPage() {
   const { user, ready, register } = useAuth()
@@ -81,6 +85,7 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('')
   const [handle, setHandle] = useState('')
   const [contactAgain, setContactAgain] = useState(false)
+  const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false)
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -117,6 +122,7 @@ export default function RegisterPage() {
   // The study language's texts are on their way (no English flash).
   if (studyLanguage && !studyDictionary) return <ParticipantLoading />
 
+  const privacyText = linkParts(t?.auth.privacyAcknowledge ?? PRIVACY_ACKNOWLEDGE_EN)
   const cleanHandle = handle.trim().replace(/^@/, '').toLowerCase()
   const cleanDisplayName = displayName.trim()
   const cleanSignupCode = signupCode.trim()
@@ -132,6 +138,7 @@ export default function RegisterPage() {
       if (needsCode && !cleanSignupCode) errs.signupCode = 'Enter the researcher access code.'
     }
     if (password.length < AUTH_LIMITS.passwordMinLength) errs.password = t?.auth.passwordTooShort ?? 'Password must be at least 8 characters.'
+    if (!privacyAcknowledged) errs.privacy = t?.auth.privacyRequired ?? 'Please confirm that you have read the privacy notice.'
     setFieldErrors(errs)
     return Object.keys(errs).length === 0
   }
@@ -145,9 +152,11 @@ export default function RegisterPage() {
     try {
       // Participants register with credentials only: the server names the
       // account, so a study identifier never becomes a public name (contract C12).
+      // The contact consent is stored with the account (changed later in the
+      // account settings); the privacy box is required for everyone.
       await register(
         accountType === 'participant'
-          ? { accountType, email: email.trim(), password }
+          ? { accountType, email: email.trim(), password, privacyNoticeAcknowledged: true, contactAgain }
           : {
               accountType,
               email: email.trim(),
@@ -155,8 +164,8 @@ export default function RegisterPage() {
               handle: cleanHandle,
               displayName: cleanDisplayName,
               ...(needsCode ? { researcherSignupCode: cleanSignupCode } : {}),
+              privacyNoticeAcknowledged: true,
             },
-        accountType === 'participant' ? { accountType, contactAgain } : { accountType },
       )
       // AuthContext now has the user — the <Navigate> above takes over.
     } catch (err) {
@@ -261,16 +270,20 @@ export default function RegisterPage() {
               <p className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
                 {t?.auth.participantNote ?? 'Participant accounts need only an email address and a password. If a study gave you a participant or recruitment ID (for example a Prolific ID), the study link passes it on, or the study asks for it.'}
               </p>
-              <label style={{ display: 'flex', gap: 8, alignItems: 'center', color: 'var(--text-2)', marginBottom: 16 }}>
+              <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--text-2)', marginBottom: 4 }}>
                 <input
                   type="checkbox"
                   checked={contactAgain}
                   onChange={(e) => setContactAgain(e.currentTarget.checked)}
                   disabled={submitting}
-                  style={{ accentColor: 'var(--accent)' }}
+                  aria-describedby="reg-contact-hint"
+                  style={{ accentColor: 'var(--accent)', marginTop: 3 }}
                 />
-                {t?.auth.contactAgain ?? 'I can be contacted again for similar experiments'}
+                {t?.auth.contactAgain ?? 'I agree to be contacted again for similar studies'}
               </label>
+              <p id="reg-contact-hint" className="muted" style={{ fontSize: 12, margin: '0 0 16px 24px' }}>
+                {t?.auth.contactAgainHint ?? 'Optional. You can change this at any time in your account settings.'}
+              </p>
             </>
           ) : (
             <>
@@ -373,6 +386,36 @@ export default function RegisterPage() {
               </button>
             </div>
             {fieldErrors.password && <div className="form-error">{fieldErrors.password}</div>}
+          </div>
+
+          <div className="field">
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--text-2)' }}>
+              <input
+                type="checkbox"
+                checked={privacyAcknowledged}
+                onChange={(e) => {
+                  setPrivacyAcknowledged(e.currentTarget.checked)
+                  setFieldErrors((current) => ({ ...current, privacy: undefined }))
+                }}
+                disabled={submitting}
+                aria-invalid={Boolean(fieldErrors.privacy)}
+                aria-describedby={fieldErrors.privacy ? 'reg-privacy-error' : undefined}
+                style={{ accentColor: 'var(--accent)', marginTop: 3 }}
+              />
+              <span>
+                {privacyText.before}
+                <Link
+                  to={withLanguageParam('/privacy', t ? studyLanguage : null)}
+                  target="_blank"
+                  rel="noopener"
+                  style={{ color: 'var(--link)' }}
+                >
+                  {privacyText.link}
+                </Link>
+                {privacyText.after}
+              </span>
+            </label>
+            {fieldErrors.privacy && <div id="reg-privacy-error" className="form-error">{fieldErrors.privacy}</div>}
           </div>
 
           <button

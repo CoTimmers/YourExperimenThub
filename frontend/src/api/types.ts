@@ -34,6 +34,10 @@ export interface User {
   /** Server-authoritative product role. */
   accountType: AccountType
   createdAt: string
+  /** Participants' "may contact me again for future studies" consent (false for researchers); PATCH /account. */
+  contactAgain: boolean
+  /** When `contactAgain` was last chosen (null for researchers). */
+  contactAgainUpdatedAt: string | null
 }
 
 export interface PublishedAlgorithmSummary {

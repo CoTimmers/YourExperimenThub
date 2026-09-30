@@ -37,6 +37,18 @@ export const viewLimit = limit(30, '1 minute', ipKey);
 /** `/auth/*`: per IP — credentials endpoints have no trustworthy user yet. */
 export const authLimit = (max: number) => limit(max, '1 minute', ipKey);
 
+/** `GET /account/export`: a whole personal-data export streams many tables — 5/hour/user. */
+export const accountExportLimit = limit(5, '1 hour');
+
+/** `GET /account/deletion-preview`: counts over the account's rows — 30/min/user. */
+export const accountPreviewLimit = limit(30, '1 minute');
+
+/**
+ * `DELETE /account` re-checks the password: 5/min/user here, and nginx bounds
+ * it per client IP like the other credential endpoints.
+ */
+export const accountDeletionLimit = limit(5, '1 minute');
+
 /**
  * `/media/*`: kept out of the API budget. Seeking issues many Range requests
  * per minute, and a NAT full of viewers must not 429 the JSON API.

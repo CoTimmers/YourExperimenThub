@@ -28,6 +28,14 @@ function randomParticipantHandle(): string {
 
 const RegisterEmailSchema = z.string().trim().toLowerCase().email().max(254);
 const RegisterPasswordSchema = z.string().min(8).max(128);
+/**
+ * The registration form's required "I have read the privacy notice" box
+ * (API-CONTRACT.md "Auth"): anything but `true` is a 400. Its time is stored
+ * with the account.
+ */
+const PrivacyNoticeAcknowledgedSchema = z.literal(true, {
+  errorMap: () => ({ message: 'Confirm that you have read the privacy notice' }),
+});
 
 // Strict per account type: a participant sending a handle or display name
 // (or a researcher access code) is a 400, never silently ignored.
@@ -45,11 +53,16 @@ const RegisterSchema = z.discriminatedUnion('accountType', [
       .refine((handle) => !handle.startsWith(PARTICIPANT_HANDLE_PREFIX), `Handles starting with "${PARTICIPANT_HANDLE_PREFIX}" are reserved`),
     displayName: z.string().trim().min(1).max(50),
     researcherSignupCode: z.string().max(200).optional(),
+    privacyNoticeAcknowledged: PrivacyNoticeAcknowledgedSchema,
   }).strict(),
   z.object({
     accountType: z.literal('participant'),
     email: RegisterEmailSchema,
     password: RegisterPasswordSchema,
+    privacyNoticeAcknowledged: PrivacyNoticeAcknowledgedSchema,
+    // "May contact me again for future studies": the participant's consent,
+    // off unless ticked; changed later in the account settings.
+    contactAgain: z.boolean().default(false),
   }).strict(),
 ]);
 
@@ -96,7 +109,7 @@ function setRefreshCookie(reply: FastifyReply, raw: string) {
   });
 }
 
-function clearRefreshCookie(reply: FastifyReply) {
+export function clearRefreshCookie(reply: FastifyReply) {
   reply.clearCookie(REFRESH_COOKIE, cookieAttributes());
 }
 
@@ -145,6 +158,8 @@ export default async function authRoutes(app: FastifyInstance) {
     });
     if (existing) throw conflict('Email or handle already taken');
     const passwordHash = await bcrypt.hash(body.password, config.BCRYPT_ROUNDS);
+    const registeredAt = new Date();
+    const participant = body.accountType === 'participant' ? body : null;
 
     let user;
     for (let attempt = 1; ; attempt += 1) {
@@ -159,6 +174,10 @@ export default async function authRoutes(app: FastifyInstance) {
             displayName: researcher?.displayName ?? PARTICIPANT_DISPLAY_NAME,
             avatarColor: avatarColorFor(handle),
             accountType: body.accountType,
+            // Contact consent is a participant's choice (researchers have none).
+            contactAgain: participant?.contactAgain ?? false,
+            contactAgainUpdatedAt: participant ? registeredAt : null,
+            privacyNoticeAcknowledgedAt: registeredAt,
           },
         });
         break;
@@ -184,7 +203,8 @@ export default async function authRoutes(app: FastifyInstance) {
     const body = LoginSchema.parse(req.body);
     const user = await prisma.user.findUnique({ where: { email: body.email } });
     const ok = await bcrypt.compare(body.password, user?.passwordHash ?? DUMMY_HASH);
-    if (!user || !ok) throw unauthorized('Invalid credentials');
+    // An account being deleted (modules/account/deletion.ts) can no longer sign in.
+    if (!user || !ok || user.deletionRequestedAt) throw unauthorized('Invalid credentials');
     const pair = await issueTokenPair(toAuthUser(user));
     setRefreshCookie(reply, pair.refreshToken);
     return { user: toOwnUser(user), accessToken: pair.accessToken };
@@ -226,7 +246,7 @@ export default async function authRoutes(app: FastifyInstance) {
   app.patch('/password', { ...authLimit(10), preHandler: [app.authenticate] }, async (req, reply) => {
     const body = PasswordSchema.parse(req.body);
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-    if (!user || !(await bcrypt.compare(body.currentPassword, user.passwordHash))) {
+    if (!user || user.deletionRequestedAt || !(await bcrypt.compare(body.currentPassword, user.passwordHash))) {
       throw unauthorized('Invalid credentials');
     }
     const passwordHash = await bcrypt.hash(body.newPassword, config.BCRYPT_ROUNDS);
@@ -254,7 +274,7 @@ export default async function authRoutes(app: FastifyInstance) {
 
   app.get('/me', { preHandler: [app.authenticate] }, async (req) => {
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-    if (!user) throw unauthorized();
+    if (!user || user.deletionRequestedAt) throw unauthorized();
     return { user: toOwnUser(user) };
   });
 }

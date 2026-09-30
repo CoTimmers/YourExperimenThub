@@ -1,0 +1,89 @@
+import type { PrivacyNoticeText } from './en.ts'
+
+/** De privacyverklaring (`/privacy`), in het Nederlands (u-vorm). */
+export const nl: PrivacyNoticeText = {
+  title: 'Privacyverklaring',
+  lead: 'Deze pagina legt uit welke persoonsgegevens dit onderzoeksplatform bewaart, waarom, hoe lang, wie ze kan zien en hoe u uw rechten kunt uitoefenen.',
+  languageLabel: 'Taal',
+  operator: {
+    heading: 'Wie is verantwoordelijk',
+    intro: 'Deze installatie van het platform wordt beheerd door:',
+    contact: 'Contact over persoonsgegevens',
+    missing: 'De beheerder van deze installatie heeft zijn naam en contactadres nog niet bekendgemaakt.',
+    policy: 'Het volledige privacybeleid van de beheerder lezen',
+    studies: 'Elk onderzoek wordt uitgevoerd door een onderzoeksteam, dat bepaalt waarvoor het onderzoek dient en hoe de gegevens worden gebruikt. De informatie die u te zien krijgt voordat u aan een onderzoek deelneemt, vermeldt wie dat team is en hoe u het kunt bereiken. Met vragen over uw onderzoeksgegevens kunt u terecht bij dat team of bij de beheerder.',
+  },
+  sections: [
+    {
+      heading: 'Wat het platform bewaart',
+      items: [
+        'Uw account: uw e-mailadres, uw wachtwoord (alleen als veilige, onomkeerbare hash), uw type account en, voor onderzoekers, de kanaalnaam en beschrijving die ze kozen. Deelnemersaccounts krijgen een gegenereerde naam, zodat geen enkele onderzoeks-ID een openbare naam wordt.',
+        'Uw keuzes: of onderzoeksteams u opnieuw mogen contacteren voor toekomstige onderzoeken, dat u deze verklaring hebt gelezen, en wanneer u die keuzes maakte.',
+        'Aanmeldsessies: wanneer elke aanmelding is gestart en wanneer ze verloopt (hoogstens 30 dagen). De sessiesleutel zelf wordt alleen als hash bewaard.',
+        'Uw deelname aan onderzoeken: voor elk onderzoek waaraan u deelneemt, een onderzoeksspecifieke deelnemers-ID die het platform toekent, de rekruterings-ID die u invoert (bijvoorbeeld uw Prolific-ID), de onderzoeksgroep waarin u terechtkwam, wanneer u deelnam en akkoord ging met de onderzoeksinformatie, wat u in het onderzoek deed (getoonde en bekeken video’s, kijktijd, beoordelingen, keuzes, geschreven feedback) en uw antwoorden op de slotvragen.',
+        'Uw activiteit buiten onderzoeken: reacties, likes, abonnementen, kijkgeschiedenis en, als u video’s uploadt, die video’s en hun gegevens.',
+        'Uitnodigingen: als een onderzoeksteam u per e-mail uitnodigt, uw e-mailadres en of de uitnodiging werd verzonden en aanvaard.',
+      ],
+    },
+    {
+      heading: 'Wie uw onderzoeksgegevens kan zien',
+      paragraphs: [
+        'Het onderzoeksteam dat een onderzoek uitvoert, kan de gegevens van dat onderzoek bekijken en downloaden, inclusief uw deelnemers-ID en de rekruterings-ID die u invoerde. Het ziet uw e-mailadres nooit, tenzij het u zelf per e-mail heeft uitgenodigd.',
+        'Als het team zijn dataset deelt met andere onderzoekers op dit platform, krijgen die een gepseudonimiseerde kopie: deelnemers-ID’s worden door codes vervangen, en rekruterings-ID’s, profielen, geschreven teksten en tijdstippen van deelname en toestemming worden verwijderd.',
+        'Onderzoekers die dit platform gebruiken, kunnen gegevens kopiëren die ze mogen downloaden; wat ze met zulke kopieën doen, is hun verantwoordelijkheid.',
+      ],
+    },
+    {
+      heading: 'Wat het platform niet doet',
+      items: [
+        'Geen reclame, geen profilering voor marketing en geen verkoop van gegevens.',
+        'Geen analyse- of trackingtools, en geen cookies van derden die het platform plaatst.',
+      ],
+    },
+    {
+      heading: 'Cookies en browseropslag',
+      paragraphs: [
+        'Het platform gebruikt één enkele cookie: de aanmeldcookie (‘yeh_refresh’). Die is strikt noodzakelijk om u aangemeld te houden, kan niet door scripts worden gelezen, is hoogstens 30 dagen geldig en wordt verwijderd wanneer u zich afmeldt.',
+        'De webapp bewaart ook onderzoeksantwoorden die de server nog niet bereikten en enkele instellingen in de opslag van uw browser, zodat er niets verloren gaat als de verbinding wegvalt. Ze worden verwijderd wanneer u zich afmeldt.',
+      ],
+    },
+    {
+      heading: 'Andere diensten',
+      items: [
+        'Onderzoeken kunnen video’s tonen van YouTube of van andere websites die het onderzoeksteam kiest. Wanneer zo’n video wordt getoond, ontvangt die website uw IP-adres en technische informatie van uw browser. YouTube-video’s worden ingesloten in de privacyvriendelijke modus.',
+        'Als de beheerder het verzenden van e-mails heeft ingesteld, worden uitnodigingsmails via zijn e-maildienst verzonden.',
+      ],
+    },
+    {
+      heading: 'Logboeken en beveiliging',
+      paragraphs: [
+        'Voor de beveiliging en om misbruik te voorkomen, houdt de webserver technische logboeken bij, inclusief IP-adressen; de logboeken van de applicatie zelf bevatten geen IP-adressen en geen e-mailadressen. Hoe lang logboeken bewaard blijven, hangt af van de instellingen van de beheerder.',
+        'Om weergaven van een video maar één keer te tellen, bewaart het platform hoogstens 24 uur een code die is afgeleid van uw account of, zonder account, een onomkeerbare code die is afgeleid van uw IP-adres en browser.',
+      ],
+    },
+    {
+      heading: 'Hoe lang gegevens bewaard blijven',
+      items: [
+        'Accountgegevens: tot u uw account verwijdert.',
+        'Onderzoeksgegevens: zolang het onderzoeksteam zijn onderzoek bewaart. Wanneer u uw account verwijdert, kiest u of uw onderzoeksgegevens worden verwijderd of anoniem bewaard.',
+        'Aanmeldsessies: hoogstens 30 dagen. Codes voor het tellen van weergaven: hoogstens 24 uur.',
+        'Back-ups en serverlogboeken: volgens de bewaarregels van de beheerder.',
+      ],
+    },
+  ],
+  rights: {
+    heading: 'Uw rechten',
+    intro: 'Afhankelijk van het recht dat op de beheerder van toepassing is (bijvoorbeeld de Algemene Verordening Gegevensbescherming van de EU), kunt u:',
+    items: [
+      'een kopie van uw gegevens krijgen: ‘Mijn gegevens downloaden’ in uw accountinstellingen geeft u alles wat het platform over uw account bewaart, in een machineleesbaar bestand;',
+      'uw gegevens verbeteren, of de beheerder vragen ze te verbeteren;',
+      'uw account verwijderen: in uw accountinstellingen, waarbij u kiest of uw onderzoeksantwoorden worden verwijderd of anoniem bewaard;',
+      'een toestemming op elk moment intrekken: uw contactvoorkeur in uw accountinstellingen; uw deelname aan een onderzoek door uw account te verwijderen of door contact op te nemen met het onderzoeksteam;',
+      'bezwaar maken tegen de verwerking of de beperking ervan vragen, door contact op te nemen met de beheerder;',
+      'een klacht indienen bij een toezichthoudende autoriteit voor gegevensbescherming.',
+    ],
+    settingsLink: 'Uw accountinstellingen openen',
+    signInHint: 'Meld u aan om uw accountinstellingen te openen.',
+    contactOperator: 'Voor elk ander verzoek kunt u contact opnemen met de beheerder via het adres hierboven.',
+  },
+}

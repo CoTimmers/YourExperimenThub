@@ -113,7 +113,7 @@ export default function WatchPage() {
  * participant can only open a video one of their slates offered.
  */
 function WatchView({ videoId }: { videoId: string }) {
-  const { user, accountProfile, ready } = useAuth()
+  const { user, ready } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const experimentCode = useMemo(() => new URLSearchParams(location.search).get('experiment') ?? '', [location.search])
@@ -161,21 +161,20 @@ function WatchView({ videoId }: { videoId: string }) {
 
   const arms = useMemo(() => (activeExperiment ? configuredArmIds(activeExperiment) : []), [activeExperiment])
   const [previewArm, choosePreviewArm] = usePreviewArm(activeExperiment?.id ?? '', arms)
-  const contactAgain = accountProfile?.contactAgain ?? false
   // A watch link never joins a study by itself: only a video one of this
   // account's slates offered (so the participant already joined through the
   // study page — instructions, warm-up) resumes the assignment here.
   const mayResumeStudy = Boolean(activeExperiment && !owner && user?.accountType === 'participant' && experimentVideoAllowed && offeredToParticipant)
   const session = useStudySession(
     mayResumeStudy ? activeExperiment : null,
-    { preview: false, externalId: experimentCode && user ? rememberedExternalId(experimentCode) : null, contactAgain },
+    { preview: false, externalId: experimentCode && user ? rememberedExternalId(experimentCode) : null },
   )
   const assignment = session.assignment
   const participant = useMemo<ExperimentParticipantState>(() => {
     if (!activeExperiment) return NO_STUDY_PARTICIPANT
     if (owner) return previewParticipantState(activeExperiment, previewArm)
     if (assignment) return assignedParticipantState(activeExperiment, assignment, assignment.progress.completedVideoIds)
-    const assignmentError = session.status === 'error' || session.status === 'needsExternalId'
+    const assignmentError = session.status === 'error' || session.status === 'needsExternalId' || session.status === 'needsConsent'
       ? t.join[session.error?.kind ?? 'other']
       : user?.accountType !== 'participant'
         ? t.study.participantAccountMessage

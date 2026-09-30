@@ -78,7 +78,7 @@ function draft(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     experimentPurpose: 'recommender',
     trainingVideoSelection: 'random',
     trainingVideoIds: '',
-    participantInstructions: '',
+    participantInstructions: '', consentText: '', consentTextHash: '',
     datasetMode: 'videoIds',
     datasetName: 'dataset',
     videoIds: YT,

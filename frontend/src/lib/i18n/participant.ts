@@ -115,6 +115,16 @@ export function withLanguageParam(url: string, language: ParticipantLanguage | n
   return `${path}?${params.toString()}`
 }
 
+/**
+ * A sentence with one link in it, written `text [link text] text` in the
+ * dictionaries (the word order differs by language): the parts around and
+ * inside the brackets. Without brackets the whole text is the link.
+ */
+export function linkParts(text: string): { before: string; link: string; after: string } {
+  const match = /^([^[]*)\[([^\]]+)\](.*)$/s.exec(text)
+  return match ? { before: match[1]!, link: match[2]!, after: match[3]! } : { before: '', link: text, after: '' }
+}
+
 /** Each language in its own name (the start page's language switcher). */
 export const PARTICIPANT_LANGUAGE_NAMES: Readonly<Record<ParticipantLanguage, string>> = {
   en: 'English',

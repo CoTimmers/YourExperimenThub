@@ -40,17 +40,21 @@ beforeEach(() => {
 
 describe('request payloads match API-CONTRACT.md', () => {
   it('registers a participant with credentials only, a researcher with handle and display name', async () => {
-    await register({ accountType: 'participant', email: 'p@example.com', password: 'secret-123' })
-    expect(vi.mocked(api.post).mock.calls[0]).toEqual(['/auth/register', { accountType: 'participant', email: 'p@example.com', password: 'secret-123' }])
-    await register({ accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab' })
-    expect(vi.mocked(api.post).mock.calls[1]![1]).toEqual({ accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab' })
+    await register({ accountType: 'participant', email: 'p@example.com', password: 'secret-123', privacyNoticeAcknowledged: true, contactAgain: true })
+    expect(vi.mocked(api.post).mock.calls[0]).toEqual(['/auth/register', {
+      accountType: 'participant', email: 'p@example.com', password: 'secret-123', privacyNoticeAcknowledged: true, contactAgain: true,
+    }])
+    await register({ accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab', privacyNoticeAcknowledged: true })
+    expect(vi.mocked(api.post).mock.calls[1]![1]).toEqual({
+      accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab', privacyNoticeAcknowledged: true,
+    })
   })
 
   it('joins with the recruitment id only (no client-chosen participant id, contract C12)', async () => {
-    await assignResearchExperimentParticipant('exp-1', { externalId: ' PRO-1 ', contactAgain: false })
+    await assignResearchExperimentParticipant('exp-1', { externalId: ' PRO-1 ', consentTextHash: 'a'.repeat(64) })
     await assignResearchExperimentParticipant('exp-1', {})
     expect(vi.mocked(api.post).mock.calls).toEqual([
-      ['/research/experiments/exp-1/assignment', { externalId: 'PRO-1', contactAgain: false }, undefined],
+      ['/research/experiments/exp-1/assignment', { externalId: 'PRO-1', consentTextHash: 'a'.repeat(64) }, undefined],
       ['/research/experiments/exp-1/assignment', {}, undefined],
     ])
     await getResearchExperimentProgress('exp 1')

@@ -34,7 +34,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const PARTICIPANT_ID = 'p-0123456789abcdef0123'
-const participant: User = { id: 'participant-1', email: 'p@example.com', handle: 'participant_x', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x' }
+const participant: User = { id: 'participant-1', email: 'p@example.com', handle: 'participant_x', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
 
 function auth(current: User | null): AuthContextValue {
   return {
@@ -45,7 +45,8 @@ function auth(current: User | null): AuthContextValue {
     register: vi.fn(),
     logout: vi.fn(),
     refreshUser: vi.fn(),
-    setAccountProfile: vi.fn(),
+    updateUser: vi.fn(),
+    forgetDeletedAccount: vi.fn(),
   }
 }
 
@@ -60,7 +61,7 @@ function row(videoId: string, title: string, position: number): ExperimentVideoS
 function payload(overrides: Partial<ExperimentDraft> = {}) {
   const experiment = {
     id: 'exp-1', code: 'RECO-1', name: 'Platform study', status: 'published', experimentPurpose: 'recommender', trainingVideoSelection: 'random',
-    trainingVideoIds: '', participantInstructions: '', datasetMode: 'existing', datasetName: 'set', videoIds: '', interactions: '', metadata: '',
+    trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '', datasetMode: 'existing', datasetName: 'set', videoIds: '', interactions: '', metadata: '',
     videoFormat: 'long', userIds: '', participantMode: 'openCode', participantEmails: [], openRouterModel: '', syntheticPersonas: [],
     syntheticSystemPrompt: '', syntheticChoicePrompt: '', syntheticDecisionPrompt: '', syntheticQuestionnairePrompt: '', algorithms: ['popularity'],
     publishedAlgorithms: [], algorithmAssignmentMode: 'roundRobin', customAlgorithmName: '', customAlgorithmCode: '', customAlgorithmMode: 'function',

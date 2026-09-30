@@ -20,6 +20,7 @@ export const STRUCTURE_LOCKED_PARTS = [
   'imported interactions',
   'completion rule (feedback types, warm-up videos and minimum watch time, videos per participant, training video selection)',
   'questionnaire structure (the final questionnaire on or off, questions added, removed, reordered or retyped)',
+  'informed consent text (participants agreed to it)',
 ] as const
 
 export const STRUCTURE_EDITABLE_PARTS =

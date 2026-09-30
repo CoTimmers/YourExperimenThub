@@ -16,6 +16,7 @@ function draft(overrides: Partial<ExperimentDraftInput> = {}): ExperimentDraftIn
   return {
     name: 'Recommender Study',
     participantInstructions: '',
+    consentText: '',
     datasetName: '',
     metadata: '',
     experimentPurpose: 'recommender',

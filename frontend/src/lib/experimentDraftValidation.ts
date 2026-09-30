@@ -48,6 +48,8 @@ export function parseParticipantEmails(value: string): string[] {
 export interface ExperimentDraftInput {
   name: string
   participantInstructions: string
+  /** Informed-consent text (optional; locked once data collection started). */
+  consentText: string
   datasetName: string
   metadata: string
   experimentPurpose: ExperimentPurpose
@@ -129,6 +131,7 @@ export function fieldLengthIssue(input: ExperimentDraftInput): ExperimentDraftIs
   const customPost = recommender && input.postFilteringEnabled && input.customPostFilterEnabled
   const checks: Array<{ value: string; max: number; label: string; step: number; openPromptEditor?: boolean }> = [
     { value: input.participantInstructions.trim(), max: EXPERIMENT_LIMITS.participantInstructionsMaxLength, label: 'The participant instructions', step: 0 },
+    { value: input.consentText.trim(), max: EXPERIMENT_LIMITS.consentTextMaxLength, label: 'The informed consent text', step: 0 },
     { value: input.datasetName, max: EXPERIMENT_LIMITS.datasetNameMaxLength, label: 'The dataset name', step: 1 },
     { value: input.videoIds, max: EXPERIMENT_LIMITS.videoIdsMaxLength, label: 'The video list', step: 1 },
     { value: input.interactions, max: EXPERIMENT_LIMITS.importedInteractionsMaxLength, label: 'The imported interactions', step: 1 },

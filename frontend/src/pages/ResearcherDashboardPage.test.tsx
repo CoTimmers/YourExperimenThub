@@ -26,7 +26,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const researcher: User = {
-  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x',
+  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null,
 }
 
 function auth(): AuthContextValue {
@@ -38,14 +38,15 @@ function auth(): AuthContextValue {
     register: vi.fn(),
     logout: vi.fn(),
     refreshUser: vi.fn(),
-    setAccountProfile: vi.fn(),
+    updateUser: vi.fn(),
+    forgetDeletedAccount: vi.fn(),
   }
 }
 
 function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
   return {
     id: 'exp-1', researcherId: researcher.id, code: 'RECO-1', name: 'Recommendation study', status: 'published',
-    experimentPurpose: 'recommender', trainingVideoSelection: 'random', trainingVideoIds: '', participantInstructions: '',
+    experimentPurpose: 'recommender', trainingVideoSelection: 'random', trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '',
     datasetMode: 'videoIds', datasetName: 'set', videoIds: '', interactions: '', metadata: '', videoFormat: 'long', userIds: '',
     participantMode: 'openCode', participantEmails: [], openRouterModel: '', syntheticPersonas: [], syntheticSystemPrompt: '',
     syntheticChoicePrompt: '', syntheticDecisionPrompt: '', syntheticQuestionnairePrompt: '', algorithms: ['popularity'],

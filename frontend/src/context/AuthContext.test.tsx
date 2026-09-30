@@ -27,7 +27,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 function account(id: string): User {
-  return { id, email: `${id}@example.com`, handle: id, displayName: id, description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x' }
+  return { id, email: `${id}@example.com`, handle: id, displayName: id, description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
 }
 
 let root: Root | null = null
@@ -126,6 +126,40 @@ describe('research data on a shared computer (logout / account switch)', () => {
     // The invitation token must survive "sign in with the invited address".
     expect(sessionStorage.getItem('yeh.invitation.pendingToken')).not.toBeNull()
     expect(auth!.user).toBeNull()
+  })
+
+  it('forgets everything of a deleted account on this device, undelivered answers included, without asking', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    vi.mocked(endpoints.login).mockResolvedValue({ user: account('participant-1'), accessToken: 'token' })
+    await mount()
+    await act(async () => {
+      await auth!.login('participant-1@example.com', 'password')
+    })
+    seedResearchData('participant-1')
+    expect(outboxKeys()).not.toEqual([])
+    await act(async () => {
+      await auth!.forgetDeletedAccount()
+    })
+    // The account's study data was withdrawn or anonymized on the server: nothing of it is kept here.
+    expect(researchKeys()).toEqual([])
+    expect(outboxKeys()).toEqual([])
+    expect(localStorage.getItem('yeh.activeAccountId')).toBeNull()
+    expect(endpoints.logout).toHaveBeenCalledTimes(1)
+    expect(endpoints.appendResearchExperimentInteraction).not.toHaveBeenCalled()
+    expect(container!.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(auth!.user).toBeNull()
+  })
+
+  it('adopts the account shape a request returned (PATCH /account), for the signed-in account only', async () => {
+    vi.mocked(endpoints.login).mockResolvedValue({ user: account('participant-1'), accessToken: 'token' })
+    await mount()
+    await act(async () => {
+      await auth!.login('participant-1@example.com', 'password')
+    })
+    await act(async () => auth!.updateUser({ ...account('participant-1'), contactAgain: true }))
+    expect(auth!.user?.contactAgain).toBe(true)
+    await act(async () => auth!.updateUser({ ...account('someone-else'), contactAgain: false }))
+    expect(auth!.user).toMatchObject({ id: 'participant-1', contactAgain: true })
   })
 
   it('asks before signing out with answers not delivered; "Sign out anyway" keeps them for this account only (REVIEW-3 C4)', async () => {
@@ -287,9 +321,9 @@ describe('research data on a shared computer (logout / account switch)', () => {
     await act(async () => {
       await auth!.logout()
     })
-    // Same tab, next participant: RegisterPage always passes a profile.
+    // Same tab, next participant registers.
     await act(async () => {
-      await auth!.register({ accountType: 'participant', email: 'participant-2@example.com', password: 'password', displayName: 'P2' } as never, { accountType: 'participant', contactAgain: false })
+      await auth!.register({ accountType: 'participant', email: 'participant-2@example.com', password: 'password', privacyNoticeAcknowledged: true })
     })
     let outcome: unknown
     await act(async () => {

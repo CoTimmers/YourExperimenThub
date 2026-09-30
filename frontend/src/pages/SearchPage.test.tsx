@@ -13,7 +13,7 @@ import SearchPage from './SearchPage'
 
 vi.mock('../api/endpoints', () => ({
   search: vi.fn(),
-  getPlatformCapabilities: vi.fn(async () => ({ videoUploads: false })),
+  getPlatformCapabilities: vi.fn(async () => ({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })),
 }))
 
 declare global {
@@ -43,7 +43,8 @@ const anonymous: AuthContextValue = {
   register: vi.fn(),
   logout: vi.fn(),
   refreshUser: vi.fn(),
-  setAccountProfile: vi.fn(),
+  updateUser: vi.fn(),
+  forgetDeletedAccount: vi.fn(),
 }
 
 let root: Root | null = null

@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
 import { AppError } from '../../lib/errors.js';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
+import { participantIdDigest } from './identity-keys.js';
 import { invitationEmailContent } from './invitation-email.js';
 import type { ParticipantLanguage } from './schemas.js';
 import { jsonStrings, mapWithConcurrency } from './shared.js';
@@ -49,8 +50,9 @@ export function invitationTokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+/** The invitee's study identity: a keyed digest, so knowing the email does not give the id. */
 function participantId(experimentId: string, email: string): string {
-  return `invite-${createHash('sha256').update(`${experimentId}:${email}`).digest('hex').slice(0, 20)}`;
+  return `invite-${participantIdDigest('invitation', experimentId, email)}`;
 }
 
 function invitationTtlMs(): number {

@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { AuthUser } from '../../plugins/auth.js';
 import { forbidden, notFound, unauthorized } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { completionExperimentSelect, videoProgress, type CompletionExperiment } from './completion.js';
+import { participantIdDigest } from './identity-keys.js';
 
 // Who may see or take part in a study, and who a participant is (contracts
 // C12 and C16). Identities are derived by the server: a client cannot pick
@@ -79,9 +79,12 @@ export async function resolveStudyAccess(
   return { owner: false, invitation };
 }
 
-/** Open-code identity: one stable id per account and study, never chosen by the client. */
+/**
+ * Open-code identity: one stable id per account and study, never chosen by the
+ * client. A keyed digest: knowing the account id does not give the study id.
+ */
 export function derivedParticipantId(experimentId: string, accountId: string): string {
-  return `p-${createHash('sha256').update(`${experimentId}:${accountId}`).digest('hex').slice(0, 20)}`;
+  return `p-${participantIdDigest('account', experimentId, accountId)}`;
 }
 
 export const participantUserSelect = {

@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
+import { consentTextHash } from './consent.js';
 import type { PythonExperimentInteraction } from './python-filter-client.js';
 import { parseStoredProjectFiles } from './project-files.js';
 import { parsePublishedAlgorithmSnapshots } from './published-algorithms.js';
@@ -78,6 +79,9 @@ function draftOf(row: ExperimentSummaryRow, raw: RawImports | null) {
     trainingVideoSelection: row.trainingVideoSelection,
     trainingVideoIds: row.trainingVideoIds,
     participantInstructions: row.participantInstructions,
+    consentText: row.consentText,
+    // Read-only: the SHA-256 of `consentText` a first join sends back as the participant's agreement.
+    consentTextHash: consentTextHash(row.consentText),
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
     ...(raw ? { videoIds: raw.videoIds, interactions: raw.importedInteractions, metadata: raw.metadata } : {}),
@@ -254,6 +258,10 @@ export function userRowPayload(user: Prisma.ResearchExperimentUserGetPayload<{}>
     algorithmId: user.algorithmId,
     assignmentSource: user.assignmentSource,
     joinedAt: user.joinedAt,
+    // When the participant agreed to the study's consent text and which text
+    // (its SHA-256, the draft's `consentTextHash`); "" without consent.
+    consentedAt: user.consentedAt?.toISOString() ?? '',
+    consentTextHash: user.consentTextHash,
     // Distinct study videos the participant reported unavailable (REVIEW-1B B2).
     skippedVideoCount: user.skippedVideoCount ?? 0,
   };
@@ -368,6 +376,9 @@ export function toParticipantDraft(row: ExperimentSummaryRow & Pick<ResearchExpe
     trainingVideoSelection: row.trainingVideoSelection,
     trainingVideoIds: row.trainingVideoIds,
     participantInstructions: row.participantInstructions,
+    consentText: row.consentText,
+    // Read-only: the SHA-256 of `consentText` a first join sends back as the participant's agreement.
+    consentTextHash: consentTextHash(row.consentText),
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
     videoIds: row.videoIds,
@@ -478,6 +489,9 @@ export function toSharedExperiment(row: ExperimentSummaryRow & Pick<ResearchExpe
     trainingVideoSelection: row.trainingVideoSelection,
     trainingVideoIds: row.trainingVideoIds,
     participantInstructions: row.participantInstructions,
+    consentText: row.consentText,
+    // Read-only: the SHA-256 of `consentText` a first join sends back as the participant's agreement.
+    consentTextHash: consentTextHash(row.consentText),
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
     videoIds: row.videoIds,
@@ -593,6 +607,10 @@ export function sharedUserRow(
     algorithmId: user.algorithmId,
     assignmentSource: user.assignmentSource,
     joinedAt: '',
+    // The consent time is blanked like the join time; which text was agreed to
+    // (the shared experiment carries it) says nothing about the person.
+    consentedAt: '',
+    consentTextHash: user.consentTextHash,
     skippedVideoCount: user.skippedVideoCount ?? 0,
   };
 }

@@ -45,6 +45,7 @@ import type {
 } from '../lib/experiments/types.ts'
 import { normalizeResearchCapabilities, type ResearchCapabilities } from '../lib/researchCapabilities.ts'
 import { normalizePlatformCapabilities, type PlatformCapabilities } from '../lib/platformCapabilities.ts'
+import type { AccountDeletionPreview, DeletionChoice } from '../lib/accountContract.ts'
 import {
   MY_EXPERIMENTS_PAGE_LIMIT,
   SYNTHETIC_LIMITS,
@@ -82,6 +83,10 @@ export type RegisterInput =
       accountType: 'participant'
       email: string
       password: string
+      /** The required "I have read the privacy notice" box. */
+      privacyNoticeAcknowledged: true
+      /** "May contact me again for future studies" (off unless ticked); changed later with `updateAccount`. */
+      contactAgain?: boolean
     }
   | {
       accountType: 'researcher'
@@ -91,6 +96,8 @@ export type RegisterInput =
       displayName: string
       /** Required when registration-options says `code`. */
       researcherSignupCode?: string
+      /** The required "I have read the privacy notice" box. */
+      privacyNoticeAcknowledged: true
     }
 
 /** `GET /capabilities` (public): what this server offers (uploads), validated field by field. */
@@ -130,6 +137,39 @@ export function logout(): Promise<void> {
 export async function me(options?: RequestOptions): Promise<User> {
   const res = await api.get<{ user: User }>('/auth/me', options)
   return res.user
+}
+
+/* ================= Account (API-CONTRACT.md "Account") ================= */
+
+/**
+ * `PATCH /account` (participants): "may contact me again for future studies".
+ * A withdrawal reaches every study the account joined; a grant applies to
+ * studies joined from then on.
+ */
+export async function updateAccount(input: { contactAgain: boolean }): Promise<User> {
+  const res = await api.patch<{ user: User }>('/account', input)
+  return res.user
+}
+
+/** `GET /account/export`: everything the platform holds about the account, as a JSON file. */
+export function downloadPersonalData(options?: RequestOptions): Promise<DownloadedFile> {
+  return api.download('/account/export', 'personal-data.json', options)
+}
+
+/** `GET /account/deletion-preview`: what deleting the account would remove. */
+export function getAccountDeletionPreview(options?: RequestOptions): Promise<AccountDeletionPreview> {
+  return api.get<AccountDeletionPreview>('/account/deletion-preview', options)
+}
+
+/**
+ * `DELETE /account` (password re-authentication): `204` deleted, `202` the
+ * deletion finishes in the background — either way every session of the
+ * account has ended. A participant chooses what happens to their study data;
+ * a researcher sends no choice. Wrong password: `403 INVALID_PASSWORD`.
+ */
+export async function deleteAccount(input: { password: string; choice?: DeletionChoice }): Promise<'deleted' | 'pending'> {
+  const body = await api.del<{ status?: unknown } | undefined>('/account', undefined, input)
+  return body && typeof body === 'object' && body.status === 'pending' ? 'pending' : 'deleted'
 }
 
 /** PATCH /auth/password — revokes every other session and starts a fresh one for this browser. */
@@ -546,13 +586,18 @@ export interface ResearchParticipantProgress {
 /**
  * `POST /research/experiments/:id/assignment` body: the participant id is
  * always server-assigned. This is the only request that sets the participant
- * row's `profile` and `contactAgain`.
+ * row's `profile`; the contact consent is the account's (`updateAccount`).
  */
 export interface ResearchAssignmentRequest {
   /** Recruitment id (e.g. a Prolific PID), or the imported participant id to claim in manual mode. */
   externalId?: string
   profile?: string
-  contactAgain?: boolean
+  /**
+   * The participant's agreement to the study's consent text: the payload's
+   * `consentTextHash`, required by the first join of a study that has one
+   * (`409 CONSENT_REQUIRED` without it, `409 CONSENT_CHANGED` for an older text).
+   */
+  consentTextHash?: string
 }
 
 export interface ResearchParticipantAssignment {
@@ -833,7 +878,7 @@ export async function listAllMyResearchExperiments(options?: RequestOptions): Pr
 /**
  * `POST /research/experiments/:id/assignment` (contract C12). Idempotent:
  * joining again returns the same binding and fresh progress. Undefined fields
- * are left out (a omitted profile/contactAgain keeps the stored value).
+ * are left out (an omitted profile keeps the stored value).
  */
 export function assignResearchExperimentParticipant(
   id: string,
@@ -843,7 +888,7 @@ export function assignResearchExperimentParticipant(
   const body: ResearchAssignmentRequest = {}
   if (input.externalId?.trim()) body.externalId = input.externalId.trim()
   if (input.profile !== undefined) body.profile = input.profile
-  if (input.contactAgain !== undefined) body.contactAgain = input.contactAgain
+  if (input.consentTextHash) body.consentTextHash = input.consentTextHash
   return api.post<ResearchParticipantAssignment>(apiPath`/research/experiments/${id}/assignment`, body, options)
 }
 

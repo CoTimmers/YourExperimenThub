@@ -37,6 +37,7 @@ interface ReviewStepProps {
   syntheticRunCount: number
   userIds: string
   participantInstructions: string
+  consentText: string
   feedbackTypes: FeedbackType[]
   endFormEnabled: boolean
   questions: FeedbackQuestion[]
@@ -65,6 +66,7 @@ export default function ReviewStep({
   syntheticRunCount,
   userIds,
   participantInstructions,
+  consentText,
   feedbackTypes,
   endFormEnabled,
   questions,
@@ -131,6 +133,9 @@ export default function ReviewStep({
           </strong>
         </div>
         <div className="builder-review__row"><span>Participant instructions</span><strong>{participantInstructions.trim() ? 'Configured' : 'None'}</strong></div>
+        {participantMode !== 'synthetic' && (
+          <div className="builder-review__row"><span>Informed consent</span><strong>{consentText.trim() ? 'Participants agree before they join' : 'No consent step'}</strong></div>
+        )}
         <div className="builder-review__row"><span>Required feedback</span><strong>{feedbackTypes.map((type) => FEEDBACK_OPTIONS.find((option) => option.id === type)?.label ?? type).join(', ') || 'None'}</strong></div>
         <div className="builder-review__row"><span>Final questionnaire</span><strong>{endFormEnabled ? `${questions.filter((question) => question.text.trim()).length} questions` : 'Disabled'}</strong></div>
       </div>

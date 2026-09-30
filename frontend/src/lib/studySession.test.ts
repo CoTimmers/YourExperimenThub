@@ -108,10 +108,10 @@ describe('resume from the server progress', () => {
 })
 
 describe('joining a study', () => {
-  it('never sends a participant id: only the recruitment id and preferences', async () => {
+  it('never sends a participant id: only the recruitment id and the consent agreement', async () => {
     const assign = vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(assignment({ externalId: 'PRO-1' }))
-    const result = await joinStudy(OPEN, { externalId: ' PRO-1 ', contactAgain: true })
-    expect(assign).toHaveBeenCalledWith('exp-1', { externalId: 'PRO-1', contactAgain: true })
+    const result = await joinStudy(OPEN, { externalId: ' PRO-1 ', consentTextHash: 'b'.repeat(64) })
+    expect(assign).toHaveBeenCalledWith('exp-1', { externalId: 'PRO-1', consentTextHash: 'b'.repeat(64) })
     expect(result).toMatchObject({ externalIdIgnored: false, assignment: { participantId: 'p-0123456789abcdef0123', algorithmId: 'popularity' } })
   })
 
@@ -120,7 +120,7 @@ describe('joining a study', () => {
     assign.mockRejectedValueOnce(new ApiError(409, 'CONFLICT', 'The participant identifier cannot change after the study started'))
     assign.mockResolvedValueOnce(assignment({ externalId: 'OLD' }))
     const result = await joinStudy(OPEN, { externalId: 'NEW' })
-    expect(assign.mock.calls.map((call) => call[1])).toEqual([{ externalId: 'NEW', contactAgain: undefined }, { contactAgain: undefined }])
+    expect(assign.mock.calls.map((call) => call[1])).toEqual([{ externalId: 'NEW', consentTextHash: undefined }, { consentTextHash: undefined }])
     expect(result.externalIdIgnored).toBe(true)
   })
 

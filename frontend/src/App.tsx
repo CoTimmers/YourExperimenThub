@@ -38,6 +38,9 @@ const HistoryPage = lazy(() => import('./pages/HistoryPage.tsx'))
 const LikedPage = lazy(() => import('./pages/LikedPage.tsx'))
 const StudioPage = lazy(() => import('./pages/StudioPage.tsx'))
 const UploadPage = lazy(() => import('./pages/UploadPage.tsx'))
+const PrivacyPage = lazy(() => import('./pages/PrivacyPage.tsx'))
+const AccountSettingsPage = lazy(() => import('./pages/AccountSettingsPage.tsx'))
+const AccountDeletedPage = lazy(() => import('./pages/AccountDeletedPage.tsx'))
 
 type AccountRole = 'researcher' | 'participant'
 
@@ -236,6 +239,17 @@ const appRoutes = createRoutesFromElements(
     />
     <Route path="/login" element={<LoginPage />} />
     <Route path="/register" element={<RegisterPage />} />
+    {/* Privacy notice (every visitor) and the account's privacy controls (API-CONTRACT.md "Account"). */}
+    <Route path="/privacy" element={<PrivacyPage />} />
+    <Route
+      path="/account"
+      element={
+        <RequireAuth>
+          <AccountSettingsPage />
+        </RequireAuth>
+      }
+    />
+    <Route path="/account/deleted" element={<AccountDeletedPage />} />
     <Route
       path="/subscriptions"
       element={

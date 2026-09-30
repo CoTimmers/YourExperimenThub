@@ -257,6 +257,12 @@ services:
       INVITATION_TTL_DAYS: ${INVITATION_TTL_DAYS:-30}
       # Invitation emails one researcher may send per UTC day.
       RESEARCH_MAX_INVITATION_EMAILS_PER_DAY: ${RESEARCH_MAX_INVITATION_EMAILS_PER_DAY:-500}
+      # Privacy notice (/privacy): who runs this installation and how to reach
+      # them about personal data (README.md "Privacy / GDPR"); the API warns at
+      # startup while they are unset. PRIVACY_POLICY_URL links your own policy.
+      PRIVACY_OPERATOR_NAME: ${PRIVACY_OPERATOR_NAME:-}
+      PRIVACY_CONTACT_EMAIL: ${PRIVACY_CONTACT_EMAIL:-}
+      PRIVACY_POLICY_URL: ${PRIVACY_POLICY_URL:-}
       # Schema sync is owned by the one-shot migrate service above.
       RUN_MIGRATIONS: "false"
     volumes:

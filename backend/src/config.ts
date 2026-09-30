@@ -161,6 +161,17 @@ const EnvSchema = z.object({
   // Daily CPU-second budget per researcher for validations, fits, builds and
   // synthetic project ranking. Participant ranking is never charged.
   RESEARCH_DAILY_COMPUTE_SECONDS: z.coerce.number().int().min(0).max(10_000_000).default(7_200),
+  // Privacy notice (GET /capabilities, the web app's /privacy page): who runs
+  // this installation (the data controller) and how to reach them about
+  // personal data. A production server without them warns at startup.
+  // PRIVACY_POLICY_URL optionally points to the operator's own full privacy
+  // policy, which the notice then links.
+  PRIVACY_OPERATOR_NAME: z.preprocess(emptyAsUndefined, z.string().trim().max(200).optional()),
+  PRIVACY_CONTACT_EMAIL: z.preprocess(emptyAsUndefined, z.string().trim().email().max(254).optional()),
+  PRIVACY_POLICY_URL: z.preprocess(
+    emptyAsUndefined,
+    z.string().trim().max(2_000).url().refine((value) => /^https?:\/\//i.test(value), 'must be an http(s) URL').optional(),
+  ),
 });
 
 // Paid or quota-bound third-party APIs (OpenRouter, YouTube Data API) are used
@@ -206,6 +217,9 @@ export const config = {
   VIDEO_UPLOADS_ENABLED: parsed.data.VIDEO_UPLOADS_ENABLED ?? false,
   ALLOW_PARTICIPANT_UPLOADS: parsed.data.ALLOW_PARTICIPANT_UPLOADS ?? false,
   ALLOW_INSECURE_EXECUTOR: parsed.data.ALLOW_INSECURE_EXECUTOR ?? false,
+  PRIVACY_OPERATOR_NAME: parsed.data.PRIVACY_OPERATOR_NAME ?? '',
+  PRIVACY_CONTACT_EMAIL: parsed.data.PRIVACY_CONTACT_EMAIL ?? '',
+  PRIVACY_POLICY_URL: parsed.data.PRIVACY_POLICY_URL ?? '',
 };
 
 // Fail closed: the public development secret (or any short one) is accepted
@@ -231,3 +245,31 @@ for (const name of RETIRED_PLATFORM_KEYS) {
 
 export const isProd = config.NODE_ENV === 'production';
 export const isTest = config.NODE_ENV === 'test';
+
+/**
+ * The operator settings the privacy notice needs but does not have: the
+ * operator's name and contact address (both), unless the notice links the
+ * operator's own policy (PRIVACY_POLICY_URL), which then names them.
+ */
+export function missingPrivacyOperatorSettings(
+  settings: Pick<typeof config, 'PRIVACY_OPERATOR_NAME' | 'PRIVACY_CONTACT_EMAIL' | 'PRIVACY_POLICY_URL'> = config,
+): string[] {
+  if (settings.PRIVACY_POLICY_URL) return [];
+  return [
+    ...(settings.PRIVACY_OPERATOR_NAME ? [] : ['PRIVACY_OPERATOR_NAME']),
+    ...(settings.PRIVACY_CONTACT_EMAIL ? [] : ['PRIVACY_CONTACT_EMAIL']),
+  ];
+}
+
+// The platform stores personal data (accounts, research participation): in
+// production the privacy notice must say who is responsible for it.
+if (isProd) {
+  const missing = missingPrivacyOperatorSettings();
+  if (missing.length > 0) {
+    console.warn(
+      `Privacy notice incomplete: ${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not set. `
+        + 'The /privacy page cannot name the operator (the data controller) or how to reach them; set them '
+        + '(or PRIVACY_POLICY_URL to your own policy) — see README.md "Privacy / GDPR".',
+    );
+  }
+}

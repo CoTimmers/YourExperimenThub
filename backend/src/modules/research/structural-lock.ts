@@ -19,9 +19,10 @@ import { jsonStrings } from './shared.js';
 // assignment modes, the imports, the completion rule's inputs (feedback
 // types, warm-up list and watch time, videos per participant, training video
 // selection — changing them would retroactively complete or un-complete
-// participants' videos) and the questionnaire's structure (whether it is
+// participants' videos), the questionnaire's structure (whether it is
 // shown, its question ids, types and order — answers are keyed by them; only
-// the wording of a question may change). A queued or running synthetic run
+// the wording of a question may change) and the informed-consent text (the
+// participants agreed to exactly that text). A queued or running synthetic run
 // locks the whole experiment: it reads the configuration after its
 // enrichment pass. Evaluated inside the saving transaction, after `SELECT …
 // FOR UPDATE` on the experiment row, which joins also lock (see
@@ -59,6 +60,7 @@ export const structuralSelect = {
   trainingVideoIds: true,
   endFormEnabled: true,
   questions: true,
+  consentText: true,
   // Not structural: read so a save derives the arm rows' `shared` flag.
   shareAlgorithm: true,
   syntheticRunStatus: true,
@@ -124,6 +126,7 @@ export interface IncomingStructure {
   trainingVideoIds: string;
   endFormEnabled: boolean;
   questions: ReadonlyArray<{ id: string; type: string }>;
+  consentText: string;
   /** Video rows in position order; null when the save keeps the stored videos. */
   videos: readonly SyncVideoRowInput[] | null;
   /** Imported participant rows; null when the save keeps the stored rows. */
@@ -221,6 +224,9 @@ export async function structuralChanges(
   ) {
     changes.push('questionnaire structure (questions added, removed, reordered or retyped; only the wording may change)');
   }
+  // Participants agreed to this exact text: an edit would leave consents that
+  // name another text (API-CONTRACT.md "Informed consent").
+  if (stored.consentText !== incoming.consentText) changes.push('informed consent text (participants agreed to it)');
 
   // The imports: after collection started their rows and raw texts must stay
   // exactly as stored (a content edit would otherwise be dropped while the

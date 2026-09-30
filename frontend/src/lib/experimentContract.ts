@@ -343,6 +343,8 @@ export const EXPERIMENT_LIMITS = {
   nameMaxLength: 200,
   datasetNameMaxLength: 300,
   participantInstructionsMaxLength: 10_000,
+  /** `consentText`: the study's informed-consent text (plain text; empty = no consent step). */
+  consentTextMaxLength: 20_000,
   /** Raw import blobs (`MAX_*_LENGTH` in the backend schemas), 5 000 000 characters together. */
   videoIdsMaxLength: 1_000_000,
   importedInteractionsMaxLength: 2_000_000,
@@ -401,7 +403,7 @@ export const SYNC_LIMITS = {
  */
 export const EXPERIMENT_SAVE_FIELDS = [
   'id', 'code', 'name', 'status', 'experimentPurpose', 'trainingVideoSelection', 'trainingVideoIds',
-  'participantInstructions', 'datasetMode', 'datasetName', 'videoIds', 'interactions', 'metadata', 'videoFormat',
+  'participantInstructions', 'consentText', 'datasetMode', 'datasetName', 'videoIds', 'interactions', 'metadata', 'videoFormat',
   'userIds', 'participantMode', 'participantEmails', 'openRouterModel', 'syntheticPersonas', 'syntheticSystemPrompt',
   'syntheticChoicePrompt', 'syntheticDecisionPrompt', 'syntheticQuestionnairePrompt', 'algorithms',
   'publishedAlgorithms', 'algorithmAssignmentMode', 'customAlgorithmName', 'customAlgorithmCode',
@@ -531,6 +533,14 @@ export const RESEARCH_ERROR_CODES = {
   interactionConflict: 'INTERACTION_CONFLICT',
   /** 503 on `POST …/assignment` (with Retry-After): the study is being saved (a large import) right now; retry the join. */
   studyBusy: 'STUDY_BUSY',
+  /**
+   * 409 on the first `POST …/assignment` of a study with a consent text that
+   * did not carry the participant's agreement (`consentTextHash`): show the
+   * consent step. Nothing was stored.
+   */
+  consentRequired: 'CONSENT_REQUIRED',
+  /** 409 on `POST …/assignment`: the consent text changed since the page loaded; reload the study and ask again. */
+  consentChanged: 'CONSENT_CHANGED',
 } as const
 
 /**

@@ -40,7 +40,7 @@ const YT2 = 'M7lc1UVf-VE'
 const CUSTOM_CHOICE_PROMPT = 'My own choice prompt, written by the researcher.'
 
 const researcher: User = {
-  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x',
+  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null,
 }
 
 function auth(): AuthContextValue {
@@ -52,7 +52,8 @@ function auth(): AuthContextValue {
     register: vi.fn(),
     logout: vi.fn(),
     refreshUser: vi.fn(),
-    setAccountProfile: vi.fn(),
+    updateUser: vi.fn(),
+    forgetDeletedAccount: vi.fn(),
   }
 }
 
@@ -66,7 +67,7 @@ function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     experimentPurpose: 'recommender',
     trainingVideoSelection: 'random',
     trainingVideoIds: '',
-    participantInstructions: '',
+    participantInstructions: '', consentText: '', consentTextHash: '',
     datasetMode: 'videoIds',
     datasetName: 'set',
     videoIds: `${YT1} | First video\n${YT2} | Second video`,
@@ -214,7 +215,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
   resetPlatformCapabilitiesForTests()
-  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false })
+  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })
   vi.mocked(endpoints.getFeed).mockResolvedValue({ items: [], nextCursor: null })
   vi.mocked(endpoints.getMine).mockResolvedValue({ items: [], nextCursor: null })
   vi.mocked(endpoints.search).mockResolvedValue({ items: [], nextCursor: null })
@@ -367,6 +368,25 @@ describe('saving keeps the status (no silent unpublish)', () => {
     expect(button('Add question').disabled).toBe(true)
   })
 
+  it('saves the informed consent text with the draft (never its server-derived hash) and locks it once participants joined', async () => {
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ consentText: 'Old text', consentTextHash: 'c'.repeat(64) }))
+    vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 6, status: 'published', createdAt: 'x', updatedAt: 'x', warnings: [] })
+    await renderEditor()
+    expect(container!.querySelector<HTMLTextAreaElement>('#consent-text')!.value).toBe('Old text')
+    await type('#consent-text', 'Who we are, what you do, what we keep, how to withdraw.')
+    await click(button('Save changes'))
+    const [body] = savedBodies()
+    expect(body!.experiment).toMatchObject({ consentText: 'Who we are, what you do, what we keep, how to withdraw.' })
+    expect(body!.experiment).not.toHaveProperty('consentTextHash')
+    await act(async () => root?.unmount())
+    container?.remove()
+
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ participantCount: 3, consentText: 'Agreed text' }))
+    await renderEditor()
+    expect(container!.querySelector<HTMLTextAreaElement>('#consent-text')!.disabled).toBe(true)
+    expect(text()).toContain('informed consent text')
+  })
+
   it('invites only the addresses added to a published email study', async () => {
     vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ participantMode: 'emailInvites', participantEmails: ['a@example.com'] }))
     vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 6, status: 'published', createdAt: 'x', updatedAt: 'x', warnings: [] })
@@ -516,7 +536,7 @@ describe('Videos on this platform (dataset mode `platform`)', () => {
 
   it('is offered where uploads are enabled even before any video exists, with a link to the upload page', async () => {
     vi.mocked(endpoints.getResearchCapabilities).mockResolvedValue(capabilities(false))
-    vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: true })
+    vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } })
     await renderEditor('/researcher/experiments/new')
     await click(dataStep())
     await click(checkbox('Videos on this platform'))
