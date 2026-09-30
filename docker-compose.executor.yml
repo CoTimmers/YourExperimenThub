@@ -150,6 +150,11 @@ services:
   # files.pythonhosted.org:443, nothing else (infra/egress-proxy/proxy.py).
   egress-proxy:
     build: ./infra/egress-proxy
+    # The executor finds the proxy by this label and pins its address into
+    # each build sandbox's /etc/hosts: gVisor sandboxes cannot use Docker's
+    # embedded DNS, so `egress-proxy` would not resolve there otherwise.
+    labels:
+      yeh.role: egress-proxy
     environment:
       PORT: "3128"
       ALLOWED_HOSTS: pypi.org:443,files.pythonhosted.org:443

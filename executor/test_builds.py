@@ -207,3 +207,50 @@ class BuildManagerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DockerBuildDriverProxyTests(unittest.TestCase):
+    """The build sandbox gets the egress proxy's address pinned in /etc/hosts
+    (gVisor sandboxes cannot use Docker's embedded DNS on the build network)."""
+
+    class StubCli:
+        def __init__(self, address: str | None):
+            self.address = address
+            self.popened: list[list[str]] = []
+            self.lookups: list[tuple[str, str]] = []
+
+        def labeled_container_ip(self, network: str, label: str) -> str | None:
+            self.lookups.append((network, label))
+            return self.address
+
+        def popen(self, args: list[str]) -> str:
+            self.popened.append(list(args))
+            return "process"
+
+    def test_the_proxy_address_is_pinned(self) -> None:
+        from yeh_executor.builds import DockerBuildDriver
+
+        cli = self.StubCli("172.20.0.5")
+        config = test_config(build_network="yeh_build", build_proxy_url="http://egress-proxy:3128")
+        self.assertEqual(DockerBuildDriver(cli, config).start_build("yeh-build-x", "img"), "process")  # type: ignore[arg-type]
+        self.assertEqual(cli.lookups, [("yeh_build", "yeh.role=egress-proxy")])
+        self.assertIn("egress-proxy:172.20.0.5", cli.popened[0])
+
+    def test_a_missing_proxy_fails_the_build_before_any_container_starts(self) -> None:
+        from yeh_executor.builds import DockerBuildDriver
+        from yeh_executor.dockercli import DockerError
+
+        cli = self.StubCli(None)
+        config = test_config(build_network="yeh_build", build_proxy_url="http://egress-proxy:3128")
+        with self.assertRaisesRegex(DockerError, "egress proxy is not running"):
+            DockerBuildDriver(cli, config).start_build("yeh-build-x", "img")  # type: ignore[arg-type]
+        self.assertEqual(cli.popened, [])
+
+    def test_an_ip_literal_proxy_needs_no_lookup(self) -> None:
+        from yeh_executor.builds import DockerBuildDriver
+
+        cli = self.StubCli(None)
+        config = test_config(build_network="yeh_build", build_proxy_url="http://10.1.2.3:3128")
+        DockerBuildDriver(cli, config).start_build("yeh-build-x", "img")  # type: ignore[arg-type]
+        self.assertEqual(cli.lookups, [])
+        self.assertNotIn("--add-host", cli.popened[0])

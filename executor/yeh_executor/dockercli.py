@@ -11,10 +11,12 @@ hashes as image tags).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ipaddress
 import json
 import os
 import subprocess
 from typing import IO, Any, Sequence
+from urllib.parse import urlsplit
 
 from .config import Config, SANDBOX_LABEL
 
@@ -122,10 +124,16 @@ def sandbox_run_args(config: Config, spec: SandboxSpec) -> list[str]:
     return args
 
 
-def build_run_args(config: Config, name: str, image: str) -> list[str]:
+def build_run_args(config: Config, name: str, image: str, proxy_ip: str | None = None) -> list[str]:
     """`docker run` arguments for an environment build sandbox (P3): same
     hardening, the build network + egress proxy instead of `--network none`,
-    larger tmpfs mounts (the overlay and pip's temp files), 2 GB memory."""
+    larger tmpfs mounts (the overlay and pip's temp files), 2 GB memory.
+
+    ``proxy_ip`` pins the proxy's host name in the sandbox's /etc/hosts
+    (``--add-host``): gVisor does not reach Docker's embedded DNS on a
+    user-defined network, so a build under runsc could not resolve it."""
+    proxy_host = proxy_hostname(config.build_proxy_url)
+    host_args = ["--add-host", f"{proxy_host}:{proxy_ip}"] if proxy_ip and proxy_host else []
     args = [
         "run", "-i", "--rm", "--init",
         "--name", name,
@@ -133,6 +141,7 @@ def build_run_args(config: Config, name: str, image: str) -> list[str]:
         "--label", "yeh.kind=build",
         "--runtime", config.sandbox_runtime,
         "--network", config.build_network,
+        *host_args,
         "--read-only",
         "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={config.env_max_mb}m,mode=1777",
         "--tmpfs", f"/work:rw,noexec,nosuid,nodev,size={config.env_max_mb}m,"
@@ -167,6 +176,22 @@ def build_run_args(config: Config, name: str, image: str) -> list[str]:
     ]
     return args
 
+
+
+EGRESS_PROXY_LABEL = "yeh.role=egress-proxy"
+
+
+def proxy_hostname(proxy_url: str) -> str | None:
+    """The host name of the build proxy URL, or None when it is an IP literal
+    (nothing to resolve) or unparsable."""
+    host = urlsplit(proxy_url).hostname
+    if not host:
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        return host
 
 
 def _raise_unless_missing_image(completed: "subprocess.CompletedProcess[bytes]", action: str) -> None:
@@ -258,6 +283,30 @@ class DockerCli:
 
     def remove_container(self, name: str) -> None:
         self.run(["rm", "-f", name], ok_codes=(0, 1), timeout=20)
+
+    def labeled_container_ip(self, network: str, label: str) -> str | None:
+        """IPv4 address on ``network`` of the one running container carrying
+        ``label``; None when there is none; DockerError when it is ambiguous."""
+        out = self.run(["ps", "-q", "--no-trunc", "--filter", f"network={network}", "--filter", f"label={label}"]).stdout.decode()
+        ids = [line.strip() for line in out.splitlines() if line.strip()]
+        if not ids:
+            return None
+        if len(ids) > 1:
+            raise DockerError(f"{len(ids)} running containers carry {label} on network {network}; expected one")
+        raw = self.run(["inspect", "--format", "{{json .NetworkSettings.Networks}}", ids[0]]).stdout.decode().strip()
+        try:
+            networks = json.loads(raw or "null")
+        except ValueError as error:
+            raise DockerError("could not parse docker inspect networks") from error
+        entry = networks.get(network) if isinstance(networks, dict) else None
+        address = entry.get("IPAddress") if isinstance(entry, dict) else None
+        if not isinstance(address, str) or not address:
+            return None
+        try:
+            ipaddress.ip_address(address)
+        except ValueError as error:
+            raise DockerError(f"unexpected container address {address[:60]!r}") from error
+        return address
 
     # -- images ------------------------------------------------------------------
 

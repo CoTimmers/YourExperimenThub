@@ -74,7 +74,8 @@ class IntegrationTests(unittest.TestCase):
         # Throwaway internal network + egress proxy (built from infra/egress-proxy).
         docker("build", "-q", "-t", cls.proxy_image, os.path.join(REPO_ROOT, "infra", "egress-proxy"))
         docker("network", "create", "--internal", cls.network)
-        docker("run", "-d", "--name", cls.proxy_name, "--network", cls.network, "--read-only", "--cap-drop", "ALL",
+        docker("run", "-d", "--name", cls.proxy_name, "--label", "yeh.role=egress-proxy",
+               "--network", cls.network, "--read-only", "--cap-drop", "ALL",
                "--security-opt", "no-new-privileges", "--memory", "128m", "--pids-limit", "64",
                "-e", "ALLOWED_HOSTS=pypi.org:443,files.pythonhosted.org:443", cls.proxy_image)
         docker("network", "connect", "bridge", cls.proxy_name)  # its own way out
@@ -220,7 +221,7 @@ class IntegrationTests(unittest.TestCase):
         body = (
             "report = {}\n"
             "try:\n    open('/usr/local/lib/python3.12/site-packages/evil.py', 'w').write('x'); report['write_site'] = 'ok'\n"
-            "except OSError as e:\n    report['write_site'] = type(e).__name__\n"
+            "except OSError as e:\n    report['write_site'] = errno.errorcode.get(e.errno, str(e.errno))\n"
             "open('/work/scratch.txt', 'w').write('fine'); report['write_work'] = 'ok'\n"
             "report['uid'] = os.getuid(); report['hostname_net'] = os.path.exists('/var/run/docker.sock')\n"
             "print(report)\n"
@@ -228,11 +229,13 @@ class IntegrationTests(unittest.TestCase):
         )
         status, result = self.call("POST", "/projects/validate", {
             "tenantId": "tenant-1", "imageTag": None, "baseId": "scientific-cpu-1", "dataset": dataset(), "request": rank_request(),
-            "files": project_with_rank(body),
+            "files": project_with_rank(body, extra_imports=", errno"),
         })
         self.assertEqual(status, 200, result)
         self.assertTrue(result["valid"], result)
-        self.assertIn("'write_site': 'OSError'", result["output"])
+        # Refused either way: runc reports EROFS (read-only mount), gVisor
+        # EACCES (its own read-only overlay).
+        self.assertRegex(result["output"], r"'write_site': '(EROFS|EACCES)'")
         self.assertIn("'write_work': 'ok'", result["output"])
         self.assertIn("'uid': 10001", result["output"])
         self.assertIn("'hostname_net': False", result["output"])

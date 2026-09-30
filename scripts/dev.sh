@@ -68,7 +68,7 @@ names+=("recommender")
 # sandbox base image (a few minutes); /readyz reports when it is usable.
 # Environment builds need the egress proxy: start it once with
 #   docker network create --internal yeh_build
-#   docker run -d --name egress-proxy --network yeh_build --restart unless-stopped \
+#   docker run -d --name egress-proxy --label yeh.role=egress-proxy --network yeh_build --restart unless-stopped \
 #     $(docker build -q infra/egress-proxy) && docker network connect bridge egress-proxy
 # The backend picks the executor up through EXECUTOR_URL/EXECUTOR_TOKEN in
 # backend/.env (defaults: http://127.0.0.1:7020 and the token below).

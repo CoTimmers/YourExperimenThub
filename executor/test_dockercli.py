@@ -10,7 +10,7 @@ import textwrap
 import unittest
 
 from testing_support import test_config
-from yeh_executor.dockercli import DockerCli, DockerError, SandboxSpec, build_run_args, sandbox_run_args
+from yeh_executor.dockercli import DockerCli, DockerError, SandboxSpec, build_run_args, proxy_hostname, sandbox_run_args
 
 FAKE_DOCKER = textwrap.dedent(
     """\
@@ -25,6 +25,11 @@ FAKE_DOCKER = textwrap.dedent(
         print(json.dumps({"runc": {"path": "runc"}, "runsc": {"path": "runsc"}})); sys.exit(0)
     if args[:2] == ["ps", "-aq"]:
         print("abc123\\n"); sys.exit(0)
+    if args[:2] == ["ps", "-q"]:
+        network = next(a.split("=", 1)[1] for a in args if a.startswith("network="))
+        print({"net-one": "proxy1", "net-two": "p1\\np2", "net-none": ""}.get(network, "")); sys.exit(0)
+    if args[:2] == ["inspect", "--format"]:
+        print(json.dumps({"net-one": {"IPAddress": "172.20.0.5"}, "bridge": {"IPAddress": "172.17.0.9"}})); sys.exit(0)
     if args[:2] == ["image", "inspect"]:
         if args[-1] == "missing:tag":
             sys.stderr.write("Error: No such image: missing:tag\\n"); sys.exit(1)
@@ -82,6 +87,19 @@ class ArgumentBuilderTests(unittest.TestCase):
             self.assertIn(expected, joined)
         self.assertNotIn("--volume", args)
 
+    def test_build_run_args_pin_the_proxy_host(self) -> None:
+        # gVisor sandboxes cannot use Docker's embedded DNS: the proxy name is
+        # pinned in /etc/hosts when its address is known.
+        config = test_config(build_network="yeh_build", build_proxy_url="http://egress-proxy:3128")
+        joined = " ".join(build_run_args(config, "yeh-build-x", "img", "172.20.0.5"))
+        self.assertIn("--network yeh_build --add-host egress-proxy:172.20.0.5", joined)
+        self.assertNotIn("--add-host", build_run_args(config, "yeh-build-x", "img"))
+        literal = test_config(build_proxy_url="http://10.1.2.3:3128")
+        self.assertIsNone(proxy_hostname(literal.build_proxy_url))
+        self.assertNotIn("--add-host", build_run_args(literal, "yeh-build-x", "img", "172.20.0.5"))
+        self.assertEqual(proxy_hostname("http://egress-proxy:3128"), "egress-proxy")
+        self.assertIsNone(proxy_hostname("not a url"))
+
     def test_env_configurable_limits(self) -> None:
         config = test_config(sandbox_memory_mb=2048, sandbox_cpus=2.0, sandbox_pids_limit=128, sandbox_runtime="kata")
         joined = " ".join(sandbox_run_args(config, SandboxSpec("n", "img", "e", "rank")))
@@ -124,6 +142,14 @@ class FakeBinaryTests(unittest.TestCase):
         self.assertFalse(self.cli.remove_image("missing:tag"))
         self.cli.remove_containers(["abc123"])
         self.assertIn('["rm", "-f", "abc123"]', self.calls())
+
+    def test_labeled_container_ip(self) -> None:
+        self.assertEqual(self.cli.labeled_container_ip("net-one", "yeh.role=egress-proxy"), "172.20.0.5")
+        self.assertIsNone(self.cli.labeled_container_ip("net-none", "yeh.role=egress-proxy"))
+        with self.assertRaises(DockerError):
+            self.cli.labeled_container_ip("net-two", "yeh.role=egress-proxy")
+        self.assertIn('["ps", "-q", "--no-trunc", "--filter", "network=net-one", "--filter", "label=yeh.role=egress-proxy"]',
+                      self.calls())
 
     def test_build_from_stdin_tar(self) -> None:
         import io

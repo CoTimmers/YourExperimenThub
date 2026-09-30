@@ -212,7 +212,11 @@ Consequences and mitigations:
 - **Builds** run in the same sandbox configuration with two differences: the
   network is the internal `yeh_build` network whose only other member is the
   egress proxy (CONNECT to `pypi.org:443` and `files.pythonhosted.org:443`,
-  nothing else — TLS stays end-to-end so the proxy cannot alter packages), and
+  nothing else — TLS stays end-to-end so the proxy cannot alter packages;
+  the executor finds the one running container labelled `yeh.role=egress-proxy`
+  on that network and pins its address with `--add-host`, because gVisor
+  sandboxes cannot use Docker's embedded DNS — a build fails with a clear
+  error when no such proxy runs), and
   the tmpfs mounts are `ENV_MAX_MB` each with 2 GB of memory. pip runs with
   `--only-binary=:all:` (no sdist builds) and `--no-cache-dir`; requirements
   are re-validated (≤ 40 lines, `name[extras]==version`, PEP 503 names, no

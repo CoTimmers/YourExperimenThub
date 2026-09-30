@@ -16,7 +16,7 @@ import uuid
 from typing import IO, Any, Callable, Protocol
 
 from .config import BASE_ID, Config
-from .dockercli import DockerCli, DockerError, build_run_args
+from .dockercli import EGRESS_PROXY_LABEL, DockerCli, DockerError, build_run_args, proxy_hostname
 from .tarclean import OverlayInfo, TarCleanError, clean_overlay_tar
 from .validation import big_wheel_hint, content_hash, image_tag_for
 
@@ -44,7 +44,23 @@ class DockerBuildDriver:
         self.config = config
 
     def start_build(self, name: str, image: str) -> subprocess.Popen[bytes]:
-        return self.cli.popen(build_run_args(self.config, name, image))
+        return self.cli.popen(build_run_args(self.config, name, image, self._proxy_ip()))
+
+    def _proxy_ip(self) -> str | None:
+        """The egress proxy's address on the build network, pinned into the
+        build sandbox's /etc/hosts: under gVisor the sandbox cannot use
+        Docker's embedded DNS, so the proxy name would not resolve. A proxy
+        URL with an IP literal needs nothing; a named proxy must be the one
+        running container labelled ``yeh.role=egress-proxy`` on that network."""
+        if proxy_hostname(self.config.build_proxy_url) is None:
+            return None
+        address = self.cli.labeled_container_ip(self.config.build_network, EGRESS_PROXY_LABEL)
+        if address is None:
+            raise DockerError(
+                f"the egress proxy is not running on the build network {self.config.build_network} "
+                f"(no running container labelled {EGRESS_PROXY_LABEL})"
+            )
+        return address
 
     def kill(self, name: str) -> None:
         for action in (self.cli.kill_container, self.cli.remove_container):
