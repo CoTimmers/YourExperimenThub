@@ -8,7 +8,9 @@ The only network path out of a build sandbox. It accepts exactly one thing:
 established the proxy relays bytes blindly — TLS stays end-to-end between pip
 and PyPI, so the proxy never sees or alters package data and cannot be used to
 reach anything else. Bounded: max concurrent tunnels, connect timeout, idle
-timeout and a hard per-tunnel lifetime.
+timeout, a hard per-tunnel lifetime and at most 2 x 256 KiB buffered per
+tunnel (a slow reader paces the fast side through TCP backpressure; it is
+never cut off).
 
 Environment: PORT (3128), ALLOWED_HOSTS, MAX_CONNECTIONS (32),
 CONNECT_TIMEOUT_SECONDS (10), IDLE_TIMEOUT_SECONDS (60),
@@ -28,6 +30,11 @@ import time
 
 MAX_REQUEST_LINE = 8 * 1024
 MAX_HEADER_LINES = 64
+# Bytes read from one side and not yet written to the other. Reading pauses
+# while it is full, so a slow reader slows the fast side down (TCP
+# backpressure) instead of growing memory: at most 2 x this per tunnel.
+MAX_PENDING_BYTES = 256 * 1024
+RECV_BYTES = 64 * 1024
 
 
 def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -149,9 +156,20 @@ class ConnectHandler(socketserver.StreamRequestHandler):
         log("tunnel_closed", host=host, port=port, bytesToUpstream=sent, bytesToClient=received)
 
     def relay(self, upstream: socket.socket) -> tuple[int, int]:
+        """Copies bytes both ways until both directions ended, the tunnel
+        idled out or reached its lifetime. Non-blocking sockets driven by
+        select() on readability AND writability, one bounded buffer per
+        direction: a peer that reads slower than the other side writes is
+        paced, never cut off (sendall() on a non-blocking socket raised as
+        soon as the peer's buffer was full and tore the tunnel down)."""
         client = self.connection
         client.setblocking(False)
         upstream.setblocking(False)
+        peer = {client: upstream, upstream: client}
+        # pending[s]: bytes waiting to be written TO s.
+        pending: dict[socket.socket, bytearray] = {client: bytearray(), upstream: bytearray()}
+        reading = {client: True, upstream: True}
+        write_shut = {client: False, upstream: False}
         started = time.monotonic()
         last_activity = started
         sent = received = 0
@@ -160,33 +178,54 @@ class ConnectHandler(socketserver.StreamRequestHandler):
                 now = time.monotonic()
                 if now - last_activity > self.server.idle_timeout or now - started > self.server.max_lifetime:
                     break
-                readable, _, errored = select.select([client, upstream], [], [client, upstream], 1.0)
-                if errored:
+                for source in (client, upstream):
+                    # A side that ended: once what it sent is delivered, pass
+                    # the end on (half-close), so the other side sees EOF.
+                    target = peer[source]
+                    if not reading[source] and not pending[target] and not write_shut[target]:
+                        write_shut[target] = True
+                        try:
+                            target.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                if not reading[client] and not reading[upstream] and not pending[client] and not pending[upstream]:
                     break
-                closed = False
-                for source in readable:
+                readers = [s for s in (client, upstream) if reading[s] and len(pending[peer[s]]) < MAX_PENDING_BYTES]
+                writers = [s for s in (client, upstream) if pending[s]]
+                if not readers and not writers:
+                    break
+                readable, writable, _ = select.select(readers, writers, [], 1.0)
+                failed = False
+                for target in writable:
                     try:
-                        data = source.recv(65536)
+                        count = target.send(pending[target])
                     except (BlockingIOError, InterruptedError):
                         continue
                     except OSError:
-                        closed = True
+                        failed = True
+                        break
+                    del pending[target][:count]
+                    last_activity = time.monotonic()
+                    if target is upstream:
+                        sent += count
+                    else:
+                        received += count
+                if failed:
+                    break
+                for source in readable:
+                    try:
+                        data = source.recv(RECV_BYTES)
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except OSError:
+                        failed = True
                         break
                     if not data:
-                        closed = True
-                        break
-                    target = upstream if source is client else client
-                    try:
-                        target.sendall(data)
-                    except OSError:
-                        closed = True
-                        break
+                        reading[source] = False
+                        continue
+                    pending[peer[source]] += data
                     last_activity = time.monotonic()
-                    if source is client:
-                        sent += len(data)
-                    else:
-                        received += len(data)
-                if closed:
+                if failed:
                     break
         finally:
             try:

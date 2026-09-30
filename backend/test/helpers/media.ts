@@ -103,6 +103,11 @@ export async function createTestVideo(options: TestVideoOptions) {
     thumbPath = `thumbs/${id}.jpg`;
     await storage.save(thumbPath, Readable.from([Buffer.from([0xff, 0xd8, 0xff, 0xd9])]));
   }
+  // Accounted like an upload: the owner's storageUsedBytes covers every video.
+  await prisma.user.update({
+    where: { id: options.ownerId },
+    data: { storageUsedBytes: { increment: bytes.length } },
+  });
   const video = await prisma.video.create({
     data: {
       id,

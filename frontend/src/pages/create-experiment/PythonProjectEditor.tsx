@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
 import { validateResearchProject, type ResearchProjectValidation } from '../../api/endpoints.ts'
-import { ENVIRONMENT_STATUS_LABELS, formatBytes, isEnvironmentSelectable } from '../../lib/environments.ts'
+import { ENVIRONMENT_STATUS_LABELS, formatBytes, isEnvironmentSelectable, sandboxRequestErrorMessage } from '../../lib/environments.ts'
 import {
   DEFAULT_ENVIRONMENT_BASE_ID,
+  EXPERIMENT_LIMITS,
   PROJECT_ENTRY_FILE,
   PROJECT_LIMITS,
-  RESEARCH_ERROR_CODES,
   type ProjectValidationStage,
 } from '../../lib/experimentContract.ts'
 import {
@@ -40,13 +40,7 @@ interface ValidationState {
 }
 
 function validationRequestError(reason: unknown): string {
-  if (reason instanceof ApiError) {
-    if (reason.code === RESEARCH_ERROR_CODES.computeQuotaExceeded) {
-      return `Your daily compute budget is exhausted; validation is available again tomorrow. ${reason.message}`
-    }
-    if (reason.status === 429) return 'Too many validations in a row. Wait a minute and try again.'
-    return reason.message
-  }
+  if (reason instanceof ApiError) return sandboxRequestErrorMessage(reason, 'The project could not be validated.')
   return reason instanceof Error ? reason.message : 'The project could not be validated.'
 }
 
@@ -251,6 +245,7 @@ export default function PythonProjectEditor({
             id="custom-project-algorithm-name"
             className="input"
             value={name}
+            maxLength={EXPERIMENT_LIMITS.customAlgorithmNameMaxLength}
             onChange={(event) => onNameChange(event.currentTarget.value)}
             placeholder="my-python-project"
           />
@@ -323,6 +318,7 @@ export default function PythonProjectEditor({
                       className="input"
                       aria-label={`New path for ${path}`}
                       value={rename.to}
+                      maxLength={PROJECT_LIMITS.pathMaxLength}
                       autoFocus
                       onChange={(event) => setRename({ ...rename, to: event.currentTarget.value, error: null })}
                       onKeyDown={(event) => {
@@ -372,6 +368,7 @@ export default function PythonProjectEditor({
               aria-label="New file path"
               placeholder="helpers.py or data/weights.json"
               value={newPath}
+              maxLength={PROJECT_LIMITS.pathMaxLength}
               aria-invalid={newPathError ? 'true' : undefined}
               aria-describedby={newPathError ? 'custom-project-new-path-error' : undefined}
               onChange={(event) => {

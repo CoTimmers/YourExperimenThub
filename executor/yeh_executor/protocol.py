@@ -2,13 +2,24 @@
 
 The agent shares a process with researcher code, so every byte it sends is
 attacker-controlled: bounded line length, exact shapes, bounded strings,
-finite numbers. Anything else is a ProtocolViolation and kills the sandbox."""
+finite numbers, and the per-call nonce echoed back. Anything else is a
+ProtocolViolation and kills the sandbox.
+
+Nonce binding: every request carries a fresh random ``nonce`` that the agent
+echoes in its reply, so a reply line prepared before the call (by a
+background thread, or left over from an earlier call) is rejected. Code that
+runs during the call itself shares the agent's process and can read the
+nonce; it can then only forge the reply to its own experiment's request,
+whose ranking it controls anyway (the reply is still validated: known
+candidate ids, finite scores)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hmac
 import json
 import math
+import secrets
 from typing import Any
 
 MAX_LINE_BYTES = 4 * 1024 * 1024
@@ -16,6 +27,8 @@ MAX_OUTPUT_CHARS = 16 * 1024 + 128
 MAX_ERROR_CHARS = 2_000
 MAX_TRACEBACK_CHARS = 4_000
 MAX_SCORES = 500
+PROTOCOL_VERSION = 2
+NONCE_RE_CHARS = frozenset("0123456789abcdef")
 STAGES = frozenset({"boot", "ping", "load", "init", "fit", "rank", "output", "protocol"})
 
 
@@ -46,6 +59,8 @@ class AgentResponse:
 
 
 def encode_message(message: dict[str, Any]) -> bytes:
+    """One request line; ``ensure_ascii=False`` keeps it compact (the agent
+    decodes UTF-8)."""
     return json.dumps(message, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode("utf-8") + b"\n"
 
 
@@ -55,7 +70,14 @@ def _str(value: Any, limit: int, name: str) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
-def parse_response(line: bytes, *, expected_op: str | None = None, candidate_ids: list[str] | None = None) -> AgentResponse:
+def new_nonce() -> str:
+    return secrets.token_hex(16)
+
+
+def parse_response(line: bytes, *, expected_op: str | None = None, candidate_ids: list[str] | None = None,
+                   expected_nonce: str | None = None) -> AgentResponse:
+    """``expected_nonce`` is required for every reply except the boot line
+    (written before any request exists)."""
     if len(line) > MAX_LINE_BYTES:
         raise ProtocolViolation("response line too long")
     try:
@@ -75,6 +97,12 @@ def parse_response(line: bytes, *, expected_op: str | None = None, candidate_ids
         raise ProtocolViolation("response.op is invalid")
     if expected_op is not None and stage != "protocol" and op != expected_op:
         raise ProtocolViolation(f"response.op mismatch (expected {expected_op})")
+    if expected_nonce is not None:
+        nonce = data.get("nonce")
+        if not isinstance(nonce, str) or not hmac.compare_digest(nonce, expected_nonce):
+            raise ProtocolViolation("response nonce mismatch (a reply that does not answer this request)")
+    elif stage != "boot":
+        raise ProtocolViolation("only the boot line may come without a request")
     duration = data.get("durationMs", 0)
     if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(float(duration)):
         raise ProtocolViolation("response.durationMs is invalid")
@@ -126,8 +154,12 @@ def parse_response(line: bytes, *, expected_op: str | None = None, candidate_ids
             parsed[key] = float(value)
         response.scores = parsed
     elif stage == "boot":
+        protocol = data.get("protocol")
+        if protocol != PROTOCOL_VERSION or isinstance(protocol, bool):
+            raise ProtocolViolation(f"the sandbox agent speaks protocol {str(protocol)[:20]}, expected {PROTOCOL_VERSION} "
+                                    "(rebuild the base image and the environments built on it)")
         response.extra = {
             "python": _str(data.get("python", ""), 40, "boot.python"),
-            "protocol": data.get("protocol") if isinstance(data.get("protocol"), int) else None,
+            "protocol": protocol,
         }
     return response

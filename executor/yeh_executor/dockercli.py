@@ -12,12 +12,40 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 import subprocess
 from typing import IO, Any, Sequence
 
 from .config import Config, SANDBOX_LABEL
 
 AGENT_COMMAND = ("python", "-I", "/opt/yeh/agent.py", "--work", "/work/project")
+# The runtime canary (service.verify_runtime): reports what the kernel inside
+# a sandbox looks like — the kernel log (syslog(2) READ_ALL, which gVisor's
+# sentry answers with its own fake boot log and no capability check),
+# /proc/version and the boot id. Fixed code, no input; runs in a sandbox with
+# the exact same options as researcher code.
+CANARY_SCRIPT = (
+    "import ctypes, json\n"
+    "out = {'syslog': '', 'syslogErrno': 0, 'procVersion': '', 'bootId': ''}\n"
+    "try:\n"
+    "    libc = ctypes.CDLL(None, use_errno=True)\n"
+    "    buf = ctypes.create_string_buffer(16384)\n"
+    "    n = libc.klogctl(3, buf, 16384)\n"
+    "    if n > 0:\n"
+    "        out['syslog'] = buf.raw[:n].decode('utf-8', 'replace')\n"
+    "    else:\n"
+    "        out['syslogErrno'] = ctypes.get_errno()\n"
+    "except Exception as error:\n"
+    "    out['syslogErrno'] = -1\n"
+    "for key, path in (('procVersion', '/proc/version'), ('bootId', '/proc/sys/kernel/random/boot_id')):\n"
+    "    try:\n"
+    "        with open(path) as handle:\n"
+    "            out[key] = handle.read(512).strip()\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "print(json.dumps(out))\n"
+)
+CANARY_COMMAND = ("python", "-I", "-c", CANARY_SCRIPT)
 BUILD_COMMAND = ("python", "-I", "/opt/yeh/build.py")
 THREAD_CAP_ENV = (
     "OPENBLAS_NUM_THREADS=1",
@@ -26,6 +54,18 @@ THREAD_CAP_ENV = (
     "NUMEXPR_NUM_THREADS=1",
     "VECLIB_MAXIMUM_THREADS=1",
 )
+
+
+# Every `docker` client is a Go process in the executor's own cgroup, and an
+# attached `docker run -i` one lives as long as its sandbox: its OS thread
+# count follows GOMAXPROCS, i.e. the host's CPU count by default (12+ threads
+# on a large host). Pinned, so the executor's pids budget (README "Process and
+# memory budget") does not depend on the machine: ~8 threads per client.
+DOCKER_CLI_GOMAXPROCS = "2"
+
+
+def docker_cli_env() -> dict[str, str]:
+    return {**os.environ, "GOMAXPROCS": DOCKER_CLI_GOMAXPROCS}
 
 
 class DockerError(Exception):
@@ -40,7 +80,7 @@ class SandboxSpec:
     name: str
     image: str
     experiment_label: str
-    kind: str  # "rank" | "validate"
+    kind: str  # "rank" | "validate" | "canary"
 
 
 def sandbox_run_args(config: Config, spec: SandboxSpec) -> list[str]:
@@ -78,7 +118,7 @@ def sandbox_run_args(config: Config, spec: SandboxSpec) -> list[str]:
     for variable in THREAD_CAP_ENV:
         args += ["--env", variable]
     args.append(spec.image)
-    args += list(AGENT_COMMAND)
+    args += list(CANARY_COMMAND if spec.kind == "canary" else AGENT_COMMAND)
     return args
 
 
@@ -166,6 +206,7 @@ class DockerCli:
                 capture_output=True,
                 timeout=self.timeout if timeout is None else timeout,
                 check=False,
+                env=docker_cli_env(),
             )
         except FileNotFoundError as error:
             raise DockerError(f"docker binary not found: {self.binary}") from error
@@ -184,6 +225,7 @@ class DockerCli:
             return subprocess.Popen(
                 [self.binary, *args],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=docker_cli_env(),
             )
         except FileNotFoundError as error:
             raise DockerError(f"docker binary not found: {self.binary}") from error

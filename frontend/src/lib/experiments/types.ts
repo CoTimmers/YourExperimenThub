@@ -1,21 +1,28 @@
-import type { PublishedAlgorithmDetail } from '../../api/types.ts'
+import type { PublishedAlgorithmSnapshot } from '../../api/types.ts'
 import type {
   AlgorithmAssignmentMode,
   AlgorithmAssignmentSource,
   CustomAlgorithmMode,
+  DatasetMode,
+  ExperimentSaveField,
   ExperimentPurpose,
   ExperimentStatus,
   FeedbackType,
+  InteractionSource,
+  ParticipantLanguage,
   ParticipantMode,
+  ParticipantSource,
   PostFilterMethod,
   PreFilterMethod,
   QuestionType,
   RankingEventSource,
   RankingOutcome,
   RankingReason,
+  ResearchTableName,
   SyntheticCallResultStatus,
   SyntheticRunStatus,
   TrainingVideoSelection,
+  VideoFormat,
 } from '../experimentContract.ts'
 
 // Enumerations and limits are mirrored from the backend in experimentContract.ts;
@@ -24,18 +31,22 @@ export type {
   AlgorithmAssignmentMode,
   AlgorithmAssignmentSource,
   CustomAlgorithmMode,
+  DatasetMode,
   ExperimentPurpose,
   ExperimentStatus,
   FeedbackType,
+  InteractionSource,
+  ParticipantLanguage,
   ParticipantMode,
+  ParticipantReference,
+  ParticipantSource,
   PostFilterMethod,
   PreFilterMethod,
   QuestionType,
   SyntheticRunStatus,
   TrainingVideoSelection,
+  VideoFormat,
 } from '../experimentContract.ts'
-export type VideoFormat = 'long' | 'short'
-export type DatasetMode = 'existing' | 'videoIds' | 'interactions'
 export type ExternalVideoSource = 'youtube' | 'directUrl' | 'unsupported'
 
 export interface SyntheticPersona {
@@ -51,6 +62,13 @@ export interface FeedbackQuestion {
   type: QuestionType
 }
 
+/**
+ * The experiment definition. The owner's complete draft (`GET …/database`)
+ * carries the raw researcher imports `videoIds`, `interactions`, `metadata`
+ * and `userIds`; draft summaries (`GET …/mine`, PATCH answers) leave them out
+ * and are normalised to `''` here — so only a complete draft may be saved back
+ * (`upsertExperiment`), never a summary.
+ */
 export interface ExperimentDraft {
   id: string
   researcherId?: string
@@ -70,22 +88,19 @@ export interface ExperimentDraft {
   userIds: string
   participantMode: ParticipantMode
   participantEmails: string[]
-  syntheticUsers: boolean
   openRouterModel: string
   syntheticPersonas: SyntheticPersona[]
   syntheticSystemPrompt: string
   syntheticChoicePrompt: string
   syntheticDecisionPrompt: string
   syntheticQuestionnairePrompt: string
-  syntheticPromptVersion: number
   syntheticRunStatus?: SyntheticRunStatus
-  /** Which OpenRouter key the last synthetic run used (owner payloads only, contract C8). */
   syntheticRunCompleted?: number
   syntheticRunTotal?: number
   syntheticRunError?: string
   algorithms: string[]
-  /** Immutable catalog snapshots selected as experiment arms. */
-  publishedAlgorithms: PublishedAlgorithmDetail[]
+  /** Immutable catalog snapshots selected as experiment arms (arm id `published:<publicationId>`). */
+  publishedAlgorithms: PublishedAlgorithmSnapshot[]
   algorithmAssignmentMode: AlgorithmAssignmentMode
   customAlgorithmName: string
   customAlgorithmCode: string
@@ -101,6 +116,8 @@ export interface ExperimentDraft {
   customProjectFiles: Record<string, string>
   /** Researcher environment id, or `''` for the shared base image. */
   customProjectEnvironmentId: string
+  /** Language of the participant-facing interface (contract C20). */
+  participantLanguage: ParticipantLanguage
   preFilterMethods: PreFilterMethod[]
   postFilterMethods: PostFilterMethod[]
   customPreFilterName: string
@@ -129,6 +146,19 @@ export interface ExperimentDraft {
   updatedAt: string
 }
 
+/** The raw researcher imports: optional in a save of an existing experiment (left out = the stored value is kept). */
+export type ExperimentRawImportField = 'videoIds' | 'interactions' | 'metadata' | 'userIds'
+
+/**
+ * `experiment` of `PUT …/database`: the writable fields (`EXPERIMENT_SAVE_FIELDS`).
+ * `status` only when the save creates the experiment (a save of an existing
+ * one is refused with it: status changes are PATCH only); the raw imports
+ * only when they changed.
+ */
+export type ExperimentSaveDraft =
+  Omit<Pick<ExperimentDraft, ExperimentSaveField>, 'status' | ExperimentRawImportField>
+  & Partial<Pick<ExperimentDraft, 'status' | ExperimentRawImportField>>
+
 export interface ExternalVideoItem {
   id: string
   source: ExternalVideoSource
@@ -140,15 +170,7 @@ export interface ExternalVideoItem {
   streamUrl: string | null
 }
 
-export type ExperimentTableName =
-  | 'videos'
-  | 'users'
-  | 'interactions'
-  | 'algorithms'
-  | 'feedbackQuestions'
-  | 'questionnaireResponses'
-  | 'syntheticLlmCalls'
-  | 'rankingEvents'
+export type ExperimentTableName = ResearchTableName
 export type ExperimentVideoSource = ExternalVideoSource | 'platform'
 
 export interface ExperimentVideoRow {
@@ -177,15 +199,27 @@ export interface ExperimentVideoRow {
   playable: boolean
 }
 
+/** A video of the summaries and participant payloads (contract C15): the row without `metadataJson`. */
+export type ExperimentVideoSummaryRow = Omit<ExperimentVideoRow, 'metadataJson'>
+
+/**
+ * A participant row. The server writes every row except researcher imports
+ * (`source: 'imported'`), which are the only user rows a save stores.
+ * `externalId` (the recruitment id given at join time, contract C12) is part
+ * of the owner table rows only.
+ */
 export interface ExperimentUserRow {
   experimentId: string
   userId: string
-  source: 'imported' | 'interaction' | 'synthetic' | 'open'
+  externalId?: string
+  source: ParticipantSource
   profile: string
   contactAgain: boolean
   algorithmId: string
   assignmentSource: AlgorithmAssignmentSource
   joinedAt: string
+  /** Server rows only: distinct videos the participant reported unavailable (owner and shared tables, exports). */
+  skippedVideoCount?: number
 }
 
 export interface ExperimentInteractionRow {
@@ -204,9 +238,17 @@ export interface ExperimentInteractionRow {
   recommendationLatencyMs: string
   textFeedback: string
   createdAt: string
-  source: 'imported' | 'runtime'
+  /** `imported` rows come with the dataset; the server writes `runtime` (participants) and `synthetic` (persona runs) rows. */
+  source: InteractionSource
   metadata: string
 }
+
+/**
+ * One participant event as `POST …/interactions` takes it (strict): the row
+ * without `createdAt` — the server stamps its own time; the client's clock
+ * travels in the metadata (`clientCreatedAt`).
+ */
+export type ParticipantInteractionRow = Omit<ExperimentInteractionRow, 'createdAt'> & { source: 'runtime' }
 
 export interface ExperimentAlgorithmRow {
   experimentId: string
@@ -259,12 +301,11 @@ export interface ExperimentSyntheticLlmCallRow {
   status: 'running' | 'completed' | 'repaired' | 'invalid' | 'failed'
   error: string
   latencyMs: number
-  /** Added by newer servers; older cached rows may not carry it. */
-  resultStatus?: SyntheticCallResultStatus
+  resultStatus: SyntheticCallResultStatus
   createdAt: string
 }
 
-/** One server-recorded Python ranking attempt (contract C9; owner payloads only). */
+/** One server-recorded Python ranking attempt (contracts C9/C13; owner tables only). */
 export interface ExperimentRankingEventRow {
   id: string
   experimentId: string
@@ -272,40 +313,116 @@ export interface ExperimentRankingEventRow {
   algorithmId: string
   outcome: RankingOutcome
   reason: RankingReason
-  /** JSON string array as stored by the server (see parseRankingWarnings). */
+  /** JSON-encoded string array as stored by the server (`"[]"` when none). */
   warnings: string
   candidateCount: number
   returnedCount: number
   latencyMs: number
   source: RankingEventSource
+  /** The `slateId` returned to the participant (impressions reuse it as `recommendationSetId`); `''` for synthetic events. */
+  slateId: string
   createdAt: string
 }
 
-export interface ExperimentDatabase {
-  experiment: {
-    id: string
-    code: string
-    name: string
-    researcherId: string
-    status: ExperimentStatus
-    datasetMode: DatasetMode
-    videoFormat: VideoFormat
-    preFilterMethods: PreFilterMethod[]
-    postFilterMethods: PostFilterMethod[]
-    customPreFilterName: string
-    customPostFilterName: string
-    createdAt: string
-    updatedAt: string
-  }
+/** `database.experiment` of every payload (participant and shared payloads omit `researcherId`). */
+export interface ExperimentDatabaseHeader {
+  id: string
+  code: string
+  name: string
+  researcherId?: string
+  status: ExperimentStatus
+  datasetMode: DatasetMode
+  videoFormat: VideoFormat
+  preFilterMethods: PreFilterMethod[]
+  postFilterMethods: PostFilterMethod[]
+  customPreFilterName: string
+  customPostFilterName: string
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * The definition tables served with a study (contract C15): owner and shared
+ * summaries and the participant payload. Result tables are read page by page
+ * (`GET …/tables/:table`) or exported, never shipped whole.
+ */
+export interface ExperimentDefinitionTables {
+  experiment: ExperimentDatabaseHeader
+  videos: ExperimentVideoSummaryRow[]
+  algorithms: ExperimentAlgorithmRow[]
+  feedbackQuestions: ExperimentFeedbackQuestionRow[]
+}
+
+/** Row counts of the owner summary (`GET …/database`). */
+export interface ExperimentTableCounts {
+  videos: number
+  users: number
+  interactions: number
+  questionnaireResponses: number
+  syntheticLlmCalls: number
+  rankingEvents: number
+}
+
+/** Row counts of a shared dataset summary (no LLM audit rows or ranking events). */
+export type SharedDatasetTableCounts = Pick<ExperimentTableCounts, 'videos' | 'users' | 'interactions' | 'questionnaireResponses'>
+
+/**
+ * The researcher imports a draft derives (`buildExperimentDatabase`): full
+ * rows as the tables serve them. A save sends them in the save's row shapes
+ * (`ExperimentSyncDatabase`).
+ */
+export interface ExperimentImportTables {
   videos: ExperimentVideoRow[]
   users: ExperimentUserRow[]
   interactions: ExperimentInteractionRow[]
-  algorithms: ExperimentAlgorithmRow[]
-  feedbackQuestions: ExperimentFeedbackQuestionRow[]
-  questionnaireResponses: ExperimentQuestionnaireResponseRow[]
-  syntheticLlmCalls: ExperimentSyntheticLlmCallRow[]
-  /** Newest first, bounded by the server; absent from participant and public payloads. */
-  rankingEvents: ExperimentRankingEventRow[]
+}
+
+/** The identity of a video row: what a save must send for every video (the rest is enrichment). */
+export type ExperimentVideoIdentityField =
+  'videoId' | 'source' | 'sourceId' | 'title' | 'url' | 'providerUrl' | 'thumbnailUrl' | 'datasetName' | 'position' | 'playable'
+
+/**
+ * A video of a save: the identity fields; the enrichment fields are optional
+ * and only matter for video ids the study does not have yet (the server owns
+ * the enrichment of the videos it has).
+ */
+export type ExperimentSyncVideoRow =
+  Pick<ExperimentVideoRow, ExperimentVideoIdentityField>
+  & Partial<Omit<ExperimentVideoRow, 'experimentId' | ExperimentVideoIdentityField>>
+
+/** An imported participant of a save (stored with `source: 'imported'`). */
+export interface ExperimentSyncUserRow {
+  userId: string
+  profile: string
+  algorithmId: string
+  assignmentSource: 'manual' | 'unassigned'
+  joinedAt: string
+}
+
+/** An imported interaction of a save (stored with `source: 'imported'`). */
+export type ExperimentSyncInteractionRow = Omit<ExperimentInteractionRow, 'experimentId' | 'source'>
+
+/**
+ * The `database` of `PUT …/database` (API-CONTRACT.md "Saving a study"): the
+ * researcher imports only. Arm and questionnaire rows are derived by the
+ * server from the draft; participant, answer, LLM and ranking rows are the
+ * server's. A table left out keeps its stored rows (an existing study).
+ */
+export interface ExperimentSyncDatabase {
+  videos?: ExperimentSyncVideoRow[]
+  users?: ExperimentSyncUserRow[]
+  interactions?: ExperimentSyncInteractionRow[]
+}
+
+/**
+ * The imported rows an "existing dataset" study is built from: a shared
+ * dataset's tables when it is created, the study's own imported rows when it is
+ * edited (read page by page, contract C15).
+ */
+export interface ExistingDatasetSource {
+  videos: ExperimentVideoRow[]
+  users: ExperimentUserRow[]
+  interactions: ExperimentInteractionRow[]
 }
 
 export interface ExperimentQuestionnaireAnswerInput {
@@ -315,7 +432,11 @@ export interface ExperimentQuestionnaireAnswerInput {
 }
 
 export interface RecordExperimentInteractionInput {
-  userId: string
+  /**
+   * Idempotency id of the event (`impressionInteractionId` for impressions);
+   * a fresh random id when omitted. The server stores one row per id.
+   */
+  interactionId?: string
   videoId: string
   eventType: string
   rating?: string | number
@@ -327,10 +448,7 @@ export interface RecordExperimentInteractionInput {
   recommendedVideos?: RecommendationVideoInput[]
   recommendationLatencyMs?: string | number
   textFeedback?: string
-  userProfile?: string
-  contactAgain?: boolean
   metadata?: Record<string, unknown>
-  createdAt?: string
 }
 
 export interface RecommendationVideoInput {
@@ -387,7 +505,6 @@ export interface ExperimentDisplayVideoItem extends Omit<ExternalVideoItem, 'sou
   likeCount: string
   commentCount: string
   tags: string
-  metadataJson: string
   enrichmentStatus: string
   enrichedAt: string
   enrichmentError: string

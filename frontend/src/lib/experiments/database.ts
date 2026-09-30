@@ -1,28 +1,19 @@
-import {
-  experimentAlgorithmIds,
-  isAssignmentSource,
-  knownAlgorithmId,
-  parseUserRows,
-  publishedAlgorithmArmId,
-} from './algorithms.ts'
-import { BASELINE_ALGORITHMS } from './catalog.ts'
-import { normalizeRecommendedVideoIds, parseInteractionRows } from './csv.ts'
-import { databaseStorageKey, migrateResearchStorage, parseStoredDatabase, readStorage, writeStorage } from './storage.ts'
+import { parseUserRows } from './algorithms.ts'
+import { parseInteractionRows } from './csv.ts'
 import type {
-  ExperimentAlgorithmRow,
-  ExperimentDatabase,
+  ExistingDatasetSource,
+  ExperimentDefinitionTables,
   ExperimentDisplayVideoItem,
   ExperimentDraft,
-  ExperimentFeedbackQuestionRow,
+  ExperimentImportTables,
   ExperimentInteractionRow,
-  ExperimentRankingEventRow,
-  ExperimentTableName,
   ExperimentUserRow,
   ExperimentVideoRow,
+  ExperimentVideoSummaryRow,
   ExternalVideoItem,
 } from './types.ts'
+import { YOUTUBE_VIDEO_ID_PATTERN } from '../experimentContract.ts'
 import {
-  YOUTUBE_ID_RE,
   extractYouTubeId,
   parseExternalVideoIds,
   safeExternalStreamUrl,
@@ -30,8 +21,16 @@ import {
   youtubeThumbnailUrl,
 } from './videoSources.ts'
 
-/** Schema tag written by experimentDatabaseJson(); unrelated to the browser cache version. */
-export const EXPERIMENT_DATABASE_EXPORT_SCHEMA = 'yeh.experiment.database.v3'
+/*
+ * The experiment "database" as the client sees it (contract C15):
+ * - a save (`PUT …/database`) sends the draft plus the researcher's imports,
+ *   derived here from the complete draft (raw import fields) or, for an
+ *   "existing dataset" study, from imported rows read from the server; the
+ *   server derives the arm and questionnaire rows itself;
+ * - studies are served with their definition tables only (videos without
+ *   provider metadata, arms, questions); result tables are paged or exported
+ *   by the server and never cached in the browser.
+ */
 
 function videoEnrichmentDefaults(status = 'pending'): Pick<
   ExperimentVideoRow,
@@ -66,6 +65,12 @@ function videoEnrichmentDefaults(status = 'pending'): Pick<
   }
 }
 
+/**
+ * Video rows derived from the draft. They carry no enrichment: the server
+ * keeps the stored enrichment (and playability) of every video id it already
+ * has (`preserveExistingEnrichment`), so a save never wipes provider metadata
+ * the client did not load.
+ */
 function videoRowsForExperiment(
   experiment: ExperimentDraft,
   interactions: ExperimentInteractionRow[],
@@ -134,149 +139,49 @@ function videoRowsForExperiment(
   }))
 }
 
-function userRowsForExperiment(experiment: ExperimentDraft, interactions: ExperimentInteractionRow[]): ExperimentUserRow[] {
-  const users = parseUserRows(experiment.userIds, experiment)
-  const seen = new Set(users.map((user) => user.userId))
-  const algorithmIds = experimentAlgorithmIds(experiment)
-  for (const interaction of interactions) {
-    if (!interaction.userId || seen.has(interaction.userId)) continue
-    seen.add(interaction.userId)
-    const algorithmId = knownAlgorithmId(interaction.algorithmId, algorithmIds)
-    users.push({
-      experimentId: experiment.id,
-      userId: interaction.userId,
-      source: 'interaction',
-      profile: '',
-      contactAgain: false,
-      algorithmId,
-      assignmentSource: algorithmId ? 'manual' : 'unassigned',
-      joinedAt: interaction.createdAt,
-    })
-  }
-  if (experiment.participantMode === 'synthetic') {
-    for (const persona of experiment.syntheticPersonas) {
-      for (let run = 1; run <= persona.runCount; run += 1) {
-        users.push({
-          experimentId: experiment.id,
-          userId: `synthetic-${persona.id}-run-${run}`,
-          source: 'synthetic',
-          profile: `${persona.name}: ${persona.description}`,
-          contactAgain: false,
-          algorithmId: '',
-          assignmentSource: 'unassigned',
-          joinedAt: '',
-        })
-      }
-    }
-  }
-  if (users.length === 0 && experiment.participantMode === 'openCode') {
-    users.push({
-      experimentId: experiment.id,
-      userId: 'open-code-participants',
-      source: 'open',
-      profile: 'Participants join with the experiment code.',
-      contactAgain: false,
-      algorithmId: '',
-      assignmentSource: 'unassigned',
-      joinedAt: '',
-    })
-  }
-  return users
-}
-
-function algorithmRowsForExperiment(experiment: ExperimentDraft): ExperimentAlgorithmRow[] {
-  const baselineRows = experiment.algorithms.map((algorithmId) => ({
-    experimentId: experiment.id,
-    algorithmId,
-    label: BASELINE_ALGORITHMS.find((algorithm) => algorithm.id === algorithmId)?.label ?? algorithmId,
-    source: 'baseline',
-    shared: experiment.shareAlgorithm,
-    trainBeforeStart: experiment.trainBeforeStart,
-    warmupInteractions: experiment.warmupInteractions,
-  }) satisfies ExperimentAlgorithmRow)
-
-  const publishedRows = experiment.publishedAlgorithms.map((algorithm) => ({
-    experimentId: experiment.id,
-    algorithmId: publishedAlgorithmArmId(algorithm.id),
-    label: `${algorithm.name} v${algorithm.version}`,
-    source: 'published',
-    shared: true,
-    trainBeforeStart: experiment.trainBeforeStart,
-    warmupInteractions: experiment.warmupInteractions,
-  }) satisfies ExperimentAlgorithmRow)
-
-  if (!experiment.customAlgorithmName.trim()) return [...baselineRows, ...publishedRows]
-  return [
-    ...baselineRows,
-    ...publishedRows,
-    {
-      experimentId: experiment.id,
-      algorithmId: experiment.customAlgorithmName.trim(),
-      label: experiment.customAlgorithmName.trim(),
-      source: 'custom',
-      shared: experiment.shareAlgorithm,
-      trainBeforeStart: experiment.trainBeforeStart,
-      warmupInteractions: experiment.warmupInteractions,
-    },
-  ]
-}
-
-function feedbackQuestionRowsForExperiment(experiment: ExperimentDraft): ExperimentFeedbackQuestionRow[] {
-  return experiment.questions.map((question, index) => ({
-    experimentId: experiment.id,
-    questionId: question.id,
-    text: question.text,
-    type: question.type,
-    position: index + 1,
-  }))
-}
-
-export function buildExperimentDatabase(experiment: ExperimentDraft): ExperimentDatabase {
+/**
+ * The researcher imports of a save, derived from a complete draft: videos
+ * from the video lists, imported participants from `userIds`, imported
+ * interactions from the interaction CSV. Only researcher imports are sent —
+ * arm and questionnaire rows are derived by the server from the draft, and
+ * participant, questionnaire, LLM and ranking rows are written by the server
+ * alone.
+ */
+export function buildExperimentDatabase(experiment: ExperimentDraft): ExperimentImportTables {
   const interactions = parseInteractionRows(experiment.interactions, experiment)
-  const videos = videoRowsForExperiment(experiment, interactions)
   return {
-    experiment: {
-      id: experiment.id,
-      code: experiment.code,
-      name: experiment.name,
-      researcherId: experiment.researcherId ?? '',
-      status: experiment.status,
-      datasetMode: experiment.datasetMode,
-      videoFormat: experiment.videoFormat,
-      preFilterMethods: experiment.preFilterMethods,
-      postFilterMethods: experiment.postFilterMethods,
-      customPreFilterName: experiment.customPreFilterName,
-      customPostFilterName: experiment.customPostFilterName,
-      createdAt: experiment.createdAt,
-      updatedAt: experiment.updatedAt,
-    },
-    videos,
-    users: userRowsForExperiment(experiment, interactions),
+    videos: videoRowsForExperiment(experiment, interactions),
+    users: parseUserRows(experiment.userIds, experiment),
     interactions,
-    algorithms: algorithmRowsForExperiment(experiment),
-    feedbackQuestions: feedbackQuestionRowsForExperiment(experiment),
-    questionnaireResponses: [],
-    syntheticLlmCalls: [],
-    rankingEvents: [],
   }
 }
 
+/**
+ * The `database` of an "existing dataset" study: the source's videos (plus the
+ * configured warm-up/training videos), its human participants and all its
+ * interactions, stored as this study's researcher imports. The source is a
+ * shared dataset's tables on creation, or this study's own imported rows when
+ * it is edited (so a save never drops rows the builder did not load).
+ */
 export function buildExperimentDatabaseFromExistingDataset(
   experiment: ExperimentDraft,
-  sourceDatabase: ExperimentDatabase,
-): ExperimentDatabase {
+  source: ExistingDatasetSource,
+): ExperimentImportTables {
   const base = buildExperimentDatabase(experiment)
-  const sourceUsers = sourceDatabase.users
-    .filter((user) => user.source !== 'open' && user.source !== 'synthetic')
-    .map((user) => ({
-      ...user,
+  const sourceUsers = source.users
+    .filter((user) => user.source !== 'synthetic')
+    .map((user): ExperimentUserRow => ({
       experimentId: experiment.id,
-      source: 'imported' as const,
+      userId: user.userId,
+      source: 'imported',
+      profile: user.profile,
       contactAgain: false,
-      assignmentSource: 'unassigned' as const,
+      algorithmId: user.algorithmId,
+      assignmentSource: 'unassigned',
+      joinedAt: user.joinedAt,
     }))
-  const sourceVideos = sourceDatabase.videos.map((video) => ({
-    ...normalizeExperimentVideoRow(video),
+  const sourceVideos = source.videos.map((video) => ({
+    ...video,
     experimentId: experiment.id,
     datasetName: experiment.datasetName,
   }))
@@ -288,9 +193,10 @@ export function buildExperimentDatabaseFromExistingDataset(
       ...video,
       position: index + 1,
     })),
-    users: mergeRows(base.users, sourceUsers, (row) => row.userId),
-    interactions: sourceDatabase.interactions.map((interaction, index) => ({
-      ...normalizeExperimentInteractionRow(interaction),
+    users: mergeRows(sourceUsers, base.users, (row) => row.userId),
+    // Server rows: their video ids are already the study's ids.
+    interactions: source.interactions.map((interaction, index) => ({
+      ...interaction,
       experimentId: experiment.id,
       interactionId: interaction.interactionId || `imported-${index + 1}`,
       source: 'imported' as const,
@@ -298,171 +204,35 @@ export function buildExperimentDatabaseFromExistingDataset(
   }
 }
 
-export function mergeRows<T>(baseRows: T[], storedRows: T[] | undefined, getKey: (row: T) => string): T[] {
+/** Later rows win on equal keys; rows without a key are dropped. */
+export function mergeRows<T>(baseRows: T[], laterRows: T[] | undefined, getKey: (row: T) => string): T[] {
   const rows = new Map<string, T>()
   for (const row of baseRows) {
     const key = getKey(row)
     if (key) rows.set(key, row)
   }
-  for (const row of storedRows ?? []) {
+  for (const row of laterRows ?? []) {
     const key = getKey(row)
     if (key) rows.set(key, row)
   }
   return Array.from(rows.values())
 }
 
-function normalizeExperimentUserRow(row: ExperimentUserRow): ExperimentUserRow {
-  const assignmentSource = isAssignmentSource(row.assignmentSource) ? row.assignmentSource : 'unassigned'
-  return {
-    ...row,
-    algorithmId: row.algorithmId ?? '',
-    assignmentSource,
-    joinedAt: row.joinedAt ?? '',
-  }
-}
-
-function normalizeExperimentVideoRow(row: ExperimentVideoRow): ExperimentVideoRow {
-  return {
-    ...videoEnrichmentDefaults(row.enrichmentStatus || 'pending'),
-    ...row,
-    providerUrl: row.providerUrl ?? '',
-    description: row.description ?? '',
-    channelTitle: row.channelTitle ?? '',
-    publishedAt: row.publishedAt ?? '',
-    durationSeconds: Number.isFinite(row.durationSeconds) ? row.durationSeconds : 0,
-    viewCount: row.viewCount ?? '',
-    likeCount: row.likeCount ?? '',
-    commentCount: row.commentCount ?? '',
-    tags: row.tags ?? '',
-    metadataJson: row.metadataJson ?? '',
-    enrichmentStatus: row.enrichmentStatus ?? 'pending',
-    enrichedAt: row.enrichedAt ?? '',
-    enrichmentError: row.enrichmentError ?? '',
-  }
-}
-
-function normalizeExperimentInteractionRow(row: ExperimentInteractionRow): ExperimentInteractionRow {
-  const normalized = { ...row } as ExperimentInteractionRow & { recommendedVideoTitles?: string }
-  delete normalized.recommendedVideoTitles
-  normalized.recommendedVideoIds = normalizeRecommendedVideoIds(normalized.recommendedVideoIds ?? '')
-  return normalized
-}
-
-export function mergeExperimentDatabases(base: ExperimentDatabase, stored: ExperimentDatabase | null): ExperimentDatabase {
-  if (!stored) return base
-  const storedInteractions = (stored.interactions ?? []).filter(
-    (row) => row.source === 'runtime' || base.interactions.length === 0,
-  )
-  return {
-    ...base,
-    videos: mergeRows(base.videos, stored.videos, (row) => row.videoId).map(normalizeExperimentVideoRow),
-    users: mergeRows(base.users, stored.users, (row) => row.userId).map(normalizeExperimentUserRow),
-    interactions: mergeRows(base.interactions, storedInteractions, (row) => row.interactionId).map(normalizeExperimentInteractionRow),
-    algorithms: mergeRows(base.algorithms, stored.algorithms, (row) => row.algorithmId),
-    feedbackQuestions: mergeRows(base.feedbackQuestions, stored.feedbackQuestions, (row) => row.questionId),
-    questionnaireResponses: mergeRows(
-      base.questionnaireResponses,
-      stored.questionnaireResponses,
-      (row) => `${row.participantId}:${row.questionId}`,
-    ),
-    syntheticLlmCalls: mergeRows(
-      base.syntheticLlmCalls,
-      stored.syntheticLlmCalls,
-      (row) => row.callId,
-    ),
-    // Server-owned audit rows: the newest payload replaces the cache wholesale.
-    rankingEvents: Array.isArray(stored.rankingEvents) ? stored.rankingEvents.filter(isRankingEventRow) : base.rankingEvents,
-  }
-}
-
-function isRankingEventRow(value: unknown): value is ExperimentRankingEventRow {
+/** Structural check of a payload's `database` (definition tables; contract C15). */
+export function isExperimentDefinitionTables(value: unknown): value is ExperimentDefinitionTables {
   if (!value || typeof value !== 'object') return false
-  const row = value as Partial<ExperimentRankingEventRow>
-  return typeof row.id === 'string'
-    && typeof row.algorithmId === 'string'
-    && (row.outcome === 'python' || row.outcome === 'fallback')
-    && typeof row.reason === 'string'
-    && typeof row.createdAt === 'string'
+  const candidate = value as Partial<ExperimentDefinitionTables>
+  return Boolean(candidate.experiment && typeof candidate.experiment === 'object')
+    && Array.isArray(candidate.videos)
+    && Array.isArray(candidate.algorithms)
+    && Array.isArray(candidate.feedbackQuestions)
 }
 
-/**
- * Fills tables that older servers or participant/public payloads omit so
- * consumers can rely on every array of ExperimentDatabase being present.
- */
-export function normalizeExperimentDatabase(database: ExperimentDatabase): ExperimentDatabase {
-  return {
-    ...database,
-    questionnaireResponses: database.questionnaireResponses ?? [],
-    syntheticLlmCalls: database.syntheticLlmCalls ?? [],
-    rankingEvents: Array.isArray(database.rankingEvents) ? database.rankingEvents.filter(isRankingEventRow) : [],
-  }
-}
-
-/** Local cache view of an experiment database (server-owned tables merged over the derived definition). */
-export function loadExperimentDatabase(experiment: ExperimentDraft): ExperimentDatabase {
-  migrateResearchStorage()
-  return mergeExperimentDatabases(
-    buildExperimentDatabase(experiment),
-    parseStoredDatabase(readStorage(databaseStorageKey(experiment.id))),
-  )
-}
-
-/** Refreshes the local cache; false when storage refused (the server copy remains authoritative). */
-export function saveExperimentDatabase(database: ExperimentDatabase): boolean {
-  return writeStorage(databaseStorageKey(database.experiment.id), JSON.stringify({
-    ...database,
-    interactions: database.interactions.map(normalizeExperimentInteractionRow),
-  }))
-}
-
-export function isExperimentDatabase(value: unknown): value is ExperimentDatabase {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<ExperimentDatabase>
-  return Boolean(candidate.experiment) &&
-    Array.isArray(candidate.videos) &&
-    Array.isArray(candidate.users) &&
-    Array.isArray(candidate.interactions) &&
-    Array.isArray(candidate.algorithms) &&
-    Array.isArray(candidate.feedbackQuestions) &&
-    Array.isArray(candidate.questionnaireResponses) &&
-    Array.isArray(candidate.syntheticLlmCalls)
-}
-
-export function hydrateExternalVideoItemsFromDatabase(
-  experiment: ExperimentDraft,
-  items: ExternalVideoItem[],
-): ExperimentDisplayVideoItem[] {
-  const database = loadExperimentDatabase(experiment)
-  const byVideoId = new Map(database.videos.map((video) => [video.videoId, video]))
-  const bySource = new Map(database.videos.map((video) => [`${video.source}:${video.sourceId}`, video]))
-
-  return items.map((item) => {
-    const row = byVideoId.get(item.id) ?? bySource.get(`${item.source}:${item.sourceId}`)
-    return {
-      ...item,
-      title: row?.title || item.title,
-      thumbnailUrl: row?.thumbnailUrl || item.thumbnailUrl,
-      providerUrl: row?.providerUrl || item.raw,
-      description: row?.description ?? '',
-      channelTitle: row?.channelTitle ?? '',
-      publishedAt: row?.publishedAt ?? '',
-      durationSeconds: row?.durationSeconds ?? 0,
-      viewCount: row?.viewCount ?? '',
-      likeCount: row?.likeCount ?? '',
-      commentCount: row?.commentCount ?? '',
-      tags: row?.tags ?? '',
-      metadataJson: row?.metadataJson ?? '',
-      enrichmentStatus: row?.enrichmentStatus ?? 'pending',
-      enrichedAt: row?.enrichedAt ?? '',
-      enrichmentError: row?.enrichmentError ?? '',
-      playable: row?.playable ?? item.source !== 'unsupported',
-    }
-  })
-}
-
-export function existingDatasetVideoItems(experiment: ExperimentDraft): ExperimentDisplayVideoItem[] {
-  return loadExperimentDatabase(experiment).videos
+/** The study videos in dataset order, playable only when a safe player URL can be rebuilt. */
+export function existingDatasetVideoItems(videos: readonly ExperimentVideoSummaryRow[]): ExperimentDisplayVideoItem[] {
+  return videos
     .filter((row) => row.videoId !== 'platform-feed')
+    .slice()
     .sort((left, right) => left.position - right.position)
     .map((row, index) => {
       const providerValue = row.providerUrl || row.sourceId || row.url
@@ -470,7 +240,7 @@ export function existingDatasetVideoItems(experiment: ExperimentDraft): Experime
       // rebuilt from a validated id on the fixed origin and direct streams must
       // be http(s). Rows failing both stay listed but unplayable.
       const youtubeId = row.source === 'youtube'
-        ? (YOUTUBE_ID_RE.test(row.sourceId.trim()) ? row.sourceId.trim() : extractYouTubeId(providerValue))
+        ? (YOUTUBE_VIDEO_ID_PATTERN.test(row.sourceId.trim()) ? row.sourceId.trim() : extractYouTubeId(providerValue))
         : null
       const embedUrl = youtubeId ? youtubeEmbedUrl(youtubeId) : null
       const streamUrl = row.source === 'directUrl'
@@ -494,7 +264,6 @@ export function existingDatasetVideoItems(experiment: ExperimentDraft): Experime
         likeCount: row.likeCount,
         commentCount: row.commentCount,
         tags: row.tags,
-        metadataJson: row.metadataJson,
         enrichmentStatus: row.enrichmentStatus,
         enrichedAt: row.enrichedAt,
         enrichmentError: row.enrichmentError,
@@ -503,25 +272,33 @@ export function existingDatasetVideoItems(experiment: ExperimentDraft): Experime
     })
 }
 
-export function experimentTableRows(database: ExperimentDatabase, table: ExperimentTableName): Array<Record<string, unknown>> {
-  if (table === 'videos') return database.videos as unknown as Array<Record<string, unknown>>
-  if (table === 'users') return database.users as unknown as Array<Record<string, unknown>>
-  if (table === 'interactions') return database.interactions as unknown as Array<Record<string, unknown>>
-  if (table === 'algorithms') return database.algorithms as unknown as Array<Record<string, unknown>>
-  if (table === 'feedbackQuestions') return database.feedbackQuestions as unknown as Array<Record<string, unknown>>
-  if (table === 'questionnaireResponses') return database.questionnaireResponses as unknown as Array<Record<string, unknown>>
-  if (table === 'rankingEvents') return (database.rankingEvents ?? []) as unknown as Array<Record<string, unknown>>
-  return database.syntheticLlmCalls as unknown as Array<Record<string, unknown>>
-}
+/** Parsed external video ids enriched with the study's video rows (titles, thumbnails, playability). */
+export function hydrateExternalVideoItems(
+  videos: readonly ExperimentVideoSummaryRow[],
+  items: ExternalVideoItem[],
+): ExperimentDisplayVideoItem[] {
+  const byVideoId = new Map(videos.map((video) => [video.videoId, video]))
+  const bySource = new Map(videos.map((video) => [`${video.source}:${video.sourceId}`, video]))
 
-export function experimentDatabaseJson(database: ExperimentDatabase): string {
-  return JSON.stringify(
-    {
-      exportedAt: new Date().toISOString(),
-      schema: EXPERIMENT_DATABASE_EXPORT_SCHEMA,
-      database,
-    },
-    null,
-    2,
-  )
+  return items.map((item) => {
+    const row = byVideoId.get(item.id) ?? bySource.get(`${item.source}:${item.sourceId}`)
+    return {
+      ...item,
+      title: row?.title || item.title,
+      thumbnailUrl: row?.thumbnailUrl || item.thumbnailUrl,
+      providerUrl: row?.providerUrl || item.raw,
+      description: row?.description ?? '',
+      channelTitle: row?.channelTitle ?? '',
+      publishedAt: row?.publishedAt ?? '',
+      durationSeconds: row?.durationSeconds ?? 0,
+      viewCount: row?.viewCount ?? '',
+      likeCount: row?.likeCount ?? '',
+      commentCount: row?.commentCount ?? '',
+      tags: row?.tags ?? '',
+      enrichmentStatus: row?.enrichmentStatus ?? 'pending',
+      enrichedAt: row?.enrichedAt ?? '',
+      enrichmentError: row?.enrichmentError ?? '',
+      playable: row?.playable ?? item.source !== 'unsupported',
+    }
+  })
 }

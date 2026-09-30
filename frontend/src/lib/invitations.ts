@@ -3,9 +3,8 @@ import { INVITATION_TOKEN_LENGTH } from './experimentContract.ts'
 /**
  * Invitation links carry the token in the URL fragment
  * (`/participant/invite#<token>`), which browsers never send to servers or
- * proxy logs. The legacy `/participant/invite/:token` path is still accepted.
- * Either form is captured once, stashed in sessionStorage (so it survives the
- * sign-in round trip), and stripped from the address bar.
+ * proxy logs. It is captured once, stashed in sessionStorage (so it survives
+ * the sign-in round trip), and stripped from the address bar.
  */
 
 const PENDING_TOKEN_KEY = 'yeh.invitation.pendingToken'
@@ -17,17 +16,13 @@ export function isPlausibleInvitationToken(value: string): boolean {
     && TOKEN_PATTERN.test(value)
 }
 
-/** Pure: pick the invitation token out of a location (fragment first, then the legacy path segment). */
-export function extractInvitationToken(location: { hash?: string; pathToken?: string }): string | null {
-  const fromHash = (location.hash ?? '').replace(/^#/, '').trim()
-  if (fromHash) {
-    const candidate = fromHash.startsWith('token=') ? fromHash.slice('token='.length) : fromHash
-    const decoded = safeDecode(candidate)
-    if (isPlausibleInvitationToken(decoded)) return decoded
-  }
-  const fromPath = safeDecode((location.pathToken ?? '').trim())
-  if (fromPath && isPlausibleInvitationToken(fromPath)) return fromPath
-  return null
+/** Pure: the invitation token of a location fragment (`#<token>` or `#token=<token>`), or null. */
+export function extractInvitationToken(hash: string | undefined): string | null {
+  const fromHash = (hash ?? '').replace(/^#/, '').trim()
+  if (!fromHash) return null
+  const candidate = fromHash.startsWith('token=') ? fromHash.slice('token='.length) : fromHash
+  const decoded = safeDecode(candidate)
+  return isPlausibleInvitationToken(decoded) ? decoded : null
 }
 
 function safeDecode(value: string): string {

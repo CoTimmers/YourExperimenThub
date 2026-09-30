@@ -226,6 +226,9 @@ function directUrlMetadata(row: ResearchVideoRow): VideoMetadata {
   const providerUrl = row.sourceId || row.url;
   return {
     providerUrl,
+    // A direct http(s) URL is playable by the browser (REVIEW-1B B3: a
+    // corrected row must not keep an earlier unplayable verdict).
+    playable: /^https?:\/\/\S+$/i.test(providerUrl.trim()),
     metadata: { provider: 'direct-url' },
     status: 'partial',
     error: 'Direct video URLs do not expose title or engagement metadata automatically.',
@@ -334,9 +337,16 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Test seam: awaited at every poll of the in-flight wait, so a test can finish
+ * another claimant's batch exactly while a call waits (never set in production).
+ */
+export const enrichmentWaitHooks: { onPoll?: (experimentId: string) => Promise<void> } = {};
+
 async function waitForInFlightClaims(experimentId: string, waitMs: number, signal?: AbortSignal): Promise<void> {
   const deadline = Date.now() + waitMs;
   while (!signal?.aborted && Date.now() < deadline) {
+    await enrichmentWaitHooks.onPoll?.(experimentId);
     const inFlight = await prisma.researchExperimentVideo.count({
       where: { AND: [{ experimentId }, inFlightWhere(new Date())] },
     });
@@ -471,6 +481,17 @@ export async function enrichResearchExperimentVideos(
   experimentId: string,
   options: EnrichmentOptions = {},
 ): Promise<VideoEnrichmentSummary> {
+  return (await enrichResearchExperimentVideoBatch(experimentId, options)).summary;
+}
+
+/**
+ * `enrichResearchExperimentVideos` plus the ids of the rows this batch
+ * processed, so the route can answer with just those rows (contract C15).
+ */
+export async function enrichResearchExperimentVideoBatch(
+  experimentId: string,
+  options: EnrichmentOptions = {},
+): Promise<{ summary: VideoEnrichmentSummary; videoIds: string[] }> {
   if (options.force) {
     await prisma.researchExperimentVideo.updateMany({
       where: { experimentId },
@@ -489,7 +510,7 @@ export async function enrichResearchExperimentVideos(
     await waitForInFlightClaims(experimentId, options.inFlightWaitMs ?? ENRICHMENT_IN_FLIGHT_WAIT_MS, options.signal);
   }
   summary.remaining = await countOutstandingResearchVideos(experimentId);
-  return summary;
+  return { summary, videoIds: claim.rows.map((row) => row.videoId) };
 }
 
 /**

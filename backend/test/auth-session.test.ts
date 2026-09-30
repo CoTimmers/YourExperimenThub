@@ -35,7 +35,9 @@ describe('auth session (contract C1)', () => {
     const { response, body } = await registerUser(app);
     expect(response.statusCode).toBe(201);
     const json = response.json();
-    expect(json.user).toMatchObject({ email: body.email, handle: body.handle, accountType: 'participant' });
+    // Participants send credentials only and get a generated handle and a neutral name.
+    expect(json.user).toMatchObject({ email: body.email, displayName: 'Participant', accountType: 'participant' });
+    expect(json.user.handle).toMatch(/^participant_[a-z2-7]{10}$/);
     expect(typeof json.accessToken).toBe('string');
     expect(json).not.toHaveProperty('refreshToken');
 
@@ -59,13 +61,15 @@ describe('auth session (contract C1)', () => {
   it('rejects duplicate email or handle with a vague 409', async () => {
     const { response, body } = await registerUser(app);
     expect(response.statusCode).toBe(201);
-    const again = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: { ...body, handle: `${body.handle}x` },
-    });
+    const again = await app.inject({ method: 'POST', url: '/api/v1/auth/register', payload: body });
     expect(again.statusCode).toBe(409);
     expect(again.json().error.message).toBe('Email or handle already taken');
+    // A researcher handle that is already taken, with a fresh email.
+    const researcher = await registerUser(app, { accountType: 'researcher' });
+    expect(researcher.response.statusCode).toBe(201);
+    const sameHandle = await registerUser(app, { accountType: 'researcher', handle: researcher.body.handle });
+    expect(sameHandle.response.statusCode).toBe(409);
+    expect(sameHandle.response.json().error.message).toBe('Email or handle already taken');
   });
 
   it('logs in with a cookie session and answers 401 uniformly on bad credentials', async () => {

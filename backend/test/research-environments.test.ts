@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
-import { createExperiment } from './helpers/research.js';
+import { createExperiment, putExperiment } from './helpers/research.js';
 import {
   FakeExecutor,
   configureFakeExecutor,
@@ -113,6 +113,57 @@ describe('research environments (contract P5)', () => {
     expect((await capabilities(participant)).statusCode).toBe(403);
   });
 
+  it('disables Python projects on an insecure executor runtime in production unless ALLOW_INSECURE_EXECUTOR', async () => {
+    const saved = { NODE_ENV: config.NODE_ENV, ALLOW_INSECURE_EXECUTOR: config.ALLOW_INSECURE_EXECUTOR };
+    const { rankProjectArm } = await import('../src/modules/research/project-ranking.js');
+    const rankProject = () => rankProjectArm(
+      { experimentId: 'exp-insecure', ownerId: owner.id, dataEpoch: '00000000-0000-4000-8000-000000000002', syncVersion: 1, files: PROJECT, environmentId: '' },
+      { participantId: 'p-1', algorithmId: 'project', limit: 1, candidates: [], interactions: [] },
+    );
+    try {
+      fake.insecureRuntime = true;
+      // Outside production (development, tests) an insecure runtime is accepted.
+      expect((await capabilities(owner)).json()).toMatchObject({ pythonProjects: true });
+
+      config.NODE_ENV = 'production';
+      environments.resetExecutorCaches();
+      expect((await capabilities(owner)).json()).toMatchObject({ pythonProjects: false });
+      const refusedBuild = await create(owner, { name: 'x', baseId: 'scientific-cpu-1', requirements: 'requests==2.32.3' });
+      expect(refusedBuild.statusCode).toBe(400);
+      expect(refusedBuild.json().error.message).toBe(environments.INSECURE_EXECUTOR_MESSAGE);
+      const refusedValidation = await app.inject({ method: 'POST', url: '/api/v1/research/projects/validate', headers: owner.headers, payload: { files: PROJECT } });
+      expect(refusedValidation.json()).toMatchObject({ error: { code: 'VALIDATION', message: environments.INSECURE_EXECUTOR_MESSAGE } });
+      expect(await rankProject()).toMatchObject({ kind: 'failed', reason: 'unavailable', detail: environments.INSECURE_EXECUTOR_MESSAGE });
+      expect(fake.callsTo('POST', '/environments')).toHaveLength(0);
+      expect(fake.callsTo('POST', '/projects/validate')).toHaveLength(0);
+      expect(fake.callsTo('POST', '/rank')).toHaveLength(0);
+
+      // An executor that never answered its runtime verdict is refused too.
+      environments.resetExecutorCaches();
+      fake.overrides.readyz = () => { throw new TypeError('down'); };
+      expect(await environments.executorRuntimeBlocked()).toBe(true);
+      delete fake.overrides.readyz;
+
+      // The explicit override accepts it.
+      config.ALLOW_INSECURE_EXECUTOR = true;
+      environments.resetExecutorCaches();
+      expect((await capabilities(owner)).json()).toMatchObject({ pythonProjects: true });
+      expect(await environments.executorRuntimeBlocked()).toBe(false);
+
+      // A verified runtime is accepted; a busy executor (503) still reports it.
+      config.ALLOW_INSECURE_EXECUTOR = false;
+      fake.insecureRuntime = false;
+      fake.ready = false;
+      environments.resetExecutorCaches();
+      expect((await capabilities(owner)).json()).toMatchObject({ pythonProjects: false });
+      expect(await environments.executorRuntimeBlocked()).toBe(false);
+    } finally {
+      Object.assign(config, saved);
+      fake.ready = true;
+      fake.insecureRuntime = false;
+    }
+  });
+
   it('lists the executor bases and caches the answer', async () => {
     const first = await app.inject({ method: 'GET', url: '/api/v1/research/environment-bases', headers: owner.headers });
     expect(first.statusCode).toBe(200);
@@ -162,7 +213,12 @@ describe('research environments (contract P5)', () => {
     expect(created.json().warnings).toEqual([expect.stringMatching(/torch.*size cap/)]);
     const { id } = created.json().environment as { id: string };
     // Normalized requirements reach the executor; the researcher's text is kept verbatim.
-    expect(fake.callsTo('POST', '/environments')[0]!.body).toEqual({ baseId: 'scientific-cpu-1', requirements: 'requests==2.32.3\ntorch==2.4.0' });
+    // Contract C19: builds carry the researcher as the executor tenant.
+    expect(fake.callsTo('POST', '/environments')[0]!.body).toEqual({
+      tenantId: user.id,
+      baseId: 'scientific-cpu-1',
+      requirements: 'requests==2.32.3\ntorch==2.4.0',
+    });
 
     // Freshly refreshed rows are not re-asked on every poll.
     expect((await get(user, id)).json()).toMatchObject({ environment: { status: 'building' }, log: '' });
@@ -312,7 +368,7 @@ describe('research environments (contract P5)', () => {
     expect((await remove(second, b.id)).statusCode).toBe(404);
   });
 
-  it('refuses to delete an environment used by a non-archived experiment', async () => {
+  it('refuses to delete an environment used by any experiment, archived ones included (C18)', async () => {
     const user = await createTestUser({ accountType: 'researcher' });
     const { environment, buildId } = await createBuilding(user);
     fake.completeBuild(buildId);
@@ -327,10 +383,34 @@ describe('research environments (contract P5)', () => {
     expect(inUse.statusCode).toBe(409);
     expect(inUse.json().error).toMatchObject({ code: 'ENVIRONMENT_IN_USE', message: expect.stringMatching(/used by 1 experiment/) });
 
+    // Archiving no longer releases it, and the experiment keeps its environment.
     const archived = await app.inject({ method: 'PATCH', url: `/api/v1/research/experiments/${draft.id}`, headers: user.headers, payload: { status: 'archived' } });
     expect(archived.statusCode).toBe(200);
+    const stillInUse = await remove(user, environment.id);
+    expect(stillInUse.statusCode).toBe(409);
+    expect(stillInUse.json().error.code).toBe('ENVIRONMENT_IN_USE');
+    expect((await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } })).customProjectEnvironmentId).toBe(environment.id);
+
+    // Deleting the experiment releases it.
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/research/experiments/${draft.id}`, headers: user.headers })).statusCode).toBe(204);
     expect((await remove(user, environment.id)).statusCode).toBe(204);
-    expect((await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } })).customProjectEnvironmentId).toBe('');
+  });
+
+  it('refuses a save that references an environment deleted meanwhile', async () => {
+    const user = await createTestUser({ accountType: 'researcher' });
+    const { environment, buildId } = await createBuilding(user);
+    fake.completeBuild(buildId);
+    const { draft } = await createExperiment(app, user, {
+      algorithms: [],
+      customAlgorithmMode: 'project',
+      customAlgorithmName: 'my-project',
+      customProjectFiles: PROJECT,
+      customProjectEnvironmentId: '',
+    });
+    expect((await remove(user, environment.id)).statusCode).toBe(204);
+    const saved = await putExperiment(app, user, { ...draft, syncVersion: 1, customProjectEnvironmentId: environment.id });
+    expect(saved.statusCode).toBe(400);
+    expect(saved.json().error.message).toMatch(/customProjectEnvironmentId: Unknown environment/);
   });
 
   it('maps executor failures on build requests to API errors', async () => {
@@ -339,7 +419,22 @@ describe('research environments (contract P5)', () => {
     fake.overrides.createEnvironment = () => executorError(507, 'ENV_STORAGE_FULL', 'global cap reached');
     expect((await create(user, body)).json().error).toMatchObject({ code: 'ENV_STORAGE_FULL', message: expect.stringMatching(/storage is full/) });
     fake.overrides.createEnvironment = () => executorError(503, 'EXECUTOR_BUSY', 'one build at a time', {}, { 'retry-after': '5' });
-    expect((await create(user, body)).json().error).toMatchObject({ code: 'EXECUTOR_BUSY' });
+    const busy = await create(user, body);
+    expect(busy.json().error).toMatchObject({ code: 'EXECUTOR_BUSY' });
+    expect(busy.headers['retry-after']).toBe('5');
+    // An executor whose runtime canary has not proven isolation refuses work:
+    // a distinct code, not "unavailable", without the operator diagnostics.
+    fake.overrides.createEnvironment = () => executorError(
+      503, 'RUNTIME_UNVERIFIED', 'The sandbox runtime has not proven its isolation: canary-boot-id-7', {}, { 'retry-after': '30' },
+    );
+    const unverified = await create(user, body);
+    expect(unverified.statusCode).toBe(503);
+    expect(unverified.headers['retry-after']).toBe('30');
+    expect(unverified.json().error).toMatchObject({
+      code: 'RUNTIME_UNVERIFIED',
+      message: expect.stringMatching(/^The environment build was refused: the sandbox executor has not yet verified/),
+    });
+    expect(unverified.body).not.toContain('canary-boot-id-7');
     fake.overrides.createEnvironment = () => executorError(400, 'VALIDATION', 'executor: line 1 is not allowed');
     expect((await create(user, body)).json().error).toEqual({ code: 'VALIDATION', message: 'executor: line 1 is not allowed' });
     fake.overrides.createEnvironment = () => { throw new TypeError('connection refused'); };

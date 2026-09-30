@@ -1,4 +1,5 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import { ENRICHMENT_LIMITS } from '../../lib/experimentContract.ts'
 import type { ExperimentDraft } from '../../lib/experiments.ts'
 import { YOUTUBE_KEY_NOTE } from '../../lib/researchCapabilities.ts'
 
@@ -46,6 +47,7 @@ export default function EnrichmentDialog({
             id="youtube-api-key"
             type="password"
             value={enrichmentApiKey}
+            maxLength={ENRICHMENT_LIMITS.youtubeApiKeyMaxLength}
             onChange={(event) => setEnrichmentApiKey(event.target.value)}
             autoComplete="off"
             placeholder="AIza…"

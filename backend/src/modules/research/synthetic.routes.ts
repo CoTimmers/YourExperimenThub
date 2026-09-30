@@ -1,15 +1,19 @@
 import type { FastifyInstance } from 'fastify';
 import { requireResearcher } from '../../lib/authz.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
-import { prisma } from '../../lib/prisma.js';
+import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
+import { forgetCompletionCaches } from './completion.js';
+import { collectionStarted, dataCollectionState } from './structural-lock.js';
 import { claimSyntheticRun, syntheticRunIsLive } from './synthetic-lease.js';
 import { SyntheticRunConfigError, planSyntheticRun, type SyntheticRunPlan } from './synthetic-preconditions.js';
 import { runSyntheticParticipants } from './synthetic-runner.js';
-import { IdParam, StartSyntheticRunSchema, SyntheticActivityQuery } from './schemas.js';
-import { syntheticStartLimit } from './helpers.js';
+import { deleteSyntheticResults, syntheticIdCollisions, syntheticResultsExist } from './synthetic-results.js';
+import { IdParam, RESEARCH_ERROR_CODES, StartSyntheticRunSchema, SyntheticActivityQuery } from './schemas.js';
+import { experimentPatchLimit, syntheticStartLimit } from './helpers.js';
 import { jsonText } from './shared.js';
 
-// Synthetic participant runs: live activity feed and run start.
+// Synthetic participant runs: live activity feed, run start, and clearing
+// the results of previous runs.
 
 export default async function syntheticRoutes(app: FastifyInstance) {
   app.get(
@@ -123,13 +127,17 @@ export default async function syntheticRoutes(app: FastifyInstance) {
         throw error;
       }
 
+      const collisions = await syntheticIdCollisions(id, plan.personas);
+      if (collisions.length > 0) {
+        throw badRequest(
+          `Synthetic participant ids collide with imported participants (${collisions.slice(0, 5).join(', ')}); rename the persona ids.`,
+        );
+      }
+
       // A live run wins over the "results exist" prompt: replacing results
       // cannot help while another run still owns the experiment.
       if (await syntheticRunIsLive(id)) throw conflict('Synthetic participants are already running');
-      const existingSyntheticRows = await prisma.researchExperimentInteraction.count({
-        where: { experimentId: id, participantId: { startsWith: 'synthetic-' } },
-      });
-      if (existingSyntheticRows > 0 && !body.replaceExistingResults) {
+      if (await syntheticResultsExist(id) && !body.replaceExistingResults) {
         throw new AppError(
           409,
           'SYNTHETIC_RESULTS_EXIST',
@@ -144,6 +152,63 @@ export default async function syntheticRoutes(app: FastifyInstance) {
         /* The runner persists its failure status for the researcher dashboard. */
       });
       return reply.status(202).send({ status: 'queued', estimatedCalls: plan.estimatedCalls });
+    },
+  );
+
+  // Clears every synthetic result (contract C17, REVIEW-1 L3): synthetic
+  // participants with their interactions and answers, the LLM audit rows and
+  // the synthetic ranking events. Human participants, imports and participant
+  // ranking events stay. Synthetic data is what locks a synthetic study's
+  // structure (C14), so once nothing else holds the lock the study can be
+  // edited again. Refused while a run is queued or running (it owns the
+  // results); a run whose process died is reconciled as failed by the lease
+  // sweep within minutes.
+  app.delete(
+    '/research/experiments/:id/synthetic-results',
+    { ...experimentPatchLimit, preHandler: [app.authenticate] },
+    async (req) => {
+      requireResearcher(req);
+      const { id } = IdParam.parse(req.params);
+      const ownerId = req.user!.id;
+      const result = await prisma.$transaction(async (tx) => {
+        // Serializes with saves, joins and run claims, which lock the same row.
+        await lockRowForUpdate(tx, 'ResearchExperiment', id);
+        const experiment = await tx.researchExperiment.findFirst({
+          where: { id, ownerId },
+          select: { syntheticRunStatus: true },
+        });
+        if (!experiment) throw notFound('Experiment not found');
+        if (experiment.syntheticRunStatus === 'queued' || experiment.syntheticRunStatus === 'running') {
+          throw new AppError(
+            409,
+            RESEARCH_ERROR_CODES.syntheticRunActive,
+            'A synthetic run is queued or running; clear its results once it has finished.',
+          );
+        }
+        const deleted = await deleteSyntheticResults(tx, id);
+        await tx.researchExperiment.update({
+          where: { id },
+          data: {
+            syntheticRunStatus: 'idle',
+            syntheticRunCompleted: 0,
+            syntheticRunTotal: 0,
+            syntheticRunError: '',
+            syntheticRunLeaseId: '',
+            syntheticRunHeartbeatAt: null,
+          },
+          select: { id: true },
+        });
+        // Synthetic studies count their persona runs as participants.
+        if (deleted.users > 0) {
+          await tx.$executeRaw`
+            UPDATE "ResearchExperiment" SET "participantCount" = GREATEST(0, "participantCount" - ${deleted.users})
+            WHERE "id" = ${id}`;
+        }
+        const locked = collectionStarted(await dataCollectionState(tx, id));
+        return { deleted, locked };
+      }, { maxWait: 5_000, timeout: 60_000 });
+      forgetCompletionCaches(id);
+      return result;
     },
   );
 }

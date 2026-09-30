@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import main
@@ -54,7 +55,7 @@ class StallingReader(BytesIO):
 
     def _stall_if_exhausted(self):
         if self.tell() >= self.deliver:
-            self.free_slots_when_stalled = main.REQUEST_SLOTS._value
+            self.free_slots_when_stalled = (main.RESEARCH.slots._value, main.FEED.slots._value)
             raise TimeoutError("timed out")
 
     def readline(self, size=-1):
@@ -111,7 +112,10 @@ class RecommenderHttpTests(unittest.TestCase):
         self.assertEqual(health, {"ok": True})
         self.assertEqual(ready_status, 200)
         self.assertTrue(ready["sandbox"])
-        self.assertEqual(ready["maxConcurrentRequests"], main.MAX_CONCURRENT_REQUESTS)
+        self.assertEqual(ready["maxConcurrentResearchRequests"], main.MAX_CONCURRENT_RESEARCH_REQUESTS)
+        self.assertEqual(ready["maxConcurrentFeedRequests"], main.MAX_CONCURRENT_FEED_REQUESTS)
+        self.assertGreaterEqual(ready["workers"]["size"], 1)
+        self.assertIn("entries", ready["datasets"])
 
     def test_echoes_safe_request_id_and_rejects_invalid_json(self):
         status, headers, body = call_handler(
@@ -125,16 +129,45 @@ class RecommenderHttpTests(unittest.TestCase):
         self.assertEqual(body["error"]["code"], "BAD_REQUEST")
 
     def test_rejects_work_when_all_bounded_slots_are_occupied(self):
-        for _ in range(main.MAX_CONCURRENT_REQUESTS):
-            self.assertTrue(main.REQUEST_SLOTS.acquire(timeout=1))
+        for _ in range(main.FEED.limit):
+            self.assertTrue(main.FEED.slots.acquire(timeout=1))
         try:
             status, headers, body = call_handler("POST", "/recommendations/home", b"{}")
         finally:
-            for _ in range(main.MAX_CONCURRENT_REQUESTS):
-                main.REQUEST_SLOTS.release()
+            for _ in range(main.FEED.limit):
+                main.FEED.slots.release()
         self.assertEqual(status, 503)
         self.assertEqual(headers["Retry-After"], "1")
         self.assertEqual(body["error"]["code"], "RECOMMENDER_BUSY")
+        self.assertIn("feed", body["error"]["message"])
+
+    def test_research_and_feed_traffic_have_separate_slots(self):
+        # Every research slot is taken: feeds are still served at once, and a
+        # research request waits RESEARCH_QUEUE_TIMEOUT_SECONDS before a 503.
+        saved_timeout = main.RESEARCH.queue_timeout
+        main.RESEARCH.queue_timeout = 0.2
+        for _ in range(main.RESEARCH.limit):
+            self.assertTrue(main.RESEARCH.slots.acquire(timeout=1))
+        try:
+            status, _, body = call_handler("POST", "/recommendations/home",
+                                           json.dumps({"candidates": [{"id": "v1"}]}).encode())
+            self.assertEqual(status, 200, body)
+            started = time.monotonic()
+            status, headers, body = call_handler("POST", "/filters/validate", json.dumps(
+                {"stage": "pre", "source": "def pre_filter(candidate, context):\n    return True\n"}).encode())
+            self.assertGreaterEqual(time.monotonic() - started, 0.2)
+            self.assertEqual((status, headers["Retry-After"], body["error"]["code"]), (503, "2", "RECOMMENDER_BUSY"))
+            self.assertIn("research", body["error"]["message"])
+        finally:
+            for _ in range(main.RESEARCH.limit):
+                main.RESEARCH.slots.release()
+            main.RESEARCH.queue_timeout = saved_timeout
+        self.assertGreater(main.RESEARCH_QUEUE_TIMEOUT_SECONDS, 1.0, "research requests queue for seconds by default")
+        self.assertLess(main.FEED_QUEUE_TIMEOUT_SECONDS, 1.0)
+
+    def test_unknown_post_path_is_a_404_without_a_slot(self):
+        status, _, body = call_handler("POST", "/recommendations/nope", b"{}")
+        self.assertEqual((status, body["error"]["code"]), (404, "NOT_FOUND"))
 
 
 class RequestHardeningTests(unittest.TestCase):
@@ -142,7 +175,8 @@ class RequestHardeningTests(unittest.TestCase):
     never cost a concurrency slot (findings 2-4 of the audit)."""
 
     def assert_all_slots_free(self):
-        self.assertEqual(main.REQUEST_SLOTS._value, main.MAX_CONCURRENT_REQUESTS)
+        self.assertEqual(main.RESEARCH.slots._value, main.RESEARCH.limit)
+        self.assertEqual(main.FEED.slots._value, main.FEED.limit)
 
     def test_deeply_nested_json_is_a_400_not_a_dropped_connection(self):
         for hostile in (b"[" * 200_000, b'{"a":' * 100_000):
@@ -189,7 +223,7 @@ class RequestHardeningTests(unittest.TestCase):
         self.assertEqual(body["error"]["code"], "REQUEST_TIMEOUT")
         # The stall happened while every slot was still free: the body is read
         # before the semaphore is touched, so a dribbling client holds nothing.
-        self.assertEqual(reader.free_slots_when_stalled, main.MAX_CONCURRENT_REQUESTS)
+        self.assertEqual(reader.free_slots_when_stalled, (main.RESEARCH.limit, main.FEED.limit))
         self.assertEqual(request_socket.timeout, main.REQUEST_SOCKET_TIMEOUT_SECONDS)
         self.assert_all_slots_free()
 
@@ -198,13 +232,15 @@ class RequestHardeningTests(unittest.TestCase):
         request_socket = FakeRequestSocket(
             head, reader_factory=lambda data: StallingReader(data, deliver=len(head))
         )
-        for _ in range(main.MAX_CONCURRENT_REQUESTS):
-            self.assertTrue(main.REQUEST_SLOTS.acquire(timeout=1))
+        for group in (main.RESEARCH, main.FEED):
+            for _ in range(group.limit):
+                self.assertTrue(group.slots.acquire(timeout=1))
         try:
             main.Handler(request_socket, ("127.0.0.1", 12345), object())
         finally:
-            for _ in range(main.MAX_CONCURRENT_REQUESTS):
-                main.REQUEST_SLOTS.release()
+            for group in (main.RESEARCH, main.FEED):
+                for _ in range(group.limit):
+                    group.slots.release()
         status, _, body = parse_response(bytes(request_socket.response))
         # 408 (not 503): the slot was never requested for an unread body.
         self.assertEqual(status, 408)
@@ -223,21 +259,26 @@ class RequestHardeningTests(unittest.TestCase):
 class MemoryBudgetSelfCheckTests(unittest.TestCase):
     MiB = 1024 * 1024
 
+    BUDGET = {"sandbox_mb": 512, "worker_mb": 160, "dataset_cache_mb": 128, "headroom_mb": 256}
+
+    def test_budget_counts_workers_tasks_datasets_and_headroom(self):
+        self.assertEqual(main.sandbox_memory_budget_mb(3, **self.BUDGET), 3 * (512 + 160) + 128 + 256)
+
     def test_plan_keeps_configured_concurrency_when_it_fits_or_no_limit(self):
-        self.assertEqual(main.plan_concurrency(3, None, sandbox_mb=512, headroom_mb=256)[0], 3)
-        self.assertEqual(main.plan_concurrency(3, 2048 * self.MiB, sandbox_mb=512, headroom_mb=256)[0], 3)
+        self.assertEqual(main.plan_concurrency(3, None, **self.BUDGET)[0], 3)
+        self.assertEqual(main.plan_concurrency(3, 3072 * self.MiB, **self.BUDGET)[0], 3)
 
     def test_plan_lowers_concurrency_to_what_fits(self):
-        effective, reason = main.plan_concurrency(4, 1024 * self.MiB, sandbox_mb=512, headroom_mb=256)
+        effective, reason = main.plan_concurrency(4, 1400 * self.MiB, **self.BUDGET)
         self.assertEqual(effective, 1)
         self.assertIn("lowered to 1", reason)
-        effective, _ = main.plan_concurrency(32, 4096 * self.MiB, sandbox_mb=512, headroom_mb=256)
-        self.assertEqual(effective, 7)
+        effective, _ = main.plan_concurrency(32, 4096 * self.MiB, **self.BUDGET)
+        self.assertEqual(effective, (4096 - 256 - 128) // (512 + 160))
 
-    def test_plan_refuses_when_not_even_one_child_fits(self):
-        effective, reason = main.plan_concurrency(2, 600 * self.MiB, sandbox_mb=512, headroom_mb=256)
+    def test_plan_refuses_when_not_even_one_slot_fits(self):
+        effective, reason = main.plan_concurrency(2, 900 * self.MiB, **self.BUDGET)
         self.assertEqual(effective, 0)
-        self.assertIn("cannot hold one sandbox child", reason)
+        self.assertIn("cannot hold one research slot", reason)
 
     def test_compose_defaults_are_coherent(self):
         # Reads the real defaults from docker-compose.yml so a change there
@@ -251,14 +292,24 @@ class MemoryBudgetSelfCheckTests(unittest.TestCase):
             self.assertIsNotNone(match, f"docker-compose.yml no longer matches {pattern!r}")
             return match.group(1)
 
-        concurrency = int(compose_default(r"MAX_CONCURRENT_REQUESTS: \$\{RECOMMENDER_MAX_CONCURRENT_REQUESTS:-(\d+)\}"))
-        sandbox_mb = int(compose_default(r"SANDBOX_MEMORY_MB: \$\{SANDBOX_MEMORY_MB:-(\d+)\}"))
-        headroom_mb = int(compose_default(r"PARENT_MEMORY_HEADROOM_MB: \$\{RECOMMENDER_PARENT_MEMORY_HEADROOM_MB:-(\d+)\}"))
-        limit = compose_default(r"mem_limit: \$\{RECOMMENDER_MEM_LIMIT:-(\d+)g\}")
-        limit_mb = int(limit) * 1024
-        self.assertLessEqual(main.sandbox_memory_budget_mb(concurrency, sandbox_mb, headroom_mb), limit_mb)
-        planned = main.plan_concurrency(concurrency, limit_mb * self.MiB, sandbox_mb=sandbox_mb, headroom_mb=headroom_mb)
-        self.assertEqual(planned[0], concurrency)
+        concurrency = int(compose_default(
+            r"MAX_CONCURRENT_RESEARCH_REQUESTS: \$\{RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS:-(\d+)\}"))
+        budget = {
+            "sandbox_mb": int(compose_default(r"SANDBOX_MEMORY_MB: \$\{RECOMMENDER_SANDBOX_MEMORY_MB:-(\d+)\}")),
+            "worker_mb": int(compose_default(r"SANDBOX_WORKER_MAX_RSS_MB: \$\{RECOMMENDER_SANDBOX_WORKER_MAX_RSS_MB:-(\d+)\}")),
+            "dataset_cache_mb": int(compose_default(r"RESEARCH_DATASET_CACHE_MB: \$\{RECOMMENDER_DATASET_CACHE_MB:-(\d+)\}")),
+            "headroom_mb": int(compose_default(r"PARENT_MEMORY_HEADROOM_MB: \$\{RECOMMENDER_PARENT_MEMORY_HEADROOM_MB:-(\d+)\}")),
+        }
+        limit_mb = int(compose_default(r"mem_limit: \$\{RECOMMENDER_MEM_LIMIT:-(\d+)g\}")) * 1024
+        self.assertLessEqual(main.sandbox_memory_budget_mb(concurrency, **budget), limit_mb)
+        self.assertEqual(main.plan_concurrency(concurrency, limit_mb * self.MiB, **budget)[0], concurrency)
+        # P-4: the worst case of processes + threads (connection threads,
+        # template workers, task processes, replacements) fits pids_limit,
+        # which the startup self-check verifies against the cgroup.
+        pids = int(compose_default(r"recommender:[\s\S]*?pids_limit: (\d+)"))
+        connections = int(compose_default(r"MAX_CONNECTION_THREADS: \$\{RECOMMENDER_MAX_CONNECTION_THREADS:-(\d+)\}"))
+        self.assertLessEqual(main.pids_budget(concurrency, connections), pids)
+        self.assertIsNone(main.check_pids_budget(concurrency, connections, pids))
 
     def _write(self, root, relative, content):
         path = os.path.join(root, relative.lstrip("/"))
@@ -278,24 +329,192 @@ class MemoryBudgetSelfCheckTests(unittest.TestCase):
             self._write(root, "/sys/fs/cgroup/memory.max", "1073741824\n")
             self.assertEqual(main.cgroup_memory_limit_bytes(root), 1073741824)
 
+    def test_cgroup_pids_limit_reads_v2_then_v1(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(main.cgroup_pids_limit(root))
+            self._write(root, "/sys/fs/cgroup/pids/pids.max", "96\n")
+            self.assertEqual(main.cgroup_pids_limit(root), 96)
+            self._write(root, "/sys/fs/cgroup/pids.max", "max\n")
+            self.assertIsNone(main.cgroup_pids_limit(root))
+            self._write(root, "/sys/fs/cgroup/pids.max", "128\n")
+            self.assertEqual(main.cgroup_pids_limit(root), 128)
+
+    def test_pids_budget_counts_connections_and_research_slots(self):
+        self.assertEqual(main.pids_budget(3, 32),
+                         main.PIDS_FIXED + 32 + main.PIDS_PER_RESEARCH_SLOT * 3 + main.PIDS_HEADROOM)
+        self.assertIsNone(main.check_pids_budget(3, 32, None))
+        self.assertIsNone(main.check_pids_budget(3, 32, main.pids_budget(3, 32)))
+        refusal = main.check_pids_budget(3, 32, main.pids_budget(3, 32) - 1)
+        self.assertIn("pids_limit", refusal)
+        self.assertIn("MAX_CONNECTION_THREADS", refusal)
+
+    def test_apply_pids_budget_refuses_to_start_when_it_does_not_fit(self):
+        from unittest.mock import patch
+
+        saved = main.CGROUP_PIDS_LIMIT
+        try:
+            required = main.pids_budget(main.MAX_CONCURRENT_RESEARCH_REQUESTS, main.MAX_CONNECTION_THREADS)
+            with patch.object(main, "cgroup_pids_limit", return_value=required):
+                main.apply_pids_budget()
+            self.assertEqual(main.CGROUP_PIDS_LIMIT, required)
+            with patch.object(main, "cgroup_pids_limit", return_value=required - 1):
+                with self.assertRaises(SystemExit):
+                    main.apply_pids_budget()
+        finally:
+            main.CGROUP_PIDS_LIMIT = saved
+
     def test_apply_memory_budget_rewires_slots_or_refuses_to_start(self):
         from unittest.mock import patch
 
-        saved = (main.MAX_CONCURRENT_REQUESTS, main.REQUEST_SLOTS, main.CGROUP_MEMORY_LIMIT_MB)
+        saved = (main.MAX_CONCURRENT_RESEARCH_REQUESTS, main.RESEARCH.limit, main.RESEARCH.slots,
+                 main.CGROUP_MEMORY_LIMIT_MB)
         try:
-            limit = (main.SANDBOX_MEMORY_MB + main.PARENT_MEMORY_HEADROOM_MB) * self.MiB
-            main.MAX_CONCURRENT_REQUESTS = 4
+            one_slot = main.sandbox_memory_budget_mb(
+                1, sandbox_mb=main.SANDBOX_MEMORY_MB, worker_mb=main.SANDBOX_WORKER_MAX_RSS_MB,
+                dataset_cache_mb=main.RESEARCH_DATASET_CACHE_MB, headroom_mb=main.PARENT_MEMORY_HEADROOM_MB,
+            )
+            limit = one_slot * self.MiB
+            main.MAX_CONCURRENT_RESEARCH_REQUESTS = 4
             with patch.object(main, "cgroup_memory_limit_bytes", return_value=limit):
                 main.apply_memory_budget()
-            self.assertEqual(main.MAX_CONCURRENT_REQUESTS, 1)
-            self.assertEqual(main.REQUEST_SLOTS._value, 1)
+            self.assertEqual(main.MAX_CONCURRENT_RESEARCH_REQUESTS, 1)
+            self.assertEqual((main.RESEARCH.limit, main.RESEARCH.slots._value), (1, 1))
             self.assertEqual(main.CGROUP_MEMORY_LIMIT_MB, limit // self.MiB)
 
             with patch.object(main, "cgroup_memory_limit_bytes", return_value=main.PARENT_MEMORY_HEADROOM_MB * self.MiB):
                 with self.assertRaises(SystemExit):
                     main.apply_memory_budget()
         finally:
-            main.MAX_CONCURRENT_REQUESTS, main.REQUEST_SLOTS, main.CGROUP_MEMORY_LIMIT_MB = saved
+            (main.MAX_CONCURRENT_RESEARCH_REQUESTS, main.RESEARCH.limit, main.RESEARCH.slots,
+             main.CGROUP_MEMORY_LIMIT_MB) = saved
+
+
+class ConnectionBoundTests(unittest.TestCase):
+    """REVIEW-2 P-4: connection threads are bounded before any slot; a
+    connection beyond the bound is answered 503 by the accept loop instead of
+    getting a thread (each thread is a task of the container's pids budget)."""
+
+    def test_connections_beyond_the_bound_get_503_without_a_thread(self):
+        import http.client
+        import socket
+        import threading
+
+        server = main.RecommenderHTTPServer(("127.0.0.1", 0), main.Handler, max_connection_threads=2,
+                                            connection_wait_seconds=0.2)
+        port = server.server_address[1]
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        baseline = threading.active_count()
+        # Two peers that connect and send nothing hold both connection threads.
+        idle = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(2)]
+        deadline = time.monotonic() + 5
+        while threading.active_count() < baseline + 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        started = time.monotonic()
+        refused = []
+        for _ in range(5):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            connection.request("GET", "/healthz")
+            response = connection.getresponse()
+            refused.append((response.status, json.loads(response.read())["error"]["code"],
+                            response.getheader("Retry-After")))
+            connection.close()
+        self.assertEqual(refused, [(503, "RECOMMENDER_BUSY", "1")] * 5)
+        self.assertLess(time.monotonic() - started, 4.0)
+        self.assertEqual(threading.active_count(), baseline + 2, "no thread for a refused connection")
+        self.assertEqual(server.refused_connections, 5)
+        for sock in idle:
+            sock.close()
+        deadline = time.monotonic() + 5
+        while threading.active_count() > baseline and time.monotonic() < deadline:
+            time.sleep(0.01)
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/healthz")
+        self.assertEqual(connection.getresponse().status, 200)
+        connection.close()
+
+
+class ResearchThreadShareTests(unittest.TestCase):
+    """REVIEW-2A R-1: research requests waiting for a slot hold connection
+    threads; they may hold only their share, so feeds and health checks are
+    still served while research traffic queues."""
+
+    def test_queued_research_requests_cannot_starve_feed_and_health(self):
+        import http.client
+        import threading
+
+        feed_slots = main.FEED.limit
+        connection_threads = feed_slots + main.CONNECTION_THREAD_HEADROOM + 2
+        saved = (main.RESEARCH_THREADS.limit, main.RESEARCH.queue_timeout)
+        main.RESEARCH_THREADS.limit = main.research_thread_cap(connection_threads, feed_slots)
+        self.assertEqual(main.RESEARCH_THREADS.limit, 2)
+        main.RESEARCH.queue_timeout = 3.0
+        for _ in range(main.RESEARCH.limit):
+            self.assertTrue(main.RESEARCH.slots.acquire(timeout=1))
+        server = main.RecommenderHTTPServer(("127.0.0.1", 0), main.Handler, max_connection_threads=connection_threads,
+                                            connection_wait_seconds=0.2)
+        port = server.server_address[1]
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        body = json.dumps({"stage": "pre", "source": "def pre_filter(candidate, context):\n    return True\n"}).encode()
+        results: list[int] = []
+
+        def research() -> None:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            connection.request("POST", "/filters/validate", body, {"Content-Type": "application/json"})
+            results.append(connection.getresponse().status)
+            connection.close()
+
+        waiters = [threading.Thread(target=research) for _ in range(2)]
+        try:
+            for waiter in waiters:
+                waiter.start()
+            deadline = time.monotonic() + 5
+            while main.RESEARCH_THREADS.held < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(main.RESEARCH_THREADS.held, 2)
+            # A third research request is refused at once, with a readable answer.
+            started = time.monotonic()
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            connection.request("POST", "/filters/validate", body, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            self.assertEqual((response.status, json.loads(response.read())["error"]["code"]), (503, "RECOMMENDER_BUSY"))
+            self.assertLess(time.monotonic() - started, 1.5)
+            connection.close()
+            # Feeds and the health check are still served while research queues.
+            for path, payload in (("/recommendations/home", {"candidates": [{"id": "v1"}]}), ("/healthz", None)):
+                started = time.monotonic()
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                if payload is None:
+                    connection.request("GET", path)
+                else:
+                    connection.request("POST", path, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+                self.assertEqual(connection.getresponse().status, 200, path)
+                self.assertLess(time.monotonic() - started, 0.5, path)
+                connection.close()
+            self.assertEqual(server.refused_connections, 0)
+        finally:
+            for _ in range(main.RESEARCH.limit):
+                main.RESEARCH.slots.release()
+            for waiter in waiters:
+                waiter.join(timeout=10)
+            server.shutdown()
+            server.server_close()
+            main.RESEARCH_THREADS.limit, main.RESEARCH.queue_timeout = saved
+        self.assertEqual(main.RESEARCH_THREADS.held, 0)
+
+    def test_startup_refuses_too_few_connection_threads(self):
+        self.assertIsNone(main.check_connection_threads(32, 3, 8))
+        self.assertIsNotNone(main.check_connection_threads(12, 3, 8))
+        saved = main.MAX_CONNECTION_THREADS
+        main.MAX_CONNECTION_THREADS = main.RESEARCH.limit + main.FEED.limit
+        try:
+            with self.assertRaises(SystemExit):
+                main.apply_connection_thread_budget()
+        finally:
+            main.MAX_CONNECTION_THREADS = saved
 
 
 class DevelopmentHardeningTests(unittest.TestCase):
@@ -332,7 +551,12 @@ class DevelopmentHardeningTests(unittest.TestCase):
             "HOME": "/home/dev",
             "LC_ALL": "C.UTF-8",
             "PYTHONPATH": "/x",
+            "PYTHONSTARTUP": "/tmp/evil.py",
+            "PYTHONINSPECT": "1",
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
             "SANDBOX_MEMORY_MB": "256",
+            "MAX_CONCURRENT_RESEARCH_REQUESTS": "3",
             "OMP_NUM_THREADS": "1",
             "LOG_REQUESTS": "1",
             "PORT": "7010",
@@ -345,12 +569,16 @@ class DevelopmentHardeningTests(unittest.TestCase):
         removed = main.scrub_environment(environ)
         self.assertEqual(
             removed,
-            ["AWS_SECRET_ACCESS_KEY", "DATABASE_URL", "GITHUB_TOKEN", "OPENROUTER_API_KEY", "SSH_AUTH_SOCK"],
+            ["AWS_SECRET_ACCESS_KEY", "DATABASE_URL", "GITHUB_TOKEN", "OPENROUTER_API_KEY", "PYTHONINSPECT",
+             "PYTHONPATH", "PYTHONSTARTUP", "SSH_AUTH_SOCK"],
         )
         self.assertEqual(
             set(environ),
-            {"PATH", "HOME", "LC_ALL", "PYTHONPATH", "SANDBOX_MEMORY_MB", "OMP_NUM_THREADS", "LOG_REQUESTS", "PORT"},
+            {"PATH", "HOME", "LC_ALL", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE", "SANDBOX_MEMORY_MB",
+             "MAX_CONCURRENT_RESEARCH_REQUESTS", "OMP_NUM_THREADS", "LOG_REQUESTS", "PORT"},
         )
+        # Only the interpreter settings the image sets survive, by name.
+        self.assertFalse(any(prefix.startswith("PYTHON") for prefix in main.ENVIRONMENT_ALLOWLIST_PREFIXES))
         for variable in main.THREAD_CAP_ENV_VARS:
             self.assertTrue(main.environment_variable_allowed(variable), variable)
 
@@ -405,6 +633,34 @@ class ResearchPythonHttpTests(unittest.TestCase):
             self.assertNotIsInstance(row.get("value"), bool)
             self.assertIsInstance(row.get("value"), (int, float))
             self.assertTrue(math.isfinite(row["value"]))
+
+    def test_experiment_ranking_speaks_the_dataset_protocol(self):
+        from research_pipeline import DATASET_CACHE
+
+        DATASET_CACHE.clear()
+        head = {
+            "tenantId": "researcher-1", "experimentId": "http-exp", "participantId": "p1", "algorithmId": "popularity", "limit": 2,
+            "preFilterMethods": [], "postFilterMethods": [], "customAlgorithm": None, "customPreFilter": None,
+            "customPostFilter": None,
+            "candidates": [{"videoId": "a", "viewCount": 1, "position": 1}, {"videoId": "b", "viewCount": 5, "position": 2}],
+            "datasetKey": "http-exp:1", "ownInteractions": [],
+        }
+        imported = [{"userId": "u", "videoId": "a", "eventType": "like", "rating": "5", "liked": "true",
+                     "watchTimeMs": "", "createdAt": "", "metadata": ""}]
+        status, _, body = call_handler("POST", "/recommendations/experiment", json.dumps(head).encode())
+        self.assertEqual((status, body["error"]["code"]), (409, "DATASET_COLD"))
+        status, _, cold = call_handler("POST", "/recommendations/experiment",
+                                       json.dumps({**head, "datasetInteractions": imported}).encode())
+        self.assertEqual(status, 200, cold)
+        status, _, warm = call_handler("POST", "/recommendations/experiment", json.dumps(head).encode())
+        self.assertEqual((status, warm), (200, cold))
+        status, _, body = call_handler("POST", "/recommendations/experiment",
+                                       json.dumps({**head, "interactions": imported}).encode())
+        self.assertEqual((status, body["error"]["code"]), (400, "BAD_REQUEST"))
+        self.assert_research_slots_free()
+
+    def assert_research_slots_free(self):
+        self.assertEqual(main.RESEARCH.slots._value, main.RESEARCH.limit)
 
     def test_readyz_reports_only_the_allowlisted_numpy_package(self):
         _, _, body = call_handler("GET", "/readyz")

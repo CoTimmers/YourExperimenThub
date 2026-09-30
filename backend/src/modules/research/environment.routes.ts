@@ -18,6 +18,7 @@ import {
   refreshEnvironments,
   releaseEnvironmentImage,
   requestEnvironmentBuild,
+  assertExecutorRuntimeAcceptable,
   requirePythonProjects,
   toEnvironmentPayload,
 } from './environments.js';
@@ -66,6 +67,7 @@ export default async function environmentRoutes(app: FastifyInstance) {
     async (req, reply) => {
       requireResearcher(req);
       requirePythonProjects();
+      await assertExecutorRuntimeAcceptable();
       const ownerId = req.user!.id;
       const body = CreateEnvironmentSchema.parse(req.body);
       const validation = validateRequirements(body.requirements);
@@ -122,7 +124,7 @@ export default async function environmentRoutes(app: FastifyInstance) {
           },
         });
         return current;
-      });
+      }, { maxWait: 5_000, timeout: 15_000 });
 
       let result;
       try {
@@ -173,6 +175,7 @@ export default async function environmentRoutes(app: FastifyInstance) {
     async (req, reply) => {
       requireResearcher(req);
       requirePythonProjects();
+      await assertExecutorRuntimeAcceptable();
       const ownerId = req.user!.id;
       const { id } = IdParam.parse(req.params);
       const existing = await prisma.researchEnvironment.findFirst({ where: { id, ownerId } });
@@ -230,22 +233,25 @@ export default async function environmentRoutes(app: FastifyInstance) {
       const { id } = IdParam.parse(req.params);
       const row = await prisma.researchEnvironment.findFirst({ where: { id, ownerId: req.user!.id } });
       if (!row) throw notFound('Environment not found');
-      const inUse = await environmentInUseCount(id);
-      if (inUse > 0) {
-        throw new AppError(
-          409,
-          ENVIRONMENT_IN_USE_CODE,
-          `This environment is used by ${inUse} experiment${inUse === 1 ? '' : 's'}. Archive or switch those experiments to another environment first.`,
-        );
-      }
-      const removed = await prisma.researchEnvironment.deleteMany({ where: { id, ownerId: req.user!.id } });
-      if (removed.count === 0) throw notFound('Environment not found');
-      // Archived experiments may still point at it; a dangling id would make
-      // an un-archived experiment fail, so it falls back to the base image.
-      await prisma.researchExperiment.updateMany({
-        where: { customProjectEnvironmentId: id },
-        data: { customProjectEnvironmentId: '' },
-      });
+      // Contract C18: an environment referenced by any experiment — archived
+      // ones included — is never deleted (a silent rewrite to the base image
+      // would change what an un-archived study runs). The environment row is
+      // locked so a concurrent save cannot start referencing it meanwhile
+      // (saves lock it too, see sync.routes.ts).
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM "ResearchEnvironment" WHERE "id" = ${id} FOR UPDATE`;
+        const inUse = await environmentInUseCount(id, tx);
+        if (inUse > 0) {
+          throw new AppError(
+            409,
+            ENVIRONMENT_IN_USE_CODE,
+            `This environment is used by ${inUse} experiment${inUse === 1 ? '' : 's'} (archived ones included). `
+            + 'Switch those experiments to another environment or delete them first.',
+          );
+        }
+        const removed = await tx.researchEnvironment.deleteMany({ where: { id, ownerId: req.user!.id } });
+        if (removed.count === 0) throw notFound('Environment not found');
+      }, { maxWait: 5_000, timeout: 15_000 });
       // Shared by identical requirements: deleted from the executor only when
       // no other row references the image.
       await releaseEnvironmentImage(row.imageTag, app.log);

@@ -1,192 +1,71 @@
-import {
-  appendResearchExperimentInteraction,
-  assignResearchExperimentParticipant,
-  submitResearchExperimentQuestionnaire,
-  type ResearchInteractionAcknowledgement,
-} from '../../api/endpoints.ts'
-import {
-  effectiveAlgorithmAssignmentMode,
-  experimentAlgorithmIds,
-  isAssignmentSource,
-  knownAlgorithmId,
-} from './algorithms.ts'
+import type { ResearchInteractionAcknowledgement } from '../../api/endpoints.ts'
+import { ApiError } from '../../api/client.ts'
+import { PARTICIPANT_LIMITS, RESEARCH_ERROR_CODES } from '../experimentContract.ts'
 import { createId } from './codes.ts'
-import { normalizeRecommendedVideoId } from './csv.ts'
-import { loadExperimentDatabase, mergeRows, saveExperimentDatabase } from './database.ts'
-import { activeAccountStorageScope, loadExperiments, saveExperiments } from './storage.ts'
+import {
+  QUESTIONNAIRE_ALREADY_STORED,
+  drainOutbox,
+  enqueueOutbox,
+  isOutboxItemStored,
+  outboxKey,
+  outboxOffline,
+  pendingQuestionnaire,
+  whenOutboxSettled,
+  type DrainResult,
+  type OutboxOutcome,
+  type QuestionnaireOutboxBody,
+} from './outbox.ts'
 import type {
-  ExperimentDatabase,
   ExperimentDraft,
-  ExperimentInteractionRow,
-  ExperimentParticipantAssignment,
+  ParticipantInteractionRow,
   ExperimentQuestionnaireAnswerInput,
   ExperimentQuestionnaireResponseRow,
-  ExperimentUserRow,
+  ParticipantReference,
   RecommendationVideoInput,
   RecordExperimentInteractionInput,
 } from './types.ts'
 
-const PERMANENT_VIDEO_FAILURES = new Set([
-  'invalid-youtube-video-id',
-  'youtube-html5-player-error',
-  'youtube-video-not-found-or-private',
-  'youtube-embedding-disabled',
-  'unsupported-video-source',
-  'video-marked-unplayable',
-  'platform-video-has-no-playable-stream',
-])
-
-interface ParticipantInteractionOutboxItem {
-  experimentId: string
-  user: ExperimentUserRow
-  interaction: ExperimentInteractionRow
-  attempts: number
-  queuedAt: string
+/**
+ * The participant as the server assigned them (contract C12): every event and
+ * answer is sent under this id and arm; the server rejects anything else.
+ */
+export interface StudyParticipantIdentity {
+  participantId: string
+  algorithmId: string
 }
 
-export type ParticipantInteractionSyncState = 'synced' | 'queued' | 'failed'
+export type ParticipantInteractionSyncState = 'synced' | 'queued' | 'unsent' | 'failed'
 
 export interface ParticipantInteractionSaveResult {
-  row: ExperimentInteractionRow
+  row: ParticipantInteractionRow
+  /**
+   * `synced`: stored by the server. `queued`: kept in the outbox (offline,
+   * slow or failing server) and retried until delivered. `unsent`: queued, but
+   * the browser refused to store it (storage full or disabled) — it is lost if
+   * the tab closes before delivery. `failed`: refused for good by the server
+   * (dropped; the participant gets a discreet notice).
+   */
   syncState: ParticipantInteractionSyncState
-  message?: string
   completedVideoCount?: number
   videoPhaseComplete?: boolean
 }
 
-const INTERACTION_OUTBOX_PREFIX = 'yeh.research.interactionOutbox.'
-let participantOutboxFlush: Promise<void> | null = null
-let participantOutboxListenerInstalled = false
-const participantInteractionAcknowledgements = new Map<string, ResearchInteractionAcknowledgement>()
+/** How long a recorder waits for the first delivery attempt before reporting the event as queued. */
+export const FIRST_ATTEMPT_WAIT_MS = 5_000
 
-function interactionOutboxStorageKey(): string {
-  return `${INTERACTION_OUTBOX_PREFIX}${encodeURIComponent(activeAccountStorageScope())}`
-}
-
-function readParticipantInteractionOutbox(): ParticipantInteractionOutboxItem[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(interactionOutboxStorageKey()) ?? '[]') as unknown
-    return Array.isArray(parsed) ? parsed.filter((item): item is ParticipantInteractionOutboxItem => {
-      if (!item || typeof item !== 'object') return false
-      const candidate = item as Partial<ParticipantInteractionOutboxItem>
-      return typeof candidate.experimentId === 'string'
-        && Boolean(candidate.user)
-        && Boolean(candidate.interaction)
-        && typeof candidate.interaction?.interactionId === 'string'
-    }) : []
-  } catch {
-    return []
-  }
-}
-
-function writeParticipantInteractionOutbox(items: ParticipantInteractionOutboxItem[]): boolean {
-  try {
-    localStorage.setItem(interactionOutboxStorageKey(), JSON.stringify(items))
-    return true
-  } catch {
-    return false
-  }
-}
-
-function notifyParticipantInteractionSync(
-  interactionId: string,
-  syncState: ParticipantInteractionSyncState,
-  experimentId: string,
-  acknowledgement?: ResearchInteractionAcknowledgement,
-): void {
-  window.dispatchEvent(new CustomEvent('yeh:experiment-interaction-sync', {
-    detail: { interactionId, syncState, experimentId, acknowledgement },
-  }))
-}
-
-function ensureParticipantOutboxRetry(): void {
-  if (participantOutboxListenerInstalled) return
-  participantOutboxListenerInstalled = true
-  window.addEventListener('online', () => {
-    void flushParticipantInteractionOutbox()
+function firstAttempt(outcome: Promise<OutboxOutcome>, waitMs: number): Promise<OutboxOutcome> {
+  return new Promise<OutboxOutcome>((resolve) => {
+    const timeout = setTimeout(() => resolve({ status: 'queued' }), waitMs)
+    void outcome.then((value) => {
+      clearTimeout(timeout)
+      resolve(value)
+    })
   })
 }
 
-export async function flushParticipantInteractionOutbox(): Promise<void> {
-  ensureParticipantOutboxRetry()
-  if (participantOutboxFlush) return participantOutboxFlush
-  participantOutboxFlush = (async () => {
-    for (const queued of readParticipantInteractionOutbox()) {
-      try {
-        const acknowledgement = await appendResearchExperimentInteraction(queued.experimentId, {
-          user: queued.user,
-          interaction: queued.interaction,
-        })
-        participantInteractionAcknowledgements.set(queued.interaction.interactionId, acknowledgement)
-        if (participantInteractionAcknowledgements.size > 100) {
-          const oldest = participantInteractionAcknowledgements.keys().next().value
-          if (oldest) participantInteractionAcknowledgements.delete(oldest)
-        }
-        const remaining = readParticipantInteractionOutbox().filter(
-          (item) => item.interaction.interactionId !== queued.interaction.interactionId,
-        )
-        writeParticipantInteractionOutbox(remaining)
-        notifyParticipantInteractionSync(queued.interaction.interactionId, 'synced', queued.experimentId, acknowledgement)
-      } catch {
-        const current = readParticipantInteractionOutbox()
-        writeParticipantInteractionOutbox(current.map((item) => (
-          item.interaction.interactionId === queued.interaction.interactionId
-            ? { ...item, attempts: item.attempts + 1 }
-            : item
-        )))
-        notifyParticipantInteractionSync(queued.interaction.interactionId, 'queued', queued.experimentId)
-        break
-      }
-    }
-  })().finally(() => {
-    participantOutboxFlush = null
-  })
-  return participantOutboxFlush
-}
-
-async function queueParticipantInteraction(
-  experiment: ExperimentDraft,
-  user: ExperimentUserRow | undefined,
-  interaction: ExperimentInteractionRow,
-): Promise<{ syncState: ParticipantInteractionSyncState; acknowledgement?: ResearchInteractionAcknowledgement }> {
-  if (!user) return { syncState: 'failed' }
-  ensureParticipantOutboxRetry()
-  const queued: ParticipantInteractionOutboxItem = {
-    experimentId: experiment.id,
-    user,
-    interaction,
-    attempts: 0,
-    queuedAt: new Date().toISOString(),
-  }
-  const outbox = readParticipantInteractionOutbox().filter(
-    (item) => item.interaction.interactionId !== interaction.interactionId,
-  )
-  if (!writeParticipantInteractionOutbox([...outbox, queued])) {
-    // Storage refused the outbox entry (quota, private mode). The server is the
-    // primary store, so send directly instead of giving up on the interaction.
-    try {
-      const acknowledgement = await appendResearchExperimentInteraction(experiment.id, { user, interaction })
-      notifyParticipantInteractionSync(interaction.interactionId, 'synced', experiment.id, acknowledgement)
-      return { syncState: 'synced', acknowledgement }
-    } catch {
-      return { syncState: 'failed' }
-    }
-  }
-  await flushParticipantInteractionOutbox()
-  // A flush already in progress may have taken its initial snapshot before this
-  // item was queued. Run once more before reporting it as offline/queued.
-  if (readParticipantInteractionOutbox().some((item) => item.interaction.interactionId === interaction.interactionId)) {
-    await flushParticipantInteractionOutbox()
-  }
-  const stillQueued = readParticipantInteractionOutbox().some(
-    (item) => item.interaction.interactionId === interaction.interactionId,
-  )
-  const acknowledgement = participantInteractionAcknowledgements.get(interaction.interactionId)
-  participantInteractionAcknowledgements.delete(interaction.interactionId)
-  return {
-    syncState: stillQueued ? 'queued' : 'synced',
-    acknowledgement,
-  }
+/** Delivers the pending items of every study of this account (ranking uses the participant's history). */
+export async function flushParticipantOutbox(timeoutMs = 5_000): Promise<DrainResult> {
+  return drainOutbox({ timeoutMs })
 }
 
 function valueToString(value: string | number | boolean | null | undefined): string {
@@ -194,219 +73,173 @@ function valueToString(value: string | number | boolean | null | undefined): str
   return String(value)
 }
 
-function metadataToString(metadata: Record<string, unknown> | undefined): string {
+/** Longest free text (e.g. a video title) copied into an event's metadata. */
+export const METADATA_TEXT_MAX_LENGTH = 300
+
+/**
+ * The event metadata as JSON, within the server's limit
+ * (`PARTICIPANT_LIMITS.interactionMetadataMaxLength`): free-text values are
+ * clamped, and if the JSON is still too long (escaping) the text values are
+ * dropped — an over-long metadata would make the event a permanent 400.
+ */
+export function metadataToString(metadata: Record<string, unknown> | undefined): string {
   if (!metadata || Object.keys(metadata).length === 0) return ''
+  const clamped: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(metadata)) {
+    clamped[key] = typeof value === 'string' ? value.slice(0, METADATA_TEXT_MAX_LENGTH) : value
+  }
   try {
-    return JSON.stringify(metadata)
+    const json = JSON.stringify(clamped)
+    if (json.length <= PARTICIPANT_LIMITS.interactionMetadataMaxLength) return json
+    const numbersOnly = Object.fromEntries(Object.entries(clamped).filter(([, value]) => typeof value !== 'string' || value.length <= 80))
+    const fallback = JSON.stringify(numbersOnly)
+    return fallback.length <= PARTICIPANT_LIMITS.interactionMetadataMaxLength ? fallback : ''
   } catch {
     return ''
   }
 }
 
+/** The slate's video ids: the study video ids, as the ranking returned them. */
 function recommendationIds(recommendedVideos: RecommendationVideoInput[]): string {
-  return recommendedVideos.map((video) => normalizeRecommendedVideoId(video.videoId)).filter(Boolean).join('|')
-}
-
-function isParticipantUserRow(row: ExperimentUserRow): boolean {
-  return Boolean(row.userId.trim()) && row.source !== 'open' && row.source !== 'synthetic'
+  return recommendedVideos.map((video) => video.videoId.trim()).filter(Boolean).join('|')
 }
 
 /**
- * Resolves the participant's arm without re-implementing assignment: the server
- * assigns (POST …/assignment, cached in the user row by assignParticipantAlgorithm)
- * and rejects interactions whose algorithmId disagrees. The client therefore
- * reuses the cached server assignment, or the caller's known algorithm, and
- * otherwise sends an empty algorithmId so the server fills its own.
+ * The `user` of every interaction and questionnaire submission: the study and
+ * the server-assigned participant id, nothing else. The participant row's own
+ * fields (profile, contact consent, arm) are set at assignment only; the API
+ * refuses them here.
  */
-function resolveParticipantAssignment(
-  database: ExperimentDatabase,
-  experiment: ExperimentDraft,
-  userId: string,
-  preferredAlgorithmId?: string,
-): Pick<ExperimentParticipantAssignment, 'algorithmId' | 'assignmentMode' | 'assignmentSource'> {
-  const algorithmIds = experimentAlgorithmIds(experiment)
-  const assignmentMode = effectiveAlgorithmAssignmentMode(experiment)
-  const existing = database.users.find((user) => user.userId === userId)
-  const existingAlgorithmId = knownAlgorithmId(existing?.algorithmId, algorithmIds)
-  if (existingAlgorithmId && existing && existing.assignmentSource !== 'unassigned') {
-    return { algorithmId: existingAlgorithmId, assignmentMode, assignmentSource: existing.assignmentSource }
-  }
-  const preferred = knownAlgorithmId(preferredAlgorithmId, algorithmIds)
-  if (preferred) return { algorithmId: preferred, assignmentMode, assignmentSource: 'fallback' }
-  return { algorithmId: '', assignmentMode, assignmentSource: 'unassigned' }
+export function participantReference(
+  experiment: Pick<ExperimentDraft, 'id'>,
+  participant: Pick<StudyParticipantIdentity, 'participantId'>,
+): ParticipantReference {
+  return { experimentId: experiment.id, userId: participant.participantId }
 }
 
-function upsertParticipantAssignment(
-  database: ExperimentDatabase,
-  experiment: ExperimentDraft,
-  input: { userId: string; userProfile?: string; contactAgain?: boolean; createdAt?: string; algorithmId?: string },
-): ExperimentParticipantAssignment {
-  const userId = input.userId.trim() || 'unknown-participant'
-  const createdAt = input.createdAt ?? new Date().toISOString()
-  const assignment = resolveParticipantAssignment(database, experiment, userId, input.algorithmId)
-  const existingIndex = database.users.findIndex((user) => user.userId === userId)
-
-  if (existingIndex >= 0) {
-    const existing = database.users[existingIndex]!
-    database.users[existingIndex] = {
-      ...existing,
-      profile: existing.profile || input.userProfile?.trim() || '',
-      contactAgain: existing.contactAgain || input.contactAgain || false,
-      algorithmId: assignment.algorithmId,
-      assignmentSource: assignment.assignmentSource,
-      joinedAt: existing.joinedAt || createdAt,
-    }
-  } else {
-    database.users.push({
-      experimentId: experiment.id,
-      userId,
-      source: 'interaction',
-      profile: input.userProfile?.trim() ?? '',
-      contactAgain: input.contactAgain ?? false,
-      algorithmId: assignment.algorithmId,
-      assignmentSource: assignment.assignmentSource,
-      joinedAt: createdAt,
-    })
-  }
-
-  return { userId, ...assignment }
+/** A fresh client-generated id; the server stamps `createdAt` itself. */
+function randomInteractionId(): string {
+  return `runtime-${Date.now().toString(36)}-${createId()}`
 }
 
-function updateExperimentParticipantCount(experiment: ExperimentDraft, database: ExperimentDatabase): void {
-  if (!experiment.researcherId) return
-  const runtimeUsers = new Set(
-    database.interactions
-      .filter((row) => row.source === 'runtime' && row.userId.trim())
-      .map((row) => row.userId.trim()),
-  )
-  for (const user of database.users) {
-    if (isParticipantUserRow(user) && user.joinedAt) runtimeUsers.add(user.userId.trim())
+/** 2 × 32-bit FNV-1a/Murmur-style hash of a string, as 16 hex characters (not cryptographic). */
+function stableHash(value: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    h1 = Math.imul(h1 ^ code, 2654435761)
+    h2 = Math.imul(h2 ^ code, 1597334677)
   }
-  const participantCount = runtimeUsers.size
-  if (participantCount === 0) return
-
-  const next = loadExperiments(experiment.researcherId).map((item) =>
-    item.id === experiment.id
-      ? { ...item, participantCount: Math.max(item.participantCount, participantCount) }
-      : item,
-  )
-  saveExperiments(next, experiment.researcherId)
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0')
 }
 
-export async function assignParticipantAlgorithm(
-  experiment: ExperimentDraft,
-  input: { userId: string; userProfile?: string; contactAgain?: boolean },
-): Promise<ExperimentParticipantAssignment> {
-  const response = await assignResearchExperimentParticipant(experiment.id, {
-    participantId: input.userId,
-    profile: input.userProfile,
-    contactAgain: input.contactAgain,
-  })
-  const algorithmIds = experimentAlgorithmIds(experiment)
-  const algorithmId = knownAlgorithmId(response.algorithmId, algorithmIds)
-  if (!algorithmId) throw new Error('The server returned an algorithm that is not configured for this study.')
-  const assignment: ExperimentParticipantAssignment = {
-    userId: response.participantId,
-    algorithmId,
-    assignmentMode: effectiveAlgorithmAssignmentMode(experiment),
-    assignmentSource: isAssignmentSource(response.assignmentSource) ? response.assignmentSource : 'unassigned',
-  }
-  const database = loadExperimentDatabase(experiment)
-  const existingIndex = database.users.findIndex((user) => user.userId === assignment.userId)
-  const row: ExperimentUserRow = {
-    experimentId: experiment.id,
-    userId: assignment.userId,
-    source: existingIndex >= 0 ? database.users[existingIndex]!.source : 'interaction',
-    profile: input.userProfile?.trim() ?? '',
-    contactAgain: input.contactAgain ?? false,
-    algorithmId: assignment.algorithmId,
-    assignmentSource: assignment.assignmentSource,
-    joinedAt: existingIndex >= 0 ? database.users[existingIndex]!.joinedAt : new Date().toISOString(),
-  }
-  if (existingIndex >= 0) database.users[existingIndex] = { ...database.users[existingIndex]!, ...row }
-  else database.users.push(row)
-  saveExperimentDatabase(database)
-  return assignment
+/**
+ * The idempotency id of an impression: one impression per (participant, slate
+ * — or phase for fixed sequences —, video, position). Re-renders, revisits of
+ * the same slate and reloads therefore record it once: the server stores the
+ * first copy of an `interactionId` and answers later copies idempotently.
+ */
+export function impressionInteractionId(input: {
+  participantId: string
+  /** The server slate id; for fixed sequences (warm-up, training) the phase name. */
+  slateId: string
+  videoId: string
+  position: number
+}): string {
+  const tuple = [input.participantId, input.slateId, input.videoId, String(input.position)].join('\u0000')
+  return `impression-${stableHash(tuple)}${stableHash(`${tuple}\u0001`)}`
 }
 
+function watchViewIdOf(metadata: Record<string, unknown> | undefined): string | null {
+  const viewId = metadata?.watchViewId
+  return typeof viewId === 'string' && viewId.trim() ? viewId.trim() : null
+}
+
+function watchTimeOfBody(body: unknown): number {
+  const value = Number((body as { interaction?: { watchTimeMs?: unknown } } | null)?.interaction?.watchTimeMs)
+  return Number.isFinite(value) ? value : 0
+}
+
+/**
+ * The idempotency id of the `watch_time` reports of one viewing (API-CONTRACT
+ * "watch_time: one row per viewing"): every cumulative report (`threshold`,
+ * `hidden`, `final`) of the viewing `metadata.watchViewId` carries the same
+ * id, and the server keeps the largest `watchTimeMs` in one row. Null without
+ * a viewing id (a one-off report gets a random id).
+ */
+export function watchTimeInteractionId(participantId: string, metadata: Record<string, unknown> | undefined): string | null {
+  const viewId = watchViewIdOf(metadata)
+  if (!viewId) return null
+  const tuple = [participantId, viewId].join('\u0000')
+  return `watch-${stableHash(tuple)}${stableHash(`${tuple}\u0001`)}`
+}
+
+/**
+ * Records one participant event under the server-assigned identity. The row is
+ * written to the outbox first and delivered from there; the result reflects
+ * the first delivery attempt (`queued` when offline or slow, never a false
+ * "saved"). The acknowledgement carries the server's completion count.
+ */
 export async function recordExperimentInteraction(
-  experiment: ExperimentDraft,
+  experiment: Pick<ExperimentDraft, 'id'>,
+  participant: StudyParticipantIdentity,
   input: RecordExperimentInteractionInput,
 ): Promise<ParticipantInteractionSaveResult> {
-  const database = loadExperimentDatabase(experiment)
-  const userId = input.userId.trim() || 'unknown-participant'
-  const createdAt = input.createdAt ?? new Date().toISOString()
   const eventType = input.eventType.trim() || 'event'
-  const assignment = upsertParticipantAssignment(database, experiment, {
-    userId,
-    userProfile: input.userProfile,
-    contactAgain: input.contactAgain,
-    createdAt,
-    algorithmId: input.algorithmId,
-  })
   const recommendedVideos = eventType === 'impression'
     ? (input.recommendedVideos ?? []).filter((video) => video.videoId.trim())
     : []
-  const row: ExperimentInteractionRow = {
+  const clientCreatedAt = new Date().toISOString()
+  const row: ParticipantInteractionRow = {
     experimentId: experiment.id,
-    interactionId: `runtime-${Date.now().toString(36)}-${createId()}`,
-    userId,
+    interactionId: input.interactionId?.trim()
+      || (eventType === 'watch_time' ? watchTimeInteractionId(participant.participantId, input.metadata) : null)
+      || randomInteractionId(),
+    userId: participant.participantId,
     videoId: input.videoId.trim(),
     eventType,
     rating: valueToString(input.rating),
     liked: valueToString(input.liked),
     watchTimeMs: valueToString(input.watchTimeMs),
-    algorithmId: knownAlgorithmId(input.algorithmId, experimentAlgorithmIds(experiment)) || assignment.algorithmId,
+    algorithmId: participant.algorithmId,
     rank: valueToString(input.rank),
-    recommendationSetId: recommendedVideos.length > 0
+    recommendationSetId: eventType === 'impression'
       ? input.recommendationSetId?.trim() || `impression-${Date.now().toString(36)}-${createId()}`
       : '',
     recommendedVideoIds: recommendationIds(recommendedVideos),
     recommendationLatencyMs: valueToString(input.recommendationLatencyMs),
-    textFeedback: input.textFeedback?.trim() ?? '',
-    createdAt,
+    textFeedback: input.textFeedback?.trim().slice(0, PARTICIPANT_LIMITS.textFeedbackMaxLength) ?? '',
     source: 'runtime',
-    metadata: metadataToString(input.metadata),
+    // The server stamps its own time; the client time is kept in the metadata
+    // so events delivered late (offline) can still be ordered as they happened.
+    metadata: metadataToString({ ...input.metadata, clientCreatedAt }),
   }
 
-  const availabilityReason = input.metadata?.availabilityReason
-  if (
-    eventType === 'video_unavailable'
-    && typeof availabilityReason === 'string'
-    && PERMANENT_VIDEO_FAILURES.has(availabilityReason)
-  ) {
-    const video = database.videos.find((item) => item.videoId === row.videoId)
-    if (video) {
-      video.playable = false
-      video.enrichmentStatus = 'skipped'
-      video.enrichedAt = createdAt
-      video.enrichmentError = `Runtime playback check: ${availabilityReason}`
+  const key = outboxKey('interaction', experiment.id, row.interactionId)
+  const cumulative = eventType === 'watch_time' && watchViewIdOf(input.metadata) !== null
+  const outcome = await firstAttempt(enqueueOutbox({
+    kind: 'interaction',
+    experimentId: experiment.id,
+    participantId: participant.participantId,
+    id: row.interactionId,
+    body: { user: participantReference(experiment, participant), interaction: row },
+    // A later report of the same viewing replaces a smaller one still queued or in flight.
+    supersedes: cumulative ? (pending) => watchTimeOfBody(pending) < watchTimeOfBody({ interaction: row }) : undefined,
+  }), FIRST_ATTEMPT_WAIT_MS)
+  if (outcome.status === 'sent') {
+    const acknowledgement = outcome.response as ResearchInteractionAcknowledgement | undefined
+    return {
+      row,
+      syncState: 'synced',
+      completedVideoCount: acknowledgement?.completedVideoCount,
+      videoPhaseComplete: acknowledgement?.videoPhaseComplete,
     }
   }
-
-  // Server first: the interaction is sent (or durably queued) before the local
-  // cache is touched, so a storage failure can never lose participant data.
-  const syncResult = await queueParticipantInteraction(
-    experiment,
-    database.users.find((user) => user.userId === userId),
-    row,
-  )
-  if (syncResult.syncState !== 'failed') {
-    database.interactions.push(row)
-    saveExperimentDatabase(database)
-    updateExperimentParticipantCount(experiment, database)
-  }
-  return {
-    row,
-    syncState: syncResult.syncState,
-    completedVideoCount: syncResult.acknowledgement?.completedVideoCount,
-    videoPhaseComplete: syncResult.acknowledgement?.videoPhaseComplete,
-    message: syncResult.syncState === 'queued'
-      ? 'Queued on this device; it will reach the server as soon as the connection returns.'
-      : syncResult.syncState === 'failed'
-        ? 'This interaction could not be sent to the server. Check your connection and try again before continuing.'
-        : undefined,
-  }
+  if (outcome.status === 'queued') return { row, syncState: isOutboxItemStored(key) ? 'queued' : 'unsent' }
+  return { row, syncState: 'failed' }
 }
 
 function isQuestionnaireResponseRow(value: unknown): value is ExperimentQuestionnaireResponseRow {
@@ -423,29 +256,98 @@ function isQuestionnaireResponseRow(value: unknown): value is ExperimentQuestion
     && typeof row.submittedAt === 'string'
 }
 
+const SUBMISSION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
+
+/** A client-generated questionnaire idempotency key (`[A-Za-z0-9._:-]`, ≤ 120 characters). */
+export function createQuestionnaireSubmissionId(): string {
+  return `questionnaire-${Date.now().toString(36)}-${createId()}`.slice(0, PARTICIPANT_LIMITS.submissionIdMaxLength)
+}
+
+export function isQuestionnaireSubmissionId(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.length > 0
+    && value.length <= PARTICIPANT_LIMITS.submissionIdMaxLength
+    && SUBMISSION_ID_PATTERN.test(value)
+}
+
+export type QuestionnaireSubmissionOutcome =
+  | { status: 'submitted'; rows: ExperimentQuestionnaireResponseRow[] }
+  /** 409 QUESTIONNAIRE_ALREADY_SUBMITTED: this participant's answers are already stored (another tab or device). */
+  | { status: 'alreadySubmitted' }
+  /** Not delivered within the wait (offline, server unreachable): kept in the outbox and retried. */
+  | { status: 'pending' }
+  /** The study's questions changed (409 QUESTIONNAIRE_CHANGED): reload the study, review and resubmit (the answers are kept). */
+  | { status: 'changed' }
+  /** Refused for good (4xx): the answers were not stored. */
+  | { status: 'rejected'; error: unknown }
+
+function questionnaireOutcome(outcome: OutboxOutcome): QuestionnaireSubmissionOutcome {
+  if (outcome.status === 'queued') return { status: 'pending' }
+  if (outcome.status === 'rejected') {
+    return outcome.error instanceof ApiError && outcome.error.code === RESEARCH_ERROR_CODES.questionnaireChanged
+      ? { status: 'changed' }
+      : { status: 'rejected', error: outcome.error }
+  }
+  if (outcome.response === QUESTIONNAIRE_ALREADY_STORED) return { status: 'alreadySubmitted' }
+  const responses = (outcome.response as { responses?: unknown } | null | undefined)?.responses
+  return { status: 'submitted', rows: (Array.isArray(responses) ? responses : []).filter(isQuestionnaireResponseRow) }
+}
+
+/**
+ * Submits the final questionnaire once (contract C12) through the outbox, so
+ * answers given offline are kept and delivered when the connection returns.
+ * `submissionId` makes every re-send (lost answer, reload, second tab) an
+ * idempotent success; a submission stored earlier under another id counts as
+ * completion. Waits at most `waitMs` for the delivery.
+ */
 export async function recordExperimentQuestionnaireResponses(
-  experiment: ExperimentDraft,
-  participant: { userId: string; userProfile?: string; contactAgain?: boolean },
+  experiment: Pick<ExperimentDraft, 'id'>,
+  participant: Pick<StudyParticipantIdentity, 'participantId'>,
   answers: ExperimentQuestionnaireAnswerInput[],
-): Promise<ExperimentQuestionnaireResponseRow[]> {
-  const database = loadExperimentDatabase(experiment)
-  const assignment = upsertParticipantAssignment(database, experiment, participant)
-  const user = database.users.find((row) => row.userId === assignment.userId)
-  if (!user) throw new Error('Could not prepare the participant record.')
-
-  const result = await submitResearchExperimentQuestionnaire(experiment.id, {
-    user,
-    responses: answers,
+  submissionId: string,
+  waitMs = 20_000,
+): Promise<QuestionnaireSubmissionOutcome> {
+  const body: QuestionnaireOutboxBody = {
+    user: participantReference(experiment, participant),
+    submissionId,
+    responses: answers.map((answer) => ({
+      questionId: answer.questionId,
+      answerText: answer.answerText.slice(0, PARTICIPANT_LIMITS.questionnaireAnswerTextMaxLength),
+      answerValue: answer.answerValue,
+    })),
+  }
+  const first = await enqueueOutbox({
+    kind: 'questionnaire',
+    experimentId: experiment.id,
+    participantId: participant.participantId,
+    id: participant.participantId,
+    body,
+    // The participant's latest answers win over a copy still waiting (e.g. reviewed after the questions changed).
+    replace: true,
   })
-  const rows = result.responses.filter(isQuestionnaireResponseRow)
-  if (rows.length !== answers.length) throw new Error('The questionnaire response could not be verified.')
+  if (first.status !== 'queued') return questionnaireOutcome(first)
+  // Offline: nothing arrives before the connection returns; say so now instead of waiting.
+  if (outboxOffline()) return { status: 'pending' }
+  return questionnaireOutcome(await whenOutboxSettled(outboxKey('questionnaire', experiment.id, participant.participantId), waitMs))
+}
 
-  database.questionnaireResponses = mergeRows(
-    database.questionnaireResponses,
-    rows,
-    (row) => `${row.participantId}:${row.questionId}`,
-  )
-  saveExperimentDatabase(database)
-  updateExperimentParticipantCount(experiment, database)
-  return rows
+/**
+ * Waits for a questionnaire already in the outbox (a reload while it was
+ * pending); null when none is pending. With `untilOnline` false an offline
+ * browser answers `pending` at once; true keeps waiting for the connection.
+ */
+export async function awaitPendingQuestionnaire(
+  experiment: Pick<ExperimentDraft, 'id'>,
+  participant: Pick<StudyParticipantIdentity, 'participantId'>,
+  waitMs = 20_000,
+  untilOnline = false,
+): Promise<QuestionnaireSubmissionOutcome | null> {
+  if (!pendingQuestionnaire(experiment.id, participant.participantId)) return null
+  if (!untilOnline && outboxOffline()) return { status: 'pending' }
+  drainOutbox({ experimentId: experiment.id, timeoutMs: waitMs }).catch(() => undefined)
+  return questionnaireOutcome(await whenOutboxSettled(outboxKey('questionnaire', experiment.id, participant.participantId), waitMs))
+}
+
+export function hasPendingQuestionnaire(experimentId: string, participantId: string): boolean {
+  return pendingQuestionnaire(experimentId, participantId) !== null
 }

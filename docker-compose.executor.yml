@@ -43,8 +43,20 @@ services:
       # is refused unless EXECUTOR_ALLOW_INSECURE_RUNTIME=true (development).
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runsc}
       EXECUTOR_ALLOW_INSECURE_RUNTIME: ${EXECUTOR_ALLOW_INSECURE_RUNTIME:-false}
-      # Execution sandboxes (P2 defaults).
-      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-1024}
+      # The name proves nothing: at startup (and every RUNTIME_RECHECK_SECONDS)
+      # a canary sandbox must show gVisor's kernel signature, or the executor
+      # refuses researcher code. `vm` for Kata/Firecracker (a guest kernel).
+      SANDBOX_ISOLATION: ${SANDBOX_ISOLATION:-gvisor}
+      RUNTIME_RECHECK_SECONDS: ${RUNTIME_RECHECK_SECONDS:-1800}
+      RUNTIME_CHECK_TIMEOUT_SECONDS: ${RUNTIME_CHECK_TIMEOUT_SECONDS:-60}
+      # Socket timeout + deadline for reading one request body; timeout of
+      # short docker commands (inspect, kill, rm, ...).
+      REQUEST_SOCKET_TIMEOUT_SECONDS: ${EXECUTOR_SOCKET_TIMEOUT_SECONDS:-30}
+      DOCKER_COMMAND_TIMEOUT_SECONDS: ${DOCKER_COMMAND_TIMEOUT_SECONDS:-60}
+      # Execution sandboxes (P2 defaults). The host variable is
+      # EXECUTOR_SANDBOX_MEMORY_MB: the recommender reads its own
+      # RECOMMENDER_SANDBOX_MEMORY_MB (512 MB children) in docker-compose.yml.
+      SANDBOX_MEMORY_MB: ${EXECUTOR_SANDBOX_MEMORY_MB:-1024}
       SANDBOX_CPUS: ${SANDBOX_CPUS:-1}
       SANDBOX_PIDS_LIMIT: ${SANDBOX_PIDS_LIMIT:-64}
       SANDBOX_TMP_MB: ${SANDBOX_TMP_MB:-64}
@@ -57,6 +69,22 @@ services:
       MAX_WARM_SANDBOXES: ${MAX_WARM_SANDBOXES:-6}
       MAX_CONCURRENT_EXECUTIONS: ${MAX_CONCURRENT_EXECUTIONS:-4}
       MAX_CONCURRENT_VALIDATIONS: ${MAX_CONCURRENT_VALIDATIONS:-2}
+      # How long a request waits for a slot, a busy sandbox or body budget.
+      EXECUTION_QUEUE_TIMEOUT_SECONDS: ${EXECUTION_QUEUE_TIMEOUT_SECONDS:-0.5}
+      # Request bodies (up to 32 MiB each) are admitted against this many MiB
+      # BEFORE they are read or parsed; beyond it: 503 EXECUTOR_BUSY +
+      # Retry-After. A body peaks at ~4.6x its size (budgeted 6x, see mem_limit).
+      EXECUTOR_BODY_BUDGET_MB: ${EXECUTOR_BODY_BUDGET_MB:-48}
+      # Connections served at once (one thread each, see pids_limit).
+      MAX_CONNECTION_THREADS: ${EXECUTOR_MAX_CONNECTION_THREADS:-32}
+      # stderr a sandbox may write between calls / during one call before it
+      # is killed.
+      SANDBOX_IDLE_STDERR_BUDGET_BYTES: ${SANDBOX_IDLE_STDERR_BUDGET_BYTES:-1048576}
+      SANDBOX_CALL_STDERR_BUDGET_BYTES: ${SANDBOX_CALL_STDERR_BUDGET_BYTES:-8388608}
+      # Per researcher (tenantId): no one can hold every slot or evict
+      # everyone's warm sandboxes.
+      MAX_EXECUTIONS_PER_TENANT: ${MAX_EXECUTIONS_PER_TENANT:-2}
+      MAX_WARM_SANDBOXES_PER_TENANT: ${MAX_WARM_SANDBOXES_PER_TENANT:-3}
       # Environment builds (P3). Builds run on the `build` network below and
       # reach PyPI only through the egress proxy.
       BUILD_NETWORK: ${BUILD_NETWORK:-yeh_build}
@@ -65,7 +93,14 @@ services:
       ENV_TOTAL_MAX_GB: ${ENV_TOTAL_MAX_GB:-20}
       BUILD_TIMEOUT_SECONDS: ${BUILD_TIMEOUT_SECONDS:-600}
       BUILD_MEMORY_MB: ${BUILD_MEMORY_MB:-2048}
+      BUILD_CPUS: ${BUILD_CPUS:-1}
+      BUILD_PIDS_LIMIT: ${BUILD_PIDS_LIMIT:-128}
+      BUILD_LOG_MAX_BYTES: ${BUILD_LOG_MAX_BYTES:-65536}
       MAX_CONCURRENT_BUILDS: ${MAX_CONCURRENT_BUILDS:-1}
+      # Queued + running builds (one thread each): beyond these a new build is
+      # a 503 EXECUTOR_BUSY with Retry-After.
+      MAX_PENDING_BUILDS: ${MAX_PENDING_BUILDS:-8}
+      MAX_BUILDS_PER_TENANT: ${MAX_BUILDS_PER_TENANT:-1}
     volumes:
       # Root-equivalent on the host; see the warning above.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -84,8 +119,18 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 128
-    mem_limit: ${EXECUTOR_MEM_LIMIT:-512m}
+    # Worst case of the executor process itself (executor/README.md "Process
+    # and memory budget"; logged at startup, which refuses to start when these
+    # limits are below it). Every attached `docker run -i` client (warm sandboxes,
+    # validations, the canary) is a Go process in THIS cgroup:
+    #   pids   16 + MAX_CONNECTION_THREADS + 11 x (MAX_WARM_SANDBOXES +
+    #          MAX_CONCURRENT_VALIDATIONS + 1) + 18 x MAX_CONCURRENT_BUILDS + 32
+    #          = 16 + 32 + 99 + 18 + 32 = 197 <= 256 with the defaults;
+    #   memory 64 + 6 x EXECUTOR_BODY_BUDGET_MB + 24 + 10 x (MAX_WARM_SANDBOXES +
+    #          MAX_CONCURRENT_VALIDATIONS + 1 + 2 x MAX_CONCURRENT_BUILDS + 4)
+    #          + 64 (/tmp) = 64 + 288 + 24 + 150 + 64 = 590 MB <= 640 MB.
+    pids_limit: 256
+    mem_limit: ${EXECUTOR_MEM_LIMIT:-640m}
     restart: unless-stopped
     networks:
       - executor_internal
@@ -135,6 +180,9 @@ services:
       # Enables the Python-project feature in the API (empty = disabled).
       EXECUTOR_URL: ${EXECUTOR_URL:-http://executor:7020}
       EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:?EXECUTOR_TOKEN is required to run the executor — generate one with openssl rand -hex 32}
+      # The API (production) refuses Python projects while the executor
+      # reports insecureRuntime; true only for a deliberately insecure staging.
+      ALLOW_INSECURE_EXECUTOR: ${ALLOW_INSECURE_EXECUTOR:-false}
     networks:
       - executor_internal
 

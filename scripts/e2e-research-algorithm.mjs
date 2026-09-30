@@ -8,6 +8,13 @@
 // The custom algorithm scores candidates from context["interactions"] with
 // numpy, so the asserted order proves researcher code executed in the sandbox
 // (no fallback, no fail-safe warnings) — not a built-in or dataset order.
+// It then checks the participant contract around it: server-chosen candidates,
+// the slateId that joins ranking events and impressions, the owner preview
+// that records nothing, the completion rule (a video counts once its required
+// rating is recorded, not when it was merely watched), server-side progress,
+// the once-only questionnaire, the owner ranking summary against the raw
+// ranking-event rows, and that a save never changes the study status (PATCH
+// does).
 //
 // Usage:
 //   node scripts/e2e-research-algorithm.mjs            # BASE_URL http://localhost:3001
@@ -87,9 +94,9 @@ async function registerUser(label, accountType) {
   const user = {
     email: `e2e-${label}-${uniq}@example.com`,
     password: 'e2e-password-123',
-    handle: `e2e${label}${uniq}`.slice(0, 30),
-    displayName: `E2E ${label}`,
     accountType,
+    // Participants register with credentials only; the server names them.
+    ...(accountType === 'researcher' ? { handle: `e2e${label}${uniq}`.slice(0, 30), displayName: `E2E ${label}` } : {}),
   };
   const body = { ...user };
   if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
@@ -145,9 +152,9 @@ function expectedOrder() {
   return scored;
 }
 
+// Save row shapes (API-CONTRACT.md "Saving a study"): no experimentId, and no source on imported interactions.
 function videoRow(v, index) {
   return {
-    experimentId: EXPERIMENT_ID,
     videoId: v.videoId,
     source: 'imported',
     sourceId: v.videoId,
@@ -167,7 +174,6 @@ function videoRow(v, index) {
 
 function likeRow(v, rater, index) {
   return {
-    experimentId: EXPERIMENT_ID,
     interactionId: `imported-${v.videoId}-${index}`,
     userId: rater,
     videoId: v.videoId,
@@ -182,7 +188,6 @@ function likeRow(v, rater, index) {
     recommendationLatencyMs: '',
     textFeedback: '',
     createdAt: now,
-    source: 'imported',
     metadata: '',
   };
 }
@@ -194,38 +199,30 @@ function experimentDraft() {
     name: 'E2E researcher algorithm',
     status: 'published',
     experimentPurpose: 'recommender',
-    datasetMode: 'imported',
+    datasetMode: 'interactions',
     datasetName: 'e2e-dataset',
     videoFormat: 'long',
     participantMode: 'openCode',
     algorithms: [],
     customAlgorithmName: ALGORITHM_NAME,
     customAlgorithmCode: ALGORITHM_SOURCE,
+    interactionDepth: VIDEOS.length,
+    // Every video requires a rating (API-CONTRACT.md "Completion").
+    feedbackTypes: ['rating'],
+    endFormEnabled: true,
+    questions: [{ id: 'q1', text: 'The recommendations matched my interests.', type: 'agreement' }],
     syncVersion: 0,
-    createdAt: now,
-    updatedAt: now,
   };
 }
 
 function syncBody() {
   return {
     experiment: experimentDraft(),
+    // The researcher imports only: arm and questionnaire rows are derived by the server.
     database: {
-      experiment: {
-        id: EXPERIMENT_ID,
-        code: CODE,
-        name: 'E2E researcher algorithm',
-        status: 'published',
-        datasetMode: 'imported',
-        videoFormat: 'long',
-        createdAt: now,
-        updatedAt: now,
-      },
       videos: VIDEOS.map(videoRow),
       users: [],
       interactions: VIDEOS.flatMap((v) => v.likes.map((rater, index) => likeRow(v, rater, index))),
-      algorithms: [],
-      feedbackQuestions: [],
     },
   };
 }
@@ -244,15 +241,18 @@ async function main() {
     assert(json?.valid === true, `validate: expected valid:true, got ${JSON.stringify(json)}`);
   });
 
-  await step('save experiment with custom numpy algorithm (recommender round-trip)', async () => {
+  let syncVersion = await step('save experiment with custom numpy algorithm (recommender round-trip)', async () => {
     const { res, json } = await api('PUT', `/api/v1/research/experiments/${EXPERIMENT_ID}/database`, {
       token: researcher.token,
       body: syncBody(),
     });
     expectStatus(res, json, 200, 'save experiment');
-    // Contract C2: the server answers with the new optimistic-lock version.
+    // Contract C2: the server answers with the new optimistic-lock version and
+    // the stored status (a new study starts with the status it was created with).
     assert(Number.isInteger(json?.syncVersion) && json.syncVersion >= 1,
       `save experiment: expected { syncVersion >= 1 }, got ${JSON.stringify(json)}`);
+    assert(json?.status === 'published', `save experiment: expected status published, got ${JSON.stringify(json)}`);
+    return json.syncVersion;
   });
 
   const participant = await step('register participant', () => registerUser('part', 'participant'));
@@ -260,19 +260,21 @@ async function main() {
   const assignment = await step('participant algorithm assignment', async () => {
     const { res, json } = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/assignment`, {
       token: participant.token,
-      body: { participantId: 'PROLIFIC-E2E-1' },
+      // The participant id is assigned by the server; the recruitment id is metadata.
+      body: { externalId: 'PROLIFIC-E2E-1' },
     });
     expectStatus(res, json, 200, 'assignment');
-    const algorithmId = json?.assignment?.algorithmId ?? json?.algorithmId;
+    const algorithmId = json?.algorithmId;
     assert(algorithmId === ALGORITHM_NAME, `assignment: expected arm ${ALGORITHM_NAME}, got ${algorithmId}`);
-    return { algorithmId };
+    assert(typeof json?.participantId === 'string' && json.participantId.length > 0, 'assignment: no participantId');
+    return { algorithmId, participantId: json.participantId };
   });
 
   await step('ranked recommendations follow the numpy algorithm exactly', async () => {
     const { res, json } = await api('POST', `/api/v1/research/experiments/code/${CODE}/rank`, {
       token: participant.token,
       body: {
-        participantId: 'PROLIFIC-E2E-1',
+        participantId: assignment.participantId,
         algorithmId: assignment.algorithmId,
         candidateIds: VIDEOS.map((v) => v.videoId),
         limit: VIDEOS.length,
@@ -295,6 +297,160 @@ async function main() {
         `rank: score mismatch for ${item.videoId}: expected ${want}, got ${item.score}`,
       );
     }
+  });
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  const slate = await step('server-chosen candidates: rank without candidateIds returns a slateId (C13)', async () => {
+    const { res, json } = await api('POST', `/api/v1/research/experiments/code/${CODE}/rank`, {
+      token: participant.token,
+      body: { participantId: assignment.participantId, limit: VIDEOS.length },
+    });
+    expectStatus(res, json, 200, 'rank (server candidates)');
+    assert(UUID_RE.test(json?.slateId ?? ''), `rank: expected a UUID slateId, got ${JSON.stringify(json?.slateId)}`);
+    assert(json?.algorithmId === ALGORITHM_NAME, `rank: expected algorithmId ${ALGORITHM_NAME}, got ${json?.algorithmId}`);
+    const ids = (json?.items ?? []).map((item) => item.videoId).sort();
+    assert(JSON.stringify(ids) === JSON.stringify(VIDEOS.map((v) => v.videoId).sort()), `rank: unexpected candidates ${ids.join(', ')}`);
+    return json;
+  });
+
+  await step('owner preview ranks any configured arm and records nothing (C13)', async () => {
+    const { res, json } = await api('POST', `/api/v1/research/experiments/code/${CODE}/rank`, {
+      token: researcher.token,
+      body: { preview: true, algorithmId: ALGORITHM_NAME, limit: VIDEOS.length },
+    });
+    expectStatus(res, json, 200, 'preview rank');
+    assert((json?.items ?? []).length === VIDEOS.length, 'preview rank: expected every video');
+    const refused = await api('POST', `/api/v1/research/experiments/code/${CODE}/rank`, {
+      token: participant.token,
+      body: { preview: true, algorithmId: ALGORITHM_NAME, limit: 1 },
+    });
+    expectStatus(refused.res, refused.json, 403, 'preview rank by a participant');
+  });
+
+  const recordEvent = (fields) => api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/interactions`, {
+    token: participant.token,
+    body: {
+      // The participant reference only: row fields belong to the assignment (C12).
+      user: { experimentId: EXPERIMENT_ID, userId: assignment.participantId },
+      interaction: {
+        experimentId: EXPERIMENT_ID, interactionId: `e2e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        userId: assignment.participantId, videoId: slate.items[0].videoId, eventType: 'rating', rating: '', liked: '',
+        watchTimeMs: '', algorithmId: '', rank: '1', recommendationSetId: '', recommendedVideoIds: '',
+        // No createdAt: the server stamps the time (the row is strict); the client clock goes in the metadata.
+        recommendationLatencyMs: '', textFeedback: '', source: 'runtime', metadata: JSON.stringify({ clientCreatedAt: new Date().toISOString() }),
+        ...fields,
+      },
+    },
+  });
+
+  await step('a participant event carrying a client createdAt is refused (strict row)', async () => {
+    const { res, json } = await recordEvent({ eventType: 'rating', rating: '4', createdAt: new Date().toISOString() });
+    expectStatus(res, json, 400, 'event with createdAt');
+  });
+
+  await step('watching a video without its required rating does not complete it (Completion rule)', async () => {
+    const { res, json } = await recordEvent({ eventType: 'watch_time', watchTimeMs: '60000', metadata: JSON.stringify({ feedbackType: 'implicit' }) });
+    expectStatus(res, json, 200, 'watch_time');
+    assert(json?.completedVideoCount === 0, `watch_time: expected completedVideoCount 0, got ${json?.completedVideoCount}`);
+    const progress = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/progress`, { token: participant.token });
+    expectStatus(progress.res, progress.json, 200, 'progress');
+    assert(progress.json?.progress?.completedVideoCount === 0, `progress: ${JSON.stringify(progress.json?.progress)}`);
+  });
+
+  await step('the rating completes the video; the impression joins its ranking event through the slateId (C13, C15 tables)', async () => {
+    const { res, json } = await recordEvent({ eventType: 'rating', rating: '5' });
+    expectStatus(res, json, 200, 'interaction');
+    assert(json?.completedVideoCount === 1, `interaction: expected completedVideoCount 1, got ${json?.completedVideoCount}`);
+    const events = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/tables/rankingEvents?limit=10`, { token: researcher.token });
+    expectStatus(events.res, events.json, 200, 'ranking events table');
+    // Two participant rankings, none for the preview.
+    assert(events.json?.total === 2, `ranking events: expected 2 (preview records nothing), got ${events.json?.total}`);
+    assert(events.json.items.some((event) => event.slateId === slate.slateId), 'ranking events: the participant slateId is not stored');
+  });
+
+  await step('server progress drives resume; the next ranking skips the completed video (C12)', async () => {
+    const { res, json } = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/progress`, { token: participant.token });
+    expectStatus(res, json, 200, 'progress');
+    assert(json?.participantId === assignment.participantId, 'progress: wrong participant');
+    assert(json?.progress?.completedVideoIds?.[0] === slate.items[0].videoId, `progress: ${JSON.stringify(json?.progress)}`);
+    const rejoin = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/assignment`, { token: participant.token, body: {} });
+    expectStatus(rejoin.res, rejoin.json, 200, 'rejoin');
+    assert(rejoin.json?.participantId === assignment.participantId && rejoin.json?.progress?.completedVideoCount === 1, 'rejoin: binding or progress changed');
+    const next = await api('POST', `/api/v1/research/experiments/code/${CODE}/rank`, {
+      token: participant.token,
+      body: { participantId: assignment.participantId, limit: VIDEOS.length },
+    });
+    expectStatus(next.res, next.json, 200, 'rank after completion');
+    assert(!(next.json?.items ?? []).some((item) => item.videoId === slate.items[0].videoId), 'rank: a completed video was offered again');
+  });
+
+  await step('the questionnaire is stored once: same submissionId is idempotent, another one is 409 (C12)', async () => {
+    const body = (submissionId) => ({
+      user: { experimentId: EXPERIMENT_ID, userId: assignment.participantId },
+      submissionId,
+      responses: [{ questionId: 'q1', answerText: '', answerValue: 4 }],
+    });
+    const first = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/questionnaire-responses`, { token: participant.token, body: body('e2e-sub-1') });
+    expectStatus(first.res, first.json, 200, 'questionnaire');
+    const retry = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/questionnaire-responses`, { token: participant.token, body: body('e2e-sub-1') });
+    expectStatus(retry.res, retry.json, 200, 'questionnaire retry');
+    const second = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/questionnaire-responses`, { token: participant.token, body: body('e2e-sub-2') });
+    expectStatus(second.res, second.json, 409, 'second questionnaire');
+    assert(second.json?.error?.code === 'QUESTIONNAIRE_ALREADY_SUBMITTED', `second questionnaire: ${second.json?.error?.code}`);
+  });
+
+  await step('the owner ranking summary aggregates exactly the raw ranking-event rows', async () => {
+    const summary = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/ranking-summary`, { token: researcher.token });
+    expectStatus(summary.res, summary.json, 200, 'ranking summary');
+    const rows = [];
+    let cursor = null;
+    let total = 0;
+    do {
+      const page = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/tables/rankingEvents?limit=500${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { token: researcher.token });
+      expectStatus(page.res, page.json, 200, 'ranking events page');
+      rows.push(...page.json.items);
+      total = page.json.total;
+      cursor = page.json.nextCursor;
+    } while (cursor);
+    const body = summary.json;
+    assert(body.total === total && rows.length === total, `ranking summary: total ${body.total}, table total ${total}, rows read ${rows.length}`);
+    const key = (row) => [row.algorithmId, row.source, row.outcome, row.reason].join('|');
+    const expected = new Map();
+    for (const row of rows) expected.set(key(row), (expected.get(key(row)) ?? 0) + 1);
+    const got = new Map(body.groups.map((group) => [key(group), group.count]));
+    assert(JSON.stringify([...got].sort()) === JSON.stringify([...expected].sort()),
+      `ranking summary groups ${JSON.stringify([...got])} differ from the rows ${JSON.stringify([...expected])}`);
+    for (const outcome of ['python', 'fallback']) {
+      const summed = body.groups.filter((group) => group.outcome === outcome).reduce((sum, group) => sum + group.count, 0);
+      assert(summed === rows.filter((row) => row.outcome === outcome).length, `ranking summary: ${outcome} count mismatch`);
+    }
+    const times = rows.map((row) => row.createdAt).sort();
+    assert(body.firstAt === times[0] && body.lastAt === times.at(-1), `ranking summary: time range ${body.firstAt}..${body.lastAt} vs ${times[0]}..${times.at(-1)}`);
+  });
+
+  await step('a save keeps the published status (status is refused on an existing study); only PATCH unpublishes and republishes', async () => {
+    // Non-structural edit after data collection started, without any import (the stored tables are kept).
+    const { status: _status, ...draft } = experimentDraft();
+    const withStatus = await api('PUT', `/api/v1/research/experiments/${EXPERIMENT_ID}/database`, {
+      token: researcher.token,
+      body: { experiment: { ...draft, status: 'draft', syncVersion }, database: {} },
+    });
+    expectStatus(withStatus.res, withStatus.json, 400, 'save of an existing study with a status');
+    const body = { experiment: { ...draft, name: 'E2E researcher algorithm (renamed)', syncVersion }, database: {} };
+    const saved = await api('PUT', `/api/v1/research/experiments/${EXPERIMENT_ID}/database`, { token: researcher.token, body });
+    expectStatus(saved.res, saved.json, 200, 'save while published');
+    assert(saved.json?.status === 'published', `save while published: expected status published, got ${JSON.stringify(saved.json)}`);
+    syncVersion = saved.json.syncVersion;
+    const open = await api('GET', `/api/v1/research/experiments/code/${CODE}`, { token: participant.token });
+    expectStatus(open.res, open.json, 200, 'study still open after the save');
+    const unpublished = await api('PATCH', `/api/v1/research/experiments/${EXPERIMENT_ID}`, { token: researcher.token, body: { status: 'draft' } });
+    expectStatus(unpublished.res, unpublished.json, 200, 'unpublish');
+    const closed = await api('GET', `/api/v1/research/experiments/code/${CODE}`, { token: participant.token });
+    expectStatus(closed.res, closed.json, 404, 'study closed after unpublishing');
+    const republished = await api('PATCH', `/api/v1/research/experiments/${EXPERIMENT_ID}`, { token: researcher.token, body: { status: 'published' } });
+    expectStatus(republished.res, republished.json, 200, 'republish');
+    assert(republished.json?.experiment?.status === 'published', 'republish: status not published');
   });
 
   console.log(green('\nAll researcher-algorithm E2E steps passed.'));

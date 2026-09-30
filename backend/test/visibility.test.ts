@@ -14,7 +14,7 @@ describe('visibility convention', () => {
 
   beforeAll(async () => {
     app = await buildTestApp();
-    owner = await createTestUser();
+    owner = await createTestUser({ accountType: 'researcher' });
     other = await createTestUser();
     privateId = (await createTestVideo({
       ownerId: owner.id, visibility: 'private', withThumb: true, title: `${marker} private`, tags: 'art,secret',
@@ -131,7 +131,7 @@ describe('visibility convention', () => {
     expect((await app.inject({
       method: 'PUT', url: `/api/v1/videos/${id}/reaction`, headers: other.headers, payload: { type: 'like' },
     })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'POST', url: `/api/v1/videos/${id}/view`, headers: other.headers })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'POST', url: `/api/v1/videos/${id}/view`, headers: other.headers })).statusCode).toBe(200);
     expect((await get('/api/v1/videos/liked', other)).json().items.map((v: { id: string }) => v.id)).toContain(id);
     expect((await get('/api/v1/history', other)).json().items.map((v: { id: string }) => v.id)).toContain(id);
 

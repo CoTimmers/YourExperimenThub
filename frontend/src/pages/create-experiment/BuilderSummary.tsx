@@ -1,5 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { Link } from 'react-router-dom'
+import type { ExperimentStatus } from '../../lib/experimentContract.ts'
 import type {
   AlgorithmAssignmentMode,
   DatasetMode,
@@ -33,6 +34,16 @@ interface BuilderSummaryProps {
   existingDatasetLoadingId: string | null
   setPublishConfirmationOpen: Dispatch<SetStateAction<boolean>>
   editingExperimentId: string
+  /** The stored status (null before the first save): saving keeps it, publishing is a separate action. */
+  savedStatus: ExperimentStatus | null
+  /** The page holds edits that are not saved yet. */
+  dirty: boolean
+}
+
+const STATUS_NOTES: Record<ExperimentStatus, string> = {
+  draft: 'Draft: participants cannot open it yet.',
+  published: 'Published: saving keeps it published. Unpublish or archive it from the dashboard.',
+  archived: 'Archived: saving keeps it archived. Publish it again to reopen it to participants.',
 }
 
 export default function BuilderSummary({
@@ -59,7 +70,11 @@ export default function BuilderSummary({
   existingDatasetLoadingId,
   setPublishConfirmationOpen,
   editingExperimentId,
+  savedStatus,
+  dirty,
 }: BuilderSummaryProps) {
+  const busy = saving || (datasetMode === 'existing' && Boolean(existingDatasetLoadingId))
+  const saveLabel = savedStatus === 'published' || savedStatus === 'archived' ? 'Save changes' : 'Save draft'
   return (
     <aside className="builder-preview" aria-label="Experiment summary">
       <h2>Preview setup</h2>
@@ -94,24 +109,26 @@ export default function BuilderSummary({
       {experimentPurpose === 'recommender' && (
         <div className="builder-row"><span>Recommendations</span><strong>{recommendationLimit} shown</strong></div>
       )}
+      <div className="builder-row"><span>Status</span><strong>{savedStatus ? savedStatus[0]!.toUpperCase() + savedStatus.slice(1) : 'Not saved yet'}</strong></div>
+      <p className="builder-status-note" role="status">
+        {savedStatus ? STATUS_NOTES[savedStatus] : 'Not saved yet.'}
+        {dirty ? ' You have unsaved changes.' : ''}
+      </p>
       <div className="builder-actions">
-        <button
-          type="submit"
-          className="btn btn-primary"
-          value="draft"
-          disabled={saving || (datasetMode === 'existing' && Boolean(existingDatasetLoadingId))}
-        >
-          {saving ? 'Saving...' : 'Save draft'}
+        <button type="submit" className="btn btn-primary" value="save" disabled={busy}>
+          {saving ? 'Saving...' : saveLabel}
         </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={saving || (datasetMode === 'existing' && Boolean(existingDatasetLoadingId))}
-          onClick={() => setPublishConfirmationOpen(true)}
-        >
-          {participantMode === 'synthetic' ? 'Run experiment' : 'Publish study'}
-        </button>
-        {editingExperimentId ? (
+        {savedStatus !== 'published' && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => setPublishConfirmationOpen(true)}
+          >
+            {participantMode === 'synthetic' ? 'Run experiment' : 'Publish study'}
+          </button>
+        )}
+        {editingExperimentId || savedStatus ? (
           <Link to={`/experiment/${code}?preview=1`} className="btn btn-ghost">Preview saved participant view</Link>
         ) : (
           <button type="button" className="btn btn-ghost" disabled title="Save a draft before previewing">Save draft to preview</button>

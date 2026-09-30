@@ -1,7 +1,9 @@
 import {
   ENVIRONMENT_LIMITS,
+  EXECUTOR_ERROR_CODES,
   GPU_PACKAGE_PREFIXES,
   LARGE_PACKAGE_NAMES,
+  RESEARCH_ERROR_CODES,
   type EnvironmentStatus,
 } from './experimentContract.ts'
 
@@ -193,4 +195,47 @@ export function quotaUsage(used: number, limit: number): QuotaUsage {
 }
 
 export const ENVIRONMENT_IN_USE_MESSAGE =
-  'This environment cannot be deleted while a non-archived experiment uses it. Archive those experiments or point them at another environment first.'
+  'This environment cannot be deleted while any experiment references it — archived experiments included (contract C18). Point those experiments at another environment (or the base) or delete them first.'
+
+/** The experiments that keep an environment in use: every status, archived ones included (contract C18). */
+export function experimentsUsingEnvironment<T extends { customProjectEnvironmentId: string }>(
+  experiments: readonly T[],
+  environmentId: string,
+): T[] {
+  return experiments.filter((experiment) => experiment.customProjectEnvironmentId === environmentId)
+}
+
+/**
+ * Researcher-facing text for a failed sandbox request (environment build or
+ * rebuild, project validation): the executor codes the API forwards, the
+ * per-researcher quotas and rate limits. Duck-typed on `{ status, code,
+ * message, retryAfterSeconds }` so this module stays free of I/O imports.
+ */
+export function sandboxRequestErrorMessage(reason: unknown, fallback: string): string {
+  if (!reason || typeof reason !== 'object') return fallback
+  const { status, code, message, retryAfterSeconds } = reason as {
+    status?: unknown
+    code?: unknown
+    message?: unknown
+    retryAfterSeconds?: unknown
+  }
+  const text = typeof message === 'string' && message ? message : fallback
+  const wait = typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0 ? `in ${retryAfterSeconds} s` : 'in a moment'
+  switch (code) {
+    case EXECUTOR_ERROR_CODES.executorBusy:
+      return `The sandbox executor is busy with other builds or runs; try again ${wait}.`
+    case EXECUTOR_ERROR_CODES.runtimeUnverified:
+      return `The sandbox executor has not yet verified that its sandbox runtime isolates researcher code, so nothing can run on it. Try again ${wait}; if this persists, contact the platform operator.`
+    case EXECUTOR_ERROR_CODES.executorUnavailable:
+      return `The sandbox executor is unavailable right now (restarting, overloaded or unreachable). ${text}`
+    case EXECUTOR_ERROR_CODES.envStorageFull:
+      return `${text}`
+    case RESEARCH_ERROR_CODES.computeQuotaExceeded:
+      return `Your daily compute budget is exhausted; it resets at midnight UTC. ${text}`
+    case RESEARCH_ERROR_CODES.rateLimited:
+      return `Too many requests in a row; try again ${wait}.`
+    default:
+      if (status === 429) return `Too many requests in a row; try again ${wait}.`
+      return text
+  }
+}

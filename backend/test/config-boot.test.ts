@@ -1,24 +1,41 @@
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterAll, describe, expect, it } from 'vitest';
 
 const backendRoot = resolve(import.meta.dirname, '..');
+// An empty working directory: config.ts loads `.env` from the cwd whenever
+// NODE_ENV is not `test`, and a developer's backend/.env must not decide
+// these outcomes.
+const emptyCwd = mkdtempSync(join(tmpdir(), 'yeh-config-boot-'));
+afterAll(() => rmSync(emptyCwd, { recursive: true, force: true }));
+
+const tsxLoader = pathToFileURL(join(backendRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+const configModule = pathToFileURL(join(backendRoot, 'src', 'config.ts')).href;
+const STRONG_SECRET = 'a'.repeat(48);
 
 // config.ts validates at import time and exits the process, so it is exercised
-// in a child process (tsx is a dev dependency).
-function bootConfig(env: Record<string, string>) {
+// in a child process (tsx is a dev dependency). `env` values of `undefined`
+// remove the variable (e.g. NODE_ENV, to exercise the unset default).
+function bootConfig(env: Record<string, string | undefined>) {
+  const childEnv: Record<string, string | undefined> = { ...process.env, NODE_ENV: 'test', ...env };
+  for (const [key, value] of Object.entries(childEnv)) if (value === undefined) delete childEnv[key];
   const result = spawnSync(
     process.execPath,
-    ['--import', 'tsx', '--input-type=module', '-e', "import { config } from './src/config.ts'; console.log(JSON.stringify(config))"],
+    ['--import', tsxLoader, '--input-type=module', '-e', `import { config } from '${configModule}'; console.log(JSON.stringify(config))`],
     {
-      cwd: backendRoot,
-      env: { ...process.env, NODE_ENV: 'test', ...env },
+      cwd: emptyCwd,
+      env: childEnv as NodeJS.ProcessEnv,
       encoding: 'utf8',
       timeout: 60_000,
     },
   );
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
+
+const bootedConfig = (run: ReturnType<typeof bootConfig>) => JSON.parse(run.stdout.trim().split('\n').pop()!);
 
 describe('environment validation at boot', () => {
   it('rejects an unparseable ACCESS_TOKEN_TTL', () => {
@@ -33,7 +50,7 @@ describe('environment validation at boot', () => {
     expect(run.stderr).toContain('RESEARCHER_SIGNUP_CODE');
   });
 
-  it('rejects a non-PostgreSQL DATABASE_URL such as the former SQLite file URL', () => {
+  it('rejects a non-PostgreSQL DATABASE_URL such as a file URL', () => {
     const run = bootConfig({ DATABASE_URL: 'file:./dev.db' });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('DATABASE_URL');
@@ -42,7 +59,7 @@ describe('environment validation at boot', () => {
   it('treats empty values from a copied .env.example as unset', () => {
     const run = bootConfig({ ACCESS_TOKEN_TTL: '', COOKIE_SECURE: '', ALLOW_OPEN_RESEARCHER_SIGNUP: '', RESEARCHER_SIGNUP_CODE: '' });
     expect(run.status).toBe(0);
-    const config = JSON.parse(run.stdout.trim().split('\n').pop()!);
+    const config = bootedConfig(run);
     expect(config).toMatchObject({
       ACCESS_TOKEN_TTL: '15m',
       COOKIE_SECURE: false,
@@ -54,8 +71,72 @@ describe('environment validation at boot', () => {
   it('accepts valid values and derives COOKIE_SECURE from NODE_ENV', () => {
     const run = bootConfig({ ACCESS_TOKEN_TTL: '900', RESEARCHER_SIGNUP_CODE: 'long-enough-code', COOKIE_SECURE: 'yes' });
     expect(run.status).toBe(0);
-    const config = JSON.parse(run.stdout.trim().split('\n').pop()!);
+    const config = bootedConfig(run);
     // A bare number is seconds for jsonwebtoken only when it is numeric.
     expect(config).toMatchObject({ ACCESS_TOKEN_TTL: 900, COOKIE_SECURE: true, ALLOW_OPEN_RESEARCHER_SIGNUP: false });
+  });
+});
+
+describe('fail-closed defaults (NODE_ENV)', () => {
+  it('treats an unset NODE_ENV as production and refuses the development JWT secret', () => {
+    const run = bootConfig({ NODE_ENV: undefined, JWT_SECRET: undefined });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('FATAL: JWT_SECRET must be set to a strong value');
+    expect(run.stderr).toContain('NODE_ENV is "production" (the default when unset)');
+  });
+
+  it('refuses a short JWT secret when NODE_ENV is unset or production', () => {
+    for (const NODE_ENV of [undefined, '', 'production']) {
+      const run = bootConfig({ NODE_ENV, JWT_SECRET: 'short-secret' });
+      expect(run.status, String(NODE_ENV)).toBe(1);
+      expect(run.stderr).toContain('JWT_SECRET');
+    }
+  });
+
+  it('boots with production behaviour when NODE_ENV is unset and the secret is strong', () => {
+    const run = bootConfig({ NODE_ENV: undefined, JWT_SECRET: STRONG_SECRET, COOKIE_SECURE: undefined });
+    expect(run.status).toBe(0);
+    // Secure refresh cookie; researcher sign-up and 500 details follow
+    // isProd (derived from the same NODE_ENV).
+    expect(bootedConfig(run)).toMatchObject({ NODE_ENV: 'production', COOKIE_SECURE: true, ALLOW_OPEN_RESEARCHER_SIGNUP: false });
+  });
+
+  it('accepts the development secret only when NODE_ENV is explicitly development or test', () => {
+    for (const NODE_ENV of ['development', 'test']) {
+      const run = bootConfig({ NODE_ENV, JWT_SECRET: undefined });
+      expect(run.status, NODE_ENV).toBe(0);
+      expect(bootedConfig(run)).toMatchObject({ NODE_ENV, JWT_SECRET: 'dev-only-secret-change-me' });
+    }
+  });
+});
+
+describe('database pool sizing', () => {
+  const url = 'postgresql://yeh:p%40ss@db.internal:5432/yourexperimenthub';
+
+  it('appends connection_limit and pool_timeout (defaults 10 and 10) to DATABASE_URL', () => {
+    const run = bootConfig({ DATABASE_URL: url, DATABASE_POOL_SIZE: undefined, DATABASE_POOL_TIMEOUT_SECONDS: undefined });
+    expect(run.status).toBe(0);
+    expect(bootedConfig(run).DATABASE_URL).toBe(`${url}?connection_limit=10&pool_timeout=10`);
+  });
+
+  it('uses DATABASE_POOL_SIZE / DATABASE_POOL_TIMEOUT_SECONDS and keeps existing query parameters', () => {
+    const run = bootConfig({ DATABASE_URL: `${url}?schema=public`, DATABASE_POOL_SIZE: '4', DATABASE_POOL_TIMEOUT_SECONDS: '20' });
+    expect(run.status).toBe(0);
+    expect(bootedConfig(run).DATABASE_URL).toBe(`${url}?schema=public&connection_limit=4&pool_timeout=20`);
+  });
+
+  it('lets parameters already in the URL win', () => {
+    const run = bootConfig({ DATABASE_URL: `${url}?connection_limit=5`, DATABASE_POOL_SIZE: '4' });
+    expect(run.status).toBe(0);
+    expect(bootedConfig(run).DATABASE_URL).toBe(`${url}?connection_limit=5&pool_timeout=10`);
+    const both = bootConfig({ DATABASE_URL: `${url}?pool_timeout=3&connection_limit=7` });
+    expect(bootedConfig(both).DATABASE_URL).toBe(`${url}?pool_timeout=3&connection_limit=7`);
+  });
+
+  it('rejects an out-of-range pool size and an unparseable URL', () => {
+    expect(bootConfig({ DATABASE_POOL_SIZE: '0' }).status).toBe(1);
+    const bad = bootConfig({ DATABASE_URL: 'postgresql://user:pa ss@host:notaport/db' });
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('DATABASE_URL');
   });
 });

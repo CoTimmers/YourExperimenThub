@@ -10,7 +10,6 @@ instead of hanging or crashing the service.
 from __future__ import annotations
 
 import json
-import multiprocessing
 import os
 import pickle
 import subprocess
@@ -26,11 +25,13 @@ from research_pipeline import (
     MAX_AST_NODES,
     MAX_LITERAL_STRING_CHARS,
     MAX_WORKER_ERROR_CHARS,
+    THREAD_CAP_ENV_VARS,
     _decode_worker_report,
-    _receive_worker_report,
+    _outcome_to_result,
     evaluate_filter_batch,
     validate_filter_request,
 )
+from sandbox_pool import SandboxWorkerPool
 
 
 def validate(stage: str, source: str) -> dict:
@@ -462,6 +463,14 @@ class PickleBomb:
         return (_arm_bomb, ())
 
 
+def pickle_bomb_runner(_task):
+    return pickle.dumps(PickleBomb())
+
+
+def oversized_runner(task):
+    return b"[" * int(task["size"])
+
+
 class BrokerIsolationTests(unittest.TestCase):
     """The long-lived HTTP broker must never trust bytes from the sandbox child:
     reports are JSON, size-capped, and shape-checked; nothing is unpickled."""
@@ -475,36 +484,40 @@ class BrokerIsolationTests(unittest.TestCase):
         pickle.loads(pickle.dumps(PickleBomb()))
         self.assertTrue(BOMB_FIRED)
 
+    def hostile_pool(self, runner_name: str, *, max_report_bytes: int = 4 * 1024 * 1024) -> SandboxWorkerPool:
+        """A real template worker whose task processes run a hostile stand-in
+        for a compromised child (defined below, imported by the worker)."""
+        pool = SandboxWorkerPool(1, runner_module=__name__, runner_name=runner_name, preload=(),
+                                 thread_cap_env=THREAD_CAP_ENV_VARS, max_report_bytes=max_report_bytes,
+                                 max_tasks=100, max_rss_mb=1024)
+        pool.start(wait=True)
+        self.addCleanup(pool.close)
+        return pool
+
     def test_pickle_payload_from_a_fake_child_is_rejected_without_executing(self):
         result = _decode_worker_report(pickle.dumps(PickleBomb()), "pre", 1)
         self.assertFalse(BOMB_FIRED)
         self.assertEqual(result.results, [])
         self.assertIn("invalid result", result.error)
 
-        # Through the real connection path: a fake child that uses send()
-        # (which pickles) instead of the JSON send_bytes() contract.
-        reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
-        try:
-            writer.send(PickleBomb())
-            result = _receive_worker_report(reader, "pre", 1)
-        finally:
-            writer.close()
-            reader.close()
+        # Through the real path: a task process that writes a pickle (as a
+        # compromised child would) instead of the JSON report contract.
+        pool = self.hostile_pool("pickle_bomb_runner")
+        outcome = pool.run({"stage": "pre"}, budget_seconds=5.0, grace_seconds=0.5, acquire_timeout=5.0)
+        self.assertIsNotNone(outcome.report)
+        result = _outcome_to_result(outcome, "pre", 1, 5.0)
         self.assertFalse(BOMB_FIRED)
         self.assertEqual(result.results, [])
         self.assertIn("invalid result", result.error)
 
-    def test_oversized_report_is_refused_from_its_length_header(self):
-        reader, writer = multiprocessing.get_context("spawn").Pipe(duplex=False)
-        try:
-            with patch.object(research_pipeline, "MAX_WORKER_MESSAGE_BYTES", 1024):
-                writer.send_bytes(b"[" * 2048)
-                result = _receive_worker_report(reader, "algorithm", 1)
-        finally:
-            writer.close()
-            reader.close()
-        self.assertEqual(result.results, [])
-        self.assertIn("oversized", result.error)
+    def test_oversized_report_is_refused_without_being_buffered(self):
+        # The template stops reading at the cap and kills the task process;
+        # the broker never receives more than the cap.
+        pool = self.hostile_pool("oversized_runner", max_report_bytes=1024)
+        outcome = pool.run({"size": 50 * 1024 * 1024}, budget_seconds=5.0, grace_seconds=0.5, acquire_timeout=5.0)
+        self.assertTrue(outcome.oversized)
+        self.assertIsNone(outcome.report)
+        self.assertIn("oversized", _outcome_to_result(outcome, "algorithm", 1, 5.0).error)
         # The decoder itself also refuses a payload above the cap.
         with patch.object(research_pipeline, "MAX_WORKER_MESSAGE_BYTES", 16):
             self.assertIn("oversized", _decode_worker_report(b'{"results":[{"value":true}]}', "pre", 1).error)

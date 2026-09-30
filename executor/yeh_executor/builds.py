@@ -72,6 +72,7 @@ class BuildRecord:
     image_tag: str
     content_hash: str
     requirements: list[str]
+    tenant_id: str = ""
     status: str = "building"  # building | ready | failed
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -105,6 +106,12 @@ class BuildRecord:
 
 class StorageFull(Exception):
     """507 ENV_STORAGE_FULL."""
+
+
+class BuildQueueFull(Exception):
+    """503 EXECUTOR_BUSY: too many builds pending globally or for this tenant."""
+
+    RETRY_AFTER_SECONDS = 30
 
 
 class _LogTail:
@@ -209,9 +216,21 @@ class BuildManager:
 
     # -- requests ----------------------------------------------------------------------
 
-    def request(self, lines: list[str]) -> tuple[int, dict[str, Any]]:
+    def pending_count(self, tenant_id: str | None = None) -> int:
+        """Build records waiting for or holding a build slot (one thread each)."""
+        with self._lock:
+            return self._pending_locked(tenant_id)
+
+    def _pending_locked(self, tenant_id: str | None = None) -> int:
+        return sum(1 for r in self._records.values()
+                   if r.status == "building" and (tenant_id is None or r.tenant_id == tenant_id))
+
+    def request(self, lines: list[str], tenant_id: str) -> tuple[int, dict[str, Any]]:
         """Returns (http status, body): 200 when the image already exists,
-        202 when a build is running or was started; raises StorageFull."""
+        202 when a build is running or was started; raises StorageFull, or
+        BuildQueueFull when MAX_PENDING_BUILDS records are pending globally or
+        MAX_BUILDS_PER_TENANT for this tenant (a request for requirements that
+        are already building joins that build and is never refused)."""
         digest = content_hash(BASE_ID, lines)
         tag = image_tag_for(digest)
         with self._lock:
@@ -221,8 +240,8 @@ class BuildManager:
         existing = self.image_info(tag)
         if existing is not None:
             record = self._register(BuildRecord(
-                build_id=digest, image_tag=tag, content_hash=digest, requirements=lines, status="ready",
-                created_at=self.clock(), updated_at=self.clock(), size_bytes=existing["sizeBytes"],
+                build_id=digest, image_tag=tag, content_hash=digest, requirements=lines, tenant_id=tenant_id,
+                status="ready", created_at=self.clock(), updated_at=self.clock(), size_bytes=existing["sizeBytes"],
                 packages=existing["packages"], log="(image already existed)", duration_ms=0.0, cpu_ms=0.0,
             ))
             return 200, {"buildId": record.build_id, "imageTag": tag, "status": "ready",
@@ -232,10 +251,27 @@ class BuildManager:
                 f"Environment storage is full ({self.env_bytes() // (1024 * 1024)} MB used of "
                 f"{int(self.config.env_total_max_gb * 1024)} MB); delete unused environments first."
             )
-        record = self._register(BuildRecord(
-            build_id=uuid.uuid4().hex, image_tag=tag, content_hash=digest, requirements=lines,
+        record = BuildRecord(
+            build_id=uuid.uuid4().hex, image_tag=tag, content_hash=digest, requirements=lines, tenant_id=tenant_id,
             created_at=self.clock(), updated_at=self.clock(),
-        ))
+        )
+        with self._lock:
+            # Re-checked under the lock: the checks above ran without it.
+            active = self._by_tag.get(tag)
+            if active is not None and active.status == "building":
+                return 202, {"buildId": active.build_id, "imageTag": tag, "status": "building"}
+            if self._pending_locked() >= self.config.max_pending_builds:
+                raise BuildQueueFull(
+                    f"{self.config.max_pending_builds} environment builds are already queued or running; retry later."
+                )
+            if self._pending_locked(tenant_id) >= self.config.max_builds_per_tenant:
+                raise BuildQueueFull(
+                    f"This researcher already has {self.config.max_builds_per_tenant} environment build(s) queued or "
+                    "running; wait for it to finish."
+                )
+            self._records[record.build_id] = record
+            self._by_tag[record.image_tag] = record
+        self.prune()
         threading.Thread(target=self._worker, args=(record,), name=f"build-{record.build_id[:8]}", daemon=True).start()
         return 202, {"buildId": record.build_id, "imageTag": tag, "status": "building"}
 
@@ -284,7 +320,54 @@ class BuildManager:
             self._finish(record, status="failed", error="The build was cancelled (environment deleted).", started=started)
             return
         tail = _LogTail(config.build_log_max_bytes)
-        process = self.driver.start_build(name, self.base_image)
+        dockerfile = (
+            f"FROM {self.base_image}\n"
+            "COPY site-packages/ /opt/env/site-packages/\n"
+        ).encode("utf-8")
+        # Everything that can fail on the executor's side (scratch full or
+        # unmounted, no descriptor left) happens BEFORE the build container
+        # exists; from its start on, the finally below kills it whatever
+        # happens (REVIEW-2 P-3: a leaked build container outlived the slot).
+        os.makedirs(config.scratch_dir, exist_ok=True)
+        spool = tempfile.NamedTemporaryFile(prefix="yeh-env-", suffix=".tar", dir=config.scratch_dir, delete=False)
+        process: subprocess.Popen[bytes] | None = None
+        done = threading.Event()
+        try:
+            process = self.driver.start_build(name, self.base_image)
+            self._run_build(record, started, name, process, spool, tail, dockerfile, done)
+        finally:
+            done.set()
+            if process is not None:
+                # The container first, whatever its CLI did: `docker run --rm`
+                # removed a finished one already (the kill is then a no-op); a
+                # failure or a CLI that died must not leave it running. Then
+                # the CLI, and only then its pipes: closing a pipe that the
+                # stderr reader is blocked on waits for that read to end.
+                self.driver.kill(name)
+                if process.poll() is None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    try:
+                        if stream:
+                            stream.close()
+                    except OSError:
+                        pass
+            spool.close()
+            try:
+                os.unlink(spool.name)
+            except OSError:
+                pass
+
+    def _run_build(self, record: BuildRecord, started: float, name: str, process: subprocess.Popen[bytes],
+                   spool: IO[bytes], tail: "_LogTail", dockerfile: bytes, done: threading.Event) -> None:
+        config = self.config
         if record.cancelled.is_set():  # cancelled between the check and the start
             self.driver.kill(name)
         timed_out = threading.Event()
@@ -306,114 +389,87 @@ class BuildManager:
                     return
                 tail.feed(chunk)
 
-        done = threading.Event()
         threading.Thread(target=watchdog, name=f"{name}-watchdog", daemon=True).start()
         threading.Thread(target=drain_stderr, name=f"{name}-stderr", daemon=True).start()
-        dockerfile = (
-            f"FROM {self.base_image}\n"
-            "COPY site-packages/ /opt/env/site-packages/\n"
-        ).encode("utf-8")
-        os.makedirs(config.scratch_dir, exist_ok=True)
-        spool = tempfile.NamedTemporaryFile(prefix="yeh-env-", suffix=".tar", dir=config.scratch_dir, delete=False)
         info: OverlayInfo | None = None
         clean_error: str | None = None
         try:
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(json.dumps({"requirements": "\n".join(record.requirements) + "\n"}).encode("utf-8"))
+            process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        try:
+            info = clean_overlay_tar(
+                process.stdout, spool, dockerfile=dockerfile, max_bytes=config.env_max_bytes,
+                max_files=config.max_env_files, base_packages=self.base_packages,
+            )
+        except TarCleanError as error:
+            clean_error = str(error)
             try:
-                assert process.stdin is not None and process.stdout is not None
-                process.stdin.write(json.dumps({"requirements": "\n".join(record.requirements) + "\n"}).encode("utf-8"))
-                process.stdin.close()
-            except (BrokenPipeError, OSError):
-                pass
-            try:
-                info = clean_overlay_tar(
-                    process.stdout, spool, dockerfile=dockerfile, max_bytes=config.env_max_bytes,
-                    max_files=config.max_env_files, base_packages=self.base_packages,
-                )
-            except TarCleanError as error:
-                clean_error = str(error)
-                try:
-                    process.stdout.close()
-                except OSError:
-                    pass
-            exit_code = process.wait()
-            done.set()
-            spool.flush()
-            log = tail.text()
-            if record.cancelled.is_set():
-                self._finish(record, status="failed", log=log, started=started,
-                             error="The build was cancelled (environment deleted).")
-                return
-            if timed_out.is_set():
-                self._finish(record, status="failed", log=log, started=started,
-                             error=f"The build exceeded its {config.build_timeout_seconds:g} second limit.")
-                return
-            if exit_code != 0 or clean_error or info is None:
-                hint = big_wheel_hint(record.requirements, config.env_max_mb)
-                if "No space left on device" in log or (clean_error and "size cap" in clean_error):
-                    message = f"The environment exceeds the {config.env_max_mb} MB size cap.{hint}"
-                elif exit_code in (125, 126, 127):
-                    message = "The build sandbox could not be started."
-                elif exit_code != 0:
-                    message = "pip could not install the requirements; see the build log for the failing package."
-                else:
-                    message = f"The build produced an invalid layer: {clean_error or 'empty stream'}"
-                self._finish(record, status="failed", error=message, log=log, started=started)
-                return
-            if info.base_conflicts:
-                conflict = info.base_conflicts[0]
-                self._finish(record, status="failed", log=log, started=started, error=(
-                    f"Dependency resolution installed {conflict['name']} {conflict['version']}, but the base image "
-                    f"provides {conflict['name']} {conflict['baseVersion']}. Pin packages that are compatible with the "
-                    f"base versions (see /bases)."
-                ))
-                return
-            if self.env_bytes(fresh=True) + info.bytes > config.env_total_max_bytes:
-                self._finish(record, status="failed", log=log, started=started, error=(
-                    "Environment storage is full; delete unused environments before building new ones."
-                ))
-                return
-            packages = info.packages[:MAX_PACKAGES_IN_LABEL]
-            labels = {
-                ENV_LABEL: "1",
-                "yeh.env.hash": record.content_hash,
-                "yeh.env.base": BASE_ID,
-                "yeh.env.sizeBytes": str(info.bytes),
-                "yeh.env.files": str(info.files),
-                "yeh.env.packages": json.dumps(packages, separators=(",", ":")),
-                "yeh.env.requirements": json.dumps(record.requirements, separators=(",", ":")),
-            }
-            spool.seek(0)
-            try:
-                self.driver.build_image(record.image_tag, spool, labels, timeout=config.build_timeout_seconds)
-            except DockerError as error:
-                self._finish(record, status="failed", log=log + "\n" + error.stderr[-2000:], started=started,
-                             error="Assembling the environment image failed; see the build log.")
-                return
-            if record.cancelled.is_set():  # deleted while the image was being assembled
-                try:
-                    self.driver.remove_image(record.image_tag)
-                except DockerError:
-                    pass
-                self._finish(record, status="failed", log=log, started=started,
-                             error="The build was cancelled (environment deleted).")
-                return
-            self._finish(record, status="ready", log=log, started=started, size_bytes=info.bytes, packages=packages)
-        finally:
-            done.set()
-            spool.close()
-            try:
-                os.unlink(spool.name)
+                process.stdout.close()
             except OSError:
                 pass
-            for stream in (process.stdin, process.stdout, process.stderr):
-                try:
-                    if stream:
-                        stream.close()
-                except OSError:
-                    pass
-            if process.poll() is None:
-                self.driver.kill(name)
-                try:
-                    process.kill()
-                except OSError:
-                    pass
+        exit_code = process.wait()
+        done.set()
+        spool.flush()
+        log = tail.text()
+        if record.cancelled.is_set():
+            self._finish(record, status="failed", log=log, started=started,
+                         error="The build was cancelled (environment deleted).")
+            return
+        if timed_out.is_set():
+            self._finish(record, status="failed", log=log, started=started,
+                         error=f"The build exceeded its {config.build_timeout_seconds:g} second limit.")
+            return
+        if exit_code != 0 or clean_error or info is None:
+            hint = big_wheel_hint(record.requirements, config.env_max_mb)
+            if "No space left on device" in log or (clean_error and "size cap" in clean_error):
+                message = f"The environment exceeds the {config.env_max_mb} MB size cap.{hint}"
+            elif exit_code in (125, 126, 127):
+                message = "The build sandbox could not be started."
+            elif exit_code != 0:
+                message = "pip could not install the requirements; see the build log for the failing package."
+            else:
+                message = f"The build produced an invalid layer: {clean_error or 'empty stream'}"
+            self._finish(record, status="failed", error=message, log=log, started=started)
+            return
+        if info.base_conflicts:
+            conflict = info.base_conflicts[0]
+            self._finish(record, status="failed", log=log, started=started, error=(
+                f"Dependency resolution installed {conflict['name']} {conflict['version']}, but the base image "
+                f"provides {conflict['name']} {conflict['baseVersion']}. Pin packages that are compatible with the "
+                f"base versions (see /bases)."
+            ))
+            return
+        if self.env_bytes(fresh=True) + info.bytes > config.env_total_max_bytes:
+            self._finish(record, status="failed", log=log, started=started, error=(
+                "Environment storage is full; delete unused environments before building new ones."
+            ))
+            return
+        packages = info.packages[:MAX_PACKAGES_IN_LABEL]
+        labels = {
+            ENV_LABEL: "1",
+            "yeh.env.hash": record.content_hash,
+            "yeh.env.base": BASE_ID,
+            "yeh.env.sizeBytes": str(info.bytes),
+            "yeh.env.files": str(info.files),
+            "yeh.env.packages": json.dumps(packages, separators=(",", ":")),
+            "yeh.env.requirements": json.dumps(record.requirements, separators=(",", ":")),
+        }
+        spool.seek(0)
+        try:
+            self.driver.build_image(record.image_tag, spool, labels, timeout=config.build_timeout_seconds)
+        except DockerError as error:
+            self._finish(record, status="failed", log=log + "\n" + error.stderr[-2000:], started=started,
+                         error="Assembling the environment image failed; see the build log.")
+            return
+        if record.cancelled.is_set():  # deleted while the image was being assembled
+            try:
+                self.driver.remove_image(record.image_tag)
+            except DockerError:
+                pass
+            self._finish(record, status="failed", log=log, started=started,
+                         error="The build was cancelled (environment deleted).")
+            return
+        self._finish(record, status="ready", log=log, started=started, size_bytes=info.bytes, packages=packages)

@@ -1,38 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import type { DatasetMode, VideoFormat } from '../../src/modules/research/schemas.js';
 import type { TestUser } from './integration.js';
 
 // Builders for the research routes' payloads. Every value is the minimum the
 // backend Zod schemas accept; tests override what they exercise.
 
+/** The `experiment` of `PUT …/database` (strict: writable fields only, API-CONTRACT.md "Saving a study"). */
 export type ExperimentDraft = Record<string, unknown> & {
   id: string;
   code: string;
   name: string;
   status: string;
-  datasetMode: string;
-  videoFormat: string;
-  createdAt: string;
-  updatedAt: string;
+  datasetMode: DatasetMode;
+  videoFormat: VideoFormat;
   syncVersion: number;
 };
 
 export function experimentDraft(overrides: Record<string, unknown> = {}): ExperimentDraft {
   const suffix = randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase();
-  const now = new Date().toISOString();
   return {
     id: `exp-${suffix.toLowerCase()}`,
     code: `STUDY${suffix}`,
     name: `Study ${suffix}`,
     status: 'draft',
-    datasetMode: 'platform',
+    // A study over the platform's own videos (the web app's "existing dataset").
+    datasetMode: 'existing',
     videoFormat: 'long',
     algorithms: ['popularity'],
     feedbackTypes: ['rating'],
     interactionDepth: 1,
     syncVersion: 0,
-    createdAt: now,
-    updatedAt: now,
     ...overrides,
   };
 }
@@ -67,56 +65,95 @@ export function videoRow(experimentId: string, videoId: string, overrides: Recor
   };
 }
 
+type Row = Record<string, unknown>;
+const without = (row: unknown, keys: readonly string[]): Row =>
+  Object.fromEntries(Object.entries(row as Row).filter(([key]) => !keys.includes(key)));
+
+/** A video as `database.videos[]` of a save (no experimentId). */
+export function syncVideo(row: unknown): Row {
+  return without(row, ['experimentId']);
+}
+/** An imported participant as `database.users[]` of a save (source, contact flag and experimentId are the server's). */
+export function syncUser(row: unknown): Row {
+  return without(row, ['experimentId', 'source', 'contactAgain', 'externalId']);
+}
+/** An imported interaction as `database.interactions[]` of a save (imported rows carry their own `createdAt`). */
+export function syncInteraction(row: unknown): Row {
+  const synced = without(row, ['experimentId', 'source']);
+  return { createdAt: '2000-01-01T00:00:00.000Z', ...synced };
+}
+
+/**
+ * The `database` of a save: the researcher imports only (videos, imported
+ * participants and interactions), in the save's row shapes. Arm and
+ * questionnaire rows are derived by the server from the draft. A table left
+ * `undefined` is omitted (an existing experiment keeps its stored rows).
+ */
 export function experimentDatabase(
-  draft: ExperimentDraft,
-  tables: { videos?: unknown[]; users?: unknown[]; interactions?: unknown[]; algorithms?: unknown[]; feedbackQuestions?: unknown[] } = {},
+  _draft: ExperimentDraft,
+  tables: { videos?: unknown[]; users?: unknown[]; interactions?: unknown[] } = {},
 ) {
   return {
-    experiment: {
-      id: draft.id,
-      code: draft.code,
-      name: draft.name,
-      status: draft.status,
-      datasetMode: draft.datasetMode,
-      videoFormat: draft.videoFormat,
-      createdAt: draft.createdAt,
-      updatedAt: draft.updatedAt,
-    },
-    videos: tables.videos ?? [],
-    users: tables.users ?? [],
-    interactions: tables.interactions ?? [],
-    algorithms: tables.algorithms ?? [],
-    feedbackQuestions: tables.feedbackQuestions ?? [],
+    videos: (tables.videos ?? []).map(syncVideo),
+    users: (tables.users ?? []).map(syncUser),
+    interactions: (tables.interactions ?? []).map(syncInteraction),
   };
 }
 
+/**
+ * `PUT …/database`. `status` is only part of the save that creates the
+ * experiment (syncVersion 0): a save of an existing one must not carry it
+ * (400), so it is left out for `syncVersion > 0` unless `keepStatus` says
+ * otherwise (tests of that refusal).
+ */
 export function putExperiment(
   app: FastifyInstance,
   user: TestUser,
   draft: ExperimentDraft,
-  database: ReturnType<typeof experimentDatabase> = experimentDatabase(draft),
+  database: Record<string, unknown> = experimentDatabase(draft),
+  options: { keepStatus?: boolean } = {},
 ) {
+  const experiment = draft.syncVersion > 0 && !options.keepStatus ? without(draft, ['status']) : draft;
   return app.inject({
     method: 'PUT',
     url: `/api/v1/research/experiments/${draft.id}/database`,
     headers: user.headers,
-    payload: { experiment: draft, database },
+    payload: { experiment, database },
   });
 }
 
-/** Creates an experiment through the real PUT route and returns the stored draft plus its sync version. */
+/**
+ * Creates an experiment through the real PUT route and returns the stored
+ * draft plus its sync version. The sharing flags are not part of a save
+ * (PATCH only): `shareData`/`shareAlgorithm` overrides are applied with a
+ * PATCH after the creation (a shared dataset must be published).
+ */
 export async function createExperiment(
   app: FastifyInstance,
   user: TestUser,
   overrides: Record<string, unknown> = {},
   tables: Parameters<typeof experimentDatabase>[1] = {},
 ): Promise<{ draft: ExperimentDraft; syncVersion: number }> {
-  const draft = experimentDraft(overrides);
+  const { shareData, shareAlgorithm, ...draftOverrides } = overrides;
+  const draft = experimentDraft(draftOverrides);
   const response = await putExperiment(app, user, draft, experimentDatabase(draft, tables));
   if (response.statusCode !== 200) {
     throw new Error(`createExperiment failed: ${response.statusCode} ${response.body}`);
   }
-  const { syncVersion } = response.json() as { syncVersion: number };
+  let { syncVersion } = response.json() as { syncVersion: number };
+  if (shareData !== undefined || shareAlgorithm !== undefined) {
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/research/experiments/${draft.id}`,
+      headers: user.headers,
+      payload: {
+        ...(shareData !== undefined ? { shareData } : {}),
+        ...(shareAlgorithm !== undefined ? { shareAlgorithm } : {}),
+      },
+    });
+    if (patch.statusCode !== 200) throw new Error(`createExperiment sharing failed: ${patch.statusCode} ${patch.body}`);
+    syncVersion = (patch.json() as { experiment: { syncVersion: number } }).experiment.syncVersion;
+  }
   return { draft: { ...draft, syncVersion }, syncVersion };
 }
 
@@ -132,15 +169,21 @@ export async function publishExperiment(app: FastifyInstance, user: TestUser, id
   }
 }
 
+/** `user` of interaction and questionnaire submissions: the study and the assigned participant id only. */
+export function participantRef(experimentId: string, participantId: string) {
+  return { experimentId, userId: participantId };
+}
+
+/** An imported participant row (`database.users[]` once passed through `syncUser`). */
 export function participantUserRow(experimentId: string, participantId: string, overrides: Record<string, unknown> = {}) {
   return {
     experimentId,
     userId: participantId,
-    source: 'open',
+    source: 'imported',
     profile: '',
     contactAgain: false,
     algorithmId: '',
-    assignmentSource: '',
+    assignmentSource: 'unassigned',
     joinedAt: '',
     ...overrides,
   };
@@ -162,7 +205,6 @@ export function interactionRow(experimentId: string, participantId: string, over
     recommendedVideoIds: '',
     recommendationLatencyMs: '',
     textFeedback: '',
-    createdAt: '2000-01-01T00:00:00.000Z',
     source: 'runtime',
     metadata: '',
     ...overrides,

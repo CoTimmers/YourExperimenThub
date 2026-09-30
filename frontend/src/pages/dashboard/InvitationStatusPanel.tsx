@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { ApiError } from '../../api/client.ts'
 import {
   getResearchExperimentInvitations,
   sendResearchExperimentInvitations,
   type ResearchInvitationDelivery,
   type ResearchInvitationStatusRow,
 } from '../../api/endpoints.ts'
-import type { InvitationStatus } from '../../lib/experimentContract.ts'
+import { RESEARCH_ERROR_CODES, type InvitationStatus } from '../../lib/experimentContract.ts'
 import type { ExperimentDraft } from '../../lib/experiments.ts'
 import { useModalFocus } from '../../lib/modalFocus.ts'
+import { usePolling } from '../../lib/polling.ts'
 
 const INVITATION_STATUS_LABELS: Record<InvitationStatus, string> = {
   queued: 'Queued',
@@ -42,32 +44,23 @@ export default function InvitationStatusPanel({ target, onClose }: { target: Exp
   const [refreshTick, setRefreshTick] = useState(0)
   const experimentId = target.id
 
-  useEffect(() => {
-    let cancelled = false
-    let timer: number | undefined
-    const controller = new AbortController()
-    getResearchExperimentInvitations(experimentId, { signal: controller.signal })
-      .then((result) => {
-        if (cancelled) return
-        setRows(result.invitations)
-        setDeliveryConfigured(result.deliveryConfigured)
-        setError(null)
-        if (result.invitations.some((row) => row.status === 'queued')) {
-          timer = window.setTimeout(() => setRefreshTick((value) => value + 1), 3_000)
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load invitation status.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [experimentId, refreshTick])
+  // Loads the list, then polls while an invitation is still queued (sequential,
+  // paused in a hidden tab, backing off after failures). A resend restarts it.
+  usePolling(true, `${experimentId}\u0000${refreshTick}`, {
+    intervalMs: 3_000,
+    run: (signal) => getResearchExperimentInvitations(experimentId, { signal }),
+    onResult: (result) => {
+      setRows(result.invitations)
+      setDeliveryConfigured(result.deliveryConfigured)
+      setError(null)
+      setLoading(false)
+      return result.invitations.some((row) => row.status === 'queued')
+    },
+    onError: (reason) => {
+      setError(reason instanceof Error ? reason.message : 'Could not load invitation status.')
+      setLoading(false)
+    },
+  })
 
   async function resendPending() {
     if (resending) return
@@ -79,7 +72,14 @@ export default function InvitationStatusPanel({ target, onClose }: { target: Exp
       setDeliveryConfigured(result.deliveryConfigured)
       setRefreshTick((value) => value + 1)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not resend the pending invitations.')
+      if (reason instanceof ApiError && reason.code === RESEARCH_ERROR_CODES.invitationQuotaExceeded) {
+        // Contract C16: nothing was issued; the daily cap is per researcher and UTC day.
+        setError(`${reason.message} No invitation was re-issued. Try again after midnight UTC, or resend to fewer people.`)
+      } else if (reason instanceof ApiError && reason.status === 429) {
+        setError('Invitations can be sent a few times per hour only. Try again later.')
+      } else {
+        setError(reason instanceof Error ? reason.message : 'Could not resend the pending invitations.')
+      }
     } finally {
       setResending(false)
     }
@@ -156,7 +156,7 @@ export default function InvitationStatusPanel({ target, onClose }: { target: Exp
                   <td>{formatDateTime(row.sentAt)}</td>
                   <td>{formatDateTime(row.acceptedAt)}</td>
                   <td>{formatDateTime(row.expiresAt)}</td>
-                  <td>{row.error ?? ''}</td>
+                  <td>{row.error}</td>
                 </tr>
               ))}
             </tbody>

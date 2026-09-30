@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { access, constants, copyFile, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { access, constants, copyFile, mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import path from 'node:path';
@@ -20,6 +20,18 @@ export interface StorageAdapter {
   delete(key: string): Promise<void>;
   /** Readiness probe: rejects when the store cannot accept writes. */
   checkWritable(): Promise<void>;
+  /**
+   * Bytes still available to new objects, or `null` when the backend has no
+   * meaningful local limit (an object store). Uploads keep a free-space floor
+   * (MEDIA_MIN_FREE_GB) because local media shares its disk with PostgreSQL.
+   */
+  freeBytes(): Promise<number | null>;
+  /**
+   * Deletes the objects directly under `prefix` (e.g. `tmp`) last modified
+   * more than `olderThanMs` ago — abandoned upload spool files. Returns how
+   * many were removed.
+   */
+  sweep(prefix: string, olderThanMs: number): Promise<number>;
   /**
    * Resolve a key to a local path for ffprobe/ffmpeg processing.
    *
@@ -83,6 +95,38 @@ export class LocalStorageAdapter implements StorageAdapter {
 
   async checkWritable(): Promise<void> {
     await access(path.resolve(this.rootDir), constants.W_OK);
+  }
+
+  async freeBytes(): Promise<number | null> {
+    const root = path.resolve(this.rootDir);
+    await mkdir(root, { recursive: true });
+    const fs = await statfs(root);
+    // bavail: blocks available to unprivileged users (what the API can use).
+    return fs.bavail * fs.bsize;
+  }
+
+  async sweep(prefix: string, olderThanMs: number): Promise<number> {
+    const dir = this.resolve(prefix);
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+      throw err;
+    }
+    const cutoff = Date.now() - olderThanMs;
+    let removed = 0;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const file = path.join(dir, entry.name);
+      // mtime, not ctime: an upload still streaming keeps touching its file,
+      // so only spool files nobody has written to for olderThanMs qualify.
+      const info = await stat(file).catch(() => null);
+      if (!info || info.mtimeMs >= cutoff) continue;
+      await rm(file, { force: true });
+      removed += 1;
+    }
+    return removed;
   }
 
   absolutePath(key: string): string {

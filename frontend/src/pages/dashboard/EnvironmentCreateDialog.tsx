@@ -11,6 +11,7 @@ import {
   formatBytes,
   validateEnvironmentName,
   validateRequirements,
+  sandboxRequestErrorMessage,
 } from '../../lib/environments.ts'
 import { DEFAULT_ENVIRONMENT_BASE_ID, ENVIRONMENT_LIMITS } from '../../lib/experimentContract.ts'
 import { useModalFocus } from '../../lib/modalFocus.ts'
@@ -61,7 +62,7 @@ export default function EnvironmentCreateDialog({ bases, quotas, usage, onClose,
       })
       onCreated(environment)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'The environment could not be created.')
+      setError(sandboxRequestErrorMessage(reason, 'The environment could not be created.'))
     } finally {
       setSubmitting(false)
     }

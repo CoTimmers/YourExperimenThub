@@ -26,7 +26,7 @@ describe('video upload validation (no ffmpeg installed)', () => {
 
   beforeAll(async () => {
     app = await buildTestApp();
-    user = await createTestUser();
+    user = await createTestUser({ accountType: 'researcher' });
   });
 
   afterAll(async () => {
@@ -129,7 +129,7 @@ describe('video upload validation (no ffmpeg installed)', () => {
   });
 
   it('enforces the per-user storage quota and releases it on delete', async () => {
-    const heavy = await createTestUser();
+    const heavy = await createTestUser({ accountType: 'researcher' });
     const first = await upload(heavy, { filename: 'a.mp4', contentType: 'video/mp4', data: mp4Bytes(600 * KB) });
     expect(first.statusCode).toBe(201);
     const second = await upload(heavy, { filename: 'b.mp4', contentType: 'video/mp4', data: mp4Bytes(600 * KB) });

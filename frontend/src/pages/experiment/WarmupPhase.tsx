@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getVideo, postView } from '../../api/endpoints.ts'
+import { getVideo } from '../../api/endpoints.ts'
 import type { VideoFull } from '../../api/types.ts'
 import EmptyState from '../../components/EmptyState.tsx'
 import ExperimentFeedbackPanel from '../../components/ExperimentFeedbackPanel.tsx'
@@ -9,68 +9,95 @@ import {
   feedbackForVideo,
   isExperimentFeedbackComplete,
   patchFeedbackForVideo,
+  requiredFeedbackTypes,
   useFeedbackNavigationGuard,
   type ExperimentFeedbackStatus,
 } from '../../lib/experimentFeedback.ts'
-import { useExperimentParticipant, useExperimentRecorder } from '../../lib/experimentParticipant.ts'
-import type { ExperimentDisplayVideoItem, ExperimentDraft, FeedbackType } from '../../lib/experiments.ts'
-import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime } from '../../lib/watchTime.ts'
+import { useCompletedVideoSet, useExperimentParticipant, useExperimentRecorder } from '../../lib/experimentParticipant.ts'
+import { impressionInteractionId, type ExperimentDisplayVideoItem, type ExperimentDraft } from '../../lib/experiments.ts'
+import { useParticipantLanguage, useParticipantStrings } from '../../lib/i18n/participant.ts'
+import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime, watchEventMetadata, watchThresholdForDuration, type WatchReport } from '../../lib/watchTime.ts'
+import { warmupWatchRequirementMs } from '../../lib/experimentContract.ts'
 import { ChevronIcon } from '../watch/icons.tsx'
 import { PAGE_CSS } from './ExperimentStyles.ts'
+import AllVideosWatched from './AllVideosWatched.tsx'
 import GuardNotice from './GuardNotice.tsx'
 import { ExternalVideoPlayer } from './players.tsx'
-import { errorMessage, playerClassName, useGuardNotice } from './shared.ts'
+import { playerClassName, useGuardNotice } from './shared.ts'
 
+/**
+ * Fixed video sequence (warm-up before the recommendations, or the collection
+ * phase of a training study). Videos the participant completed on an earlier
+ * visit (server progress, contract C12) are skipped. The warm-up's minimum
+ * watch time is capped by the video's duration (a 20 s video never requires
+ * 30 s), and counts only while the video plays in a visible, focused page.
+ */
 export default function MandatoryWarmupPhase({
   experiment,
-  videoIds,
+  videoIds: configuredVideoIds,
   externalItems,
+  rowDurations,
   phase = 'warmup',
   onComplete,
 }: {
   experiment: ExperimentDraft
   videoIds: string[]
   externalItems: ExperimentDisplayVideoItem[]
+  /** The study rows' `durationSeconds` by video id (the server caps the watch requirement with them). */
+  rowDurations?: ReadonlyMap<string, number>
   phase?: 'warmup' | 'collection'
   onComplete: () => void
 }) {
-  const participant = useExperimentParticipant(experiment)
+  const t = useParticipantStrings()
+  const language = useParticipantLanguage()
+  const participant = useExperimentParticipant()
+  const completed = useCompletedVideoSet(participant)
+  const videoIds = useMemo(
+    () => configuredVideoIds.filter((videoId) => !completed.has(videoId)),
+    [completed, configuredVideoIds],
+  )
   const recordExperimentEvent = useExperimentRecorder(experiment, participant)
   const [activeIndex, setActiveIndex] = useState(0)
   const [feedbackByVideo, setFeedbackByVideo] = useState<Record<string, ExperimentFeedbackStatus>>({})
   const [platformVideo, setPlatformVideo] = useState<VideoFull | null>(null)
   const [platformLoading, setPlatformLoading] = useState(false)
-  const [platformError, setPlatformError] = useState<string | null>(null)
+  const [platformError, setPlatformError] = useState(false)
   const [platformAttempt, setPlatformAttempt] = useState(0)
   const seenImpressions = useRef<Set<string>>(new Set())
   const unavailableEvents = useRef<Set<string>>(new Set())
   const activeId = videoIds[activeIndex] ?? ''
+  // Recorded positions are the video's place in the configured sequence, stable across resumes
+  // (the list shown leaves out the videos completed on an earlier visit).
+  const configuredPosition = Math.max(1, configuredVideoIds.indexOf(activeId) + 1)
+  const configuredTotal = configuredVideoIds.length
   const externalById = useMemo(() => new Map(externalItems.map((item) => [item.id, item])), [externalItems])
   const externalItem = externalById.get(activeId) ?? null
   const isWarmup = phase === 'warmup'
+  // The steps the server requires (STUDY_COMPLETION): a warm-up video adds the
+  // watch requirement; a study without configured feedback requires it alone.
   const feedbackExperiment = useMemo<ExperimentDraft>(
-    () => ({
-      ...experiment,
-      feedbackTypes: isWarmup
-        ? Array.from(new Set<FeedbackType>([...experiment.feedbackTypes, 'implicit']))
-        : experiment.feedbackTypes,
-    }),
+    () => ({ ...experiment, feedbackTypes: requiredFeedbackTypes(experiment, { warmup: isWarmup }) }),
     [experiment, isWarmup],
   )
   const requiresImplicit = feedbackExperiment.feedbackTypes.includes('implicit')
   const activeFeedback = feedbackForVideo(feedbackByVideo, activeId)
   const feedbackComplete = isExperimentFeedbackComplete(feedbackExperiment, activeFeedback)
-  const feedbackRequirementMessage = experimentFeedbackRequirementMessage(feedbackExperiment, activeFeedback)
-  const title = externalItem?.title ?? platformVideo?.title ?? `Study video ${activeIndex + 1}`
+  const feedbackRequirementMessage = experimentFeedbackRequirementMessage(feedbackExperiment, activeFeedback, t, language)
+  const title = externalItem?.title ?? platformVideo?.title ?? t.study.videoFallbackTitle(activeIndex + 1)
   const source = externalItem?.source ?? 'platform'
   const sourceId = externalItem?.sourceId ?? activeId
   const progressPct = Math.round(((activeIndex + 1) / Math.max(1, videoIds.length)) * 100)
   const phaseName = isWarmup ? 'warmup' : 'collection'
+  // The server's rule (contract `warmupWatchRequirementMs`): the warm-up minimum, never below the implicit threshold when implicit feedback is configured.
+  const requestedWatchMs = isWarmup ? warmupWatchRequirementMs(experiment.warmupMinWatchSeconds, experiment.feedbackTypes) : IMPLICIT_WATCH_THRESHOLD_MS
+  const studyRowDurationSeconds = rowDurations?.get(activeId) || 0
+  const knownDurationSeconds = externalItem?.durationSeconds || studyRowDurationSeconds || platformVideo?.durationSec || 0
+  const requiredWatchSeconds = Math.max(1, Math.round(watchThresholdForDuration(requestedWatchMs, knownDurationSeconds * 1000) / 1000))
   const feedbackHint = isWarmup
-    ? `Watch at least ${experiment.warmupMinWatchSeconds} seconds and complete the required feedback.`
+    ? `${t.phase.warmupHint(requiredWatchSeconds)} ${t.phase.realTimeHint}`
     : requiresImplicit
-      ? 'Watch the video briefly and complete the required feedback.'
-      : 'Complete the required feedback before continuing.'
+      ? t.phase.watchBrieflyHint
+      : t.phase.feedbackHint
   const { notice: guardNotice, show: showGuardNotice } = useGuardNotice(feedbackComplete)
   useFeedbackNavigationGuard(!feedbackComplete, feedbackRequirementMessage, showGuardNotice)
 
@@ -94,11 +121,11 @@ export default function MandatoryWarmupPhase({
         videoId: activeId,
         eventType: 'video_unavailable',
         algorithmId: participant.algorithmId,
-        rank: activeIndex + 1,
+        rank: configuredPosition,
         metadata: {
           phase: phaseName,
-          studyPosition: activeIndex + 1,
-          studyTotal: videoIds.length,
+          studyPosition: configuredPosition,
+          studyTotal: configuredTotal,
           selection: isWarmup ? 'predefined' : experiment.trainingVideoSelection,
           format: experiment.videoFormat,
           source,
@@ -110,7 +137,8 @@ export default function MandatoryWarmupPhase({
     },
     [
       activeId,
-      activeIndex,
+      configuredPosition,
+      configuredTotal,
       experiment.trainingVideoSelection,
       experiment.videoFormat,
       isWarmup,
@@ -120,7 +148,6 @@ export default function MandatoryWarmupPhase({
       source,
       sourceId,
       title,
-      videoIds.length,
     ],
   )
   const markActiveUnavailableRef = useRef(markActiveUnavailable)
@@ -129,33 +156,35 @@ export default function MandatoryWarmupPhase({
   }, [markActiveUnavailable])
 
   const recordWarmupWatch = useCallback(
-    (watchTimeMs: number) => {
+    (report: WatchReport) => {
       recordExperimentEvent({
         videoId: activeId,
         eventType: 'watch_time',
-        watchTimeMs,
+        watchTimeMs: report.watchTimeMs,
         algorithmId: participant.algorithmId,
-        rank: activeIndex + 1,
+        rank: configuredPosition,
         metadata: {
           phase: phaseName,
-          studyPosition: activeIndex + 1,
-          studyTotal: videoIds.length,
+          studyPosition: configuredPosition,
+          studyTotal: configuredTotal,
           selection: isWarmup ? 'predefined' : experiment.trainingVideoSelection,
           ...(isWarmup ? {
-            warmupPosition: activeIndex + 1,
-            warmupTotal: videoIds.length,
+            warmupPosition: configuredPosition,
+            warmupTotal: configuredTotal,
           } : {}),
           format: experiment.videoFormat,
           source,
           sourceId,
           title,
           feedbackType: 'implicit',
+          ...watchEventMetadata(report),
         },
       })
     },
     [
       activeId,
-      activeIndex,
+      configuredPosition,
+      configuredTotal,
       experiment.trainingVideoSelection,
       experiment.videoFormat,
       isWarmup,
@@ -165,37 +194,28 @@ export default function MandatoryWarmupPhase({
       source,
       sourceId,
       title,
-      videoIds.length,
     ],
   )
 
-  const {
-    onPlaying: onPlatformPlaying,
-    onNotPlaying: onPlatformNotPlaying,
-  } = usePlaybackWatchTime({
+  const { onNotPlaying: onPlatformNotPlaying, mediaHandlers: platformMediaHandlers } = usePlaybackWatchTime({
     videoId: experiment.datasetMode === 'existing' && !externalItem ? activeId : '',
     enabled: experiment.datasetMode === 'existing' && !externalItem && Boolean(platformVideo) && requiresImplicit,
-    thresholdMs: isWarmup ? experiment.warmupMinWatchSeconds * 1000 : IMPLICIT_WATCH_THRESHOLD_MS,
-    onThreshold: () => {
-      patchActiveFeedback({ implicit: true })
-      if (!participant.preview) {
-        postView(activeId).catch(() => {
-          /* View counting is best-effort. */
-        })
-      }
-    },
+    thresholdMs: requestedWatchMs,
+    // The study row's duration wins over the platform's (the server caps with the row, contract `watchRequirementDurationMs`).
+    durationSeconds: studyRowDurationSeconds || platformVideo?.durationSec,
+    onThreshold: () => patchActiveFeedback({ implicit: true }),
     onComplete: recordWarmupWatch,
   })
 
   useEffect(() => {
     if (experiment.datasetMode !== 'existing' || !activeId || externalItem) {
       setPlatformVideo(null)
-      setPlatformError(null)
+      setPlatformError(false)
       return
     }
     let cancelled = false
     setPlatformLoading(true)
-    setPlatformError(null)
+    setPlatformError(false)
     setPlatformVideo(null)
     getVideo(activeId)
       .then((video) => {
@@ -207,9 +227,9 @@ export default function MandatoryWarmupPhase({
           })
         }
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         if (!cancelled) {
-          setPlatformError(errorMessage(error))
+          setPlatformError(true)
           markActiveUnavailableRef.current('platform-video-load-error')
         }
       })
@@ -226,19 +246,21 @@ export default function MandatoryWarmupPhase({
     if (!platformVideo && !externalItem) return
     seenImpressions.current.add(activeId)
     recordExperimentEvent({
+      // A fixed sequence has no slate: one impression per (phase, video, position).
+      interactionId: impressionInteractionId({ participantId: participant.userId, slateId: phaseName, videoId: activeId, position: configuredPosition }),
       videoId: activeId,
       eventType: 'impression',
       algorithmId: participant.algorithmId,
-      rank: activeIndex + 1,
+      rank: configuredPosition,
       recommendedVideos: [],
       metadata: {
         phase: phaseName,
-        studyPosition: activeIndex + 1,
-        studyTotal: videoIds.length,
+        studyPosition: configuredPosition,
+        studyTotal: configuredTotal,
         selection: isWarmup ? 'predefined' : experiment.trainingVideoSelection,
         ...(isWarmup ? {
-          warmupPosition: activeIndex + 1,
-          warmupTotal: videoIds.length,
+          warmupPosition: configuredPosition,
+          warmupTotal: configuredTotal,
         } : {}),
         format: experiment.videoFormat,
         source,
@@ -248,7 +270,8 @@ export default function MandatoryWarmupPhase({
     })
   }, [
     activeId,
-    activeIndex,
+    configuredPosition,
+    configuredTotal,
     experiment.datasetMode,
     experiment.trainingVideoSelection,
     experiment.videoFormat,
@@ -256,6 +279,7 @@ export default function MandatoryWarmupPhase({
     isWarmup,
     participant.algorithmId,
     participant.ready,
+    participant.userId,
     phaseName,
     platformVideo,
     recordExperimentEvent,
@@ -290,7 +314,7 @@ export default function MandatoryWarmupPhase({
       item={externalItem}
       variant={experiment.videoFormat}
       trackingEnabled={requiresImplicit}
-      watchThresholdMs={isWarmup ? experiment.warmupMinWatchSeconds * 1000 : IMPLICIT_WATCH_THRESHOLD_MS}
+      watchThresholdMs={requestedWatchMs}
       onWatchThreshold={() => patchActiveFeedback({ implicit: true })}
       onWatchComplete={recordWarmupWatch}
       onUnavailable={markActiveUnavailable}
@@ -305,10 +329,7 @@ export default function MandatoryWarmupPhase({
         autoPlay
         muted
         playsInline
-        onPlaying={onPlatformPlaying}
-        onPause={onPlatformNotPlaying}
-        onWaiting={onPlatformNotPlaying}
-        onEnded={onPlatformNotPlaying}
+        {...platformMediaHandlers}
         onError={() => {
           onPlatformNotPlaying()
           markActiveUnavailable('platform-video-playback-error')
@@ -318,27 +339,35 @@ export default function MandatoryWarmupPhase({
   ) : (
     <div className={playerClassName(experiment.videoFormat)}>
       <div className="external-player__state">
-        {platformLoading ? <Spinner size={36} /> : (
+        {platformLoading ? <Spinner size={36} label={t.player.loading} /> : (
           <>
-            <strong>{platformError ?? 'Warmup video unavailable'}</strong>
-            {platformError && <button type="button" className="btn" onClick={() => setPlatformAttempt((value) => value + 1)}>Retry</button>}
+            <strong>{platformError ? t.player.loadFailed : t.phase.videoUnavailable}</strong>
+            {platformError && <button type="button" className="btn" onClick={() => setPlatformAttempt((value) => value + 1)}>{t.common.tryAgain}</button>}
           </>
         )}
       </div>
     </div>
   )
 
+  const progressLabel = isWarmup
+    ? t.phase.warmupCounter(activeIndex + 1, videoIds.length)
+    : t.study.videoCounter(activeIndex + 1, videoIds.length)
   const progress = (
     <div className="shorts-meter">
-      <div className="shorts-meter__track" aria-hidden="true">
+      <div className="shorts-meter__track" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={videoIds.length} aria-valuenow={activeIndex + 1}>
         <div className="shorts-meter__fill" style={{ width: `${progressPct}%` }} />
       </div>
       <div className="shorts-meter__label">
-        <span>{isWarmup ? 'Warmup' : 'Video'} {activeIndex + 1}</span>
-        <span>{videoIds.length}</span>
+        <span>{progressLabel}</span>
       </div>
     </div>
   )
+  const lastLabel = isWarmup
+    ? t.phase.continueStudy
+    : experiment.endFormEnabled && experiment.questions.length > 0
+      ? t.phase.continueToQuestions
+      : t.phase.completeStudy
+  const continueLabel = activeIndex >= videoIds.length - 1 ? lastLabel : t.common.continue
 
   const feedbackPanel = (
     <ExperimentFeedbackPanel
@@ -346,7 +375,7 @@ export default function MandatoryWarmupPhase({
       videoId={activeId}
       title={title}
       algorithmId={participant.algorithmId}
-      rank={activeIndex + 1}
+      rank={configuredPosition}
       format={experiment.videoFormat}
       source={source}
       sourceId={sourceId}
@@ -356,12 +385,12 @@ export default function MandatoryWarmupPhase({
         ...input,
         metadata: {
           phase: phaseName,
-          studyPosition: activeIndex + 1,
-          studyTotal: videoIds.length,
+          studyPosition: configuredPosition,
+          studyTotal: configuredTotal,
           selection: isWarmup ? 'predefined' : experiment.trainingVideoSelection,
           ...(isWarmup ? {
-            warmupPosition: activeIndex + 1,
-            warmupTotal: videoIds.length,
+            warmupPosition: configuredPosition,
+            warmupTotal: configuredTotal,
           } : {}),
           ...input.metadata,
         },
@@ -373,10 +402,11 @@ export default function MandatoryWarmupPhase({
   // that point could not be attributed to an arm, and the panel must never
   // claim it was saved.
   if (participant.assignmentError) {
-    return <EmptyState title="Could not prepare the study" message={participant.assignmentError} />
+    return <EmptyState title={t.study.joinErrorTitle} message={participant.assignmentError} />
   }
+  if (videoIds.length === 0) return <AllVideosWatched onContinue={onComplete} />
   if (!participant.ready) {
-    return <div className="page-fallback" role="status"><Spinner size={40} /><span>Preparing your study session…</span></div>
+    return <div className="page-fallback" role="status"><Spinner size={40} label={t.study.preparing} /><span>{t.study.preparing}</span></div>
   }
 
   if (experiment.videoFormat === 'short') {
@@ -385,19 +415,19 @@ export default function MandatoryWarmupPhase({
         <style>{PAGE_CSS}</style>
         <div className="shorts-stage">
           <div className="shorts-frame">{player}</div>
-          <div className="shorts-rail">
-            <button type="button" className="shorts-action" onClick={goPrevious} disabled={activeIndex === 0} aria-label="Previous video">
+          <div className="shorts-rail" aria-label={t.study.controlsLabel}>
+            <button type="button" className="shorts-action" onClick={goPrevious} disabled={activeIndex === 0} aria-label={t.study.previousVideo}>
               <ChevronIcon up size={22} />
-              <span>Prev</span>
+              <span>{t.common.previous}</span>
             </button>
-            <button type="button" className="shorts-action" onClick={continueWarmup} aria-label="Continue">
+            <button type="button" className="shorts-action" onClick={continueWarmup} aria-label={continueLabel}>
               <ChevronIcon size={22} />
-              <span>Next</span>
+              <span>{t.common.next}</span>
             </button>
           </div>
         </div>
-        <aside className="shorts-study">
-          <div className="shorts-study__eyebrow">{isWarmup ? 'Initial preference phase' : 'Study video'}</div>
+        <aside className="shorts-study" aria-label={t.study.detailsLabel}>
+          <div className="shorts-study__eyebrow">{isWarmup ? t.phase.warmupEyebrow : t.phase.studyEyebrow}</div>
           <h1>{title}</h1>
           <p className="muted" style={{ marginTop: 8 }}>{feedbackHint}</p>
           {progress}
@@ -405,13 +435,7 @@ export default function MandatoryWarmupPhase({
           <GuardNotice notice={guardNotice} />
           <div className="shorts-footer">
             <button type="button" className="btn btn-primary" onClick={continueWarmup}>
-              {activeIndex >= videoIds.length - 1
-                ? isWarmup
-                  ? 'Continue study'
-                  : experiment.endFormEnabled && experiment.questions.length > 0
-                    ? 'Continue to final questions'
-                    : 'Complete study'
-                : 'Continue'}
+              {continueLabel}
             </button>
           </div>
         </aside>
@@ -428,24 +452,17 @@ export default function MandatoryWarmupPhase({
         <div className="external-subtitle">{feedbackHint}</div>
         {feedbackPanel}
         <GuardNotice notice={guardNotice} />
-        <div className="external-actions">
-          <button type="button" className="btn" onClick={goPrevious} disabled={activeIndex === 0}>Previous</button>
+        <div className="external-actions" aria-label={t.study.controlsLabel}>
+          <button type="button" className="btn" onClick={goPrevious} disabled={activeIndex === 0}>{t.common.previous}</button>
           <button type="button" className="btn btn-primary" onClick={continueWarmup}>
-            {activeIndex >= videoIds.length - 1
-              ? isWarmup
-                ? 'Continue study'
-                : experiment.endFormEnabled && experiment.questions.length > 0
-                  ? 'Continue to final questions'
-                  : 'Complete study'
-              : 'Continue'}
+            {continueLabel}
           </button>
         </div>
       </main>
       <aside className="external-sidebar">
-        <section className="external-panel">
-          <div className="shorts-study__eyebrow">{isWarmup ? 'Initial preference phase' : 'Study progress'}</div>
+        <section className="external-panel" aria-label={t.study.detailsLabel}>
+          <div className="shorts-study__eyebrow">{isWarmup ? t.phase.warmupEyebrow : t.phase.progressEyebrow}</div>
           <h2>{experiment.name}</h2>
-          <div className="shorts-code">Code {experiment.code}</div>
           {progress}
         </section>
       </aside>

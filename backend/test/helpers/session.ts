@@ -20,20 +20,22 @@ export async function buildTestAppWith(options: BuildAppOptions): Promise<Fastif
 export interface RegisterBody {
   email: string;
   password: string;
-  handle: string;
-  displayName: string;
   accountType: 'researcher' | 'participant';
+  /** Researchers only (a participant sending them gets a 400). */
+  handle?: string;
+  displayName?: string;
   researcherSignupCode?: string;
 }
 
+/** A valid registration: researchers get a handle and display name, participants credentials only. */
 export function registerBody(overrides: Partial<RegisterBody> = {}): RegisterBody {
   const suffix = randomUUID().replaceAll('-', '').slice(0, 10);
+  const accountType = overrides.accountType ?? 'participant';
   return {
     email: `${suffix}@example.test`,
     password: 'password123',
-    handle: `h_${suffix}`,
-    displayName: `User ${suffix}`,
-    accountType: 'participant',
+    accountType,
+    ...(accountType === 'researcher' ? { handle: `h_${suffix}`, displayName: `User ${suffix}` } : {}),
     ...overrides,
   };
 }

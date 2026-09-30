@@ -20,7 +20,9 @@ for required_file in "${required_files[@]}"; do
 done
 
 # The development PostgreSQL (docker-compose.dev.yml): start it if needed, then
-# apply migrations committed since the last run (a no-op when up to date).
+# apply migrations committed since the last run (a no-op when up to date;
+# scripts/db-deploy.sh explains how to recreate a database from before the
+# 2026-09-29 migration-history reset).
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
   echo "Docker is required for the development database (docker-compose.dev.yml); start Docker and retry." >&2
   exit 1
@@ -30,9 +32,7 @@ if ! compose_output="$(docker compose --project-name yourexperimenthub-dev -f "$
   echo "The development database did not start; inspect it with: docker logs yeh-dev-postgres" >&2
   exit 1
 fi
-if ! npm --prefix "$repo_root/backend" run --silent db:deploy >/dev/null; then
-  echo "Applying migrations to the development database failed (output above). If the database" >&2
-  echo "drifted from backend/prisma/migrations, reset it (deletes its data): cd backend && npx prisma migrate reset" >&2
+if ! bash "$repo_root/scripts/db-deploy.sh"; then
   exit 1
 fi
 
@@ -97,9 +97,13 @@ if [[ "${DEV_EXECUTOR:-0}" == "1" ]]; then
   fi
 fi
 
+# NODE_ENV defaults to production in the backend (fail closed: strong
+# JWT_SECRET required, researcher sign-up closed, Secure cookies). This script
+# is the development launcher, so it says so explicitly (backend/.env from
+# backend/.env.example sets the same value).
 (
   cd "$repo_root/backend"
-  exec node_modules/.bin/tsx watch src/server.ts
+  exec env NODE_ENV="${NODE_ENV:-development}" node_modules/.bin/tsx watch src/server.ts
 ) &
 pids+=("$!")
 names+=("backend")

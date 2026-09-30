@@ -1,4 +1,5 @@
 import type { RefObject } from 'react'
+import { EXPERIMENT_LIMITS } from '../../lib/experimentContract.ts'
 import type { ExperimentPurpose, FeedbackQuestion } from '../../lib/experiments.ts'
 import type { SyntheticPromptKind } from '../../lib/syntheticPrompts.ts'
 import PromptVariableButtons from './PromptVariableButtons.tsx'
@@ -61,6 +62,7 @@ export default function PromptEditorDialog({
               className="input"
               style={{ minHeight: 280 }}
               value={syntheticSystemPrompt}
+              maxLength={EXPERIMENT_LIMITS.syntheticPromptMaxLength}
               onChange={(event) => updateSyntheticPrompt('system', event.currentTarget.value)}
             />
             <PromptVariableButtons
@@ -81,6 +83,7 @@ export default function PromptEditorDialog({
                 className="input"
                 style={{ minHeight: 330 }}
                 value={syntheticChoicePrompt}
+                maxLength={EXPERIMENT_LIMITS.syntheticPromptMaxLength}
                 onChange={(event) => updateSyntheticPrompt('choice', event.currentTarget.value)}
               />
               <PromptVariableButtons
@@ -101,6 +104,7 @@ export default function PromptEditorDialog({
               className="input"
               style={{ minHeight: 320 }}
               value={syntheticDecisionPrompt}
+              maxLength={EXPERIMENT_LIMITS.syntheticPromptMaxLength}
               onChange={(event) => updateSyntheticPrompt('feedback', event.currentTarget.value)}
             />
             <PromptVariableButtons
@@ -121,6 +125,7 @@ export default function PromptEditorDialog({
                 className="input"
                 style={{ minHeight: 300 }}
                 value={syntheticQuestionnairePrompt}
+                maxLength={EXPERIMENT_LIMITS.syntheticPromptMaxLength}
                 onChange={(event) => updateSyntheticPrompt('questionnaire', event.currentTarget.value)}
               />
               <PromptVariableButtons

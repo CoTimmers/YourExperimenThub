@@ -226,9 +226,16 @@ def validate_dataset(value: Any) -> dict[str, Any]:
     return value
 
 
+def validate_tenant_id(value: Any) -> str:
+    """The researcher the work runs for (contract C19); used for per-tenant
+    fairness, never as a Docker option or a label."""
+    return _string(value, "tenantId")
+
+
 def validate_validate_body(body: Any) -> dict[str, Any]:
     _require(isinstance(body, dict), "body must be an object")
     return {
+        "tenantId": validate_tenant_id(body.get("tenantId")),
         "imageTag": validate_optional_image_tag(body.get("imageTag")),
         "baseId": validate_base_id(body.get("baseId")),
         "files": validate_files(body.get("files")),
@@ -240,6 +247,7 @@ def validate_validate_body(body: Any) -> dict[str, Any]:
 def validate_rank_body(body: Any) -> dict[str, Any]:
     _require(isinstance(body, dict), "body must be an object")
     result = {
+        "tenantId": validate_tenant_id(body.get("tenantId")),
         "experimentId": _string(body.get("experimentId"), "experimentId"),
         "projectHash": _string(body.get("projectHash"), "projectHash"),
         "imageTag": validate_optional_image_tag(body.get("imageTag")),
@@ -261,6 +269,7 @@ def validate_rank_body(body: Any) -> dict[str, Any]:
 def validate_environment_body(body: Any, base_packages: Mapping[str, str]) -> dict[str, Any]:
     _require(isinstance(body, dict), "body must be an object")
     return {
+        "tenantId": validate_tenant_id(body.get("tenantId")),
         "baseId": validate_base_id(body.get("baseId")),
         "requirements": validate_requirements(body.get("requirements"), base_packages),
     }

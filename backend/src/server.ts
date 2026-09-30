@@ -1,6 +1,8 @@
 import { buildApp } from './app.js';
 import { config, isTest } from './config.js';
 import { prisma } from './lib/prisma.js';
+import { storage } from './lib/storage.js';
+import { viewCounts } from './modules/videos/view-counts.js';
 import { startResearchVideoEnrichmentWorker } from './modules/research/enrichment.js';
 import { startEnvironmentRefreshWorker } from './modules/research/environments.js';
 import { waitForInvitationDeliveries } from './modules/research/invitations.js';
@@ -37,6 +39,26 @@ const retention = setInterval(() => {
 }, 24 * 3600 * 1000);
 retention.unref();
 
+// Buffered view counters (modules/videos/view-counts.ts): written every
+// VIEW_FLUSH_INTERVAL_MS; the final flush runs in app.close() (onClose hook in
+// videos/routes.ts) once in-flight requests are done.
+if (!isTest) viewCounts.start(config.VIEW_FLUSH_INTERVAL_MS, app.log);
+
+// Upload spool files (`tmp/` in the media store) are deleted by the request
+// that wrote them; a crash or kill mid-upload leaves them behind. Sweep the
+// ones nobody has written to for UPLOAD_TMP_MAX_AGE_HOURS at startup and
+// hourly (idempotent, safe when N replicas share the volume: an upload in
+// progress keeps its file's mtime fresh).
+const sweepUploadTemp = async () => {
+  const removed = await storage.sweep('tmp', config.UPLOAD_TMP_MAX_AGE_HOURS * 3600 * 1000);
+  if (removed > 0) app.log.info({ removed }, 'removed abandoned upload temp files');
+};
+void sweepUploadTemp().catch((err) => app.log.warn({ err }, 'upload temp sweep failed'));
+const uploadTempSweep = setInterval(() => {
+  void sweepUploadTemp().catch((err) => app.log.warn({ err }, 'upload temp sweep failed'));
+}, 3600 * 1000);
+uploadTempSweep.unref();
+
 let shuttingDown = false;
 const shutdown = async (signal: string) => {
   if (shuttingDown) return;
@@ -49,6 +71,10 @@ const shutdown = async (signal: string) => {
   deadline.unref();
   try {
     clearInterval(retention);
+    clearInterval(uploadTempSweep);
+    // The periodic flush stops; app.close() below performs the final one
+    // after the last in-flight view request.
+    viewCounts.stop();
     syntheticRuns?.stop();
     environmentRefresh?.stop();
     // Let an in-flight enrichment batch release or persist its claimed rows

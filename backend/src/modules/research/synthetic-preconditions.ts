@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { syntheticFeedbackTypes, type SyntheticFeedbackType } from './synthetic-prompts.js';
 import { jsonArray } from './shared.js';
+import { YOUTUBE_VIDEO_ID_PATTERN } from './video-ids.js';
 
 // Limits for synthetic participant runs. They are the single source of truth
 // for the experiment schema (save time) and the run start route/runner.
@@ -49,26 +50,32 @@ export function configuredEntries(value: string): string[] {
   return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
+/** The YouTube id a researcher-typed entry names (a bare id or a YouTube URL), or null. */
 export function youtubeId(value: string): string | null {
   const clean = value.split(/[\t,]/, 1)[0]?.trim() ?? '';
-  if (/^[A-Za-z0-9_-]{11}$/.test(clean)) return clean;
+  if (YOUTUBE_VIDEO_ID_PATTERN.test(clean)) return clean;
+  let candidate: string | null = null;
   try {
     const url = new URL(clean);
-    if (url.hostname === 'youtu.be') return url.pathname.split('/').filter(Boolean)[0] ?? null;
-    if (url.hostname.endsWith('youtube.com')) {
-      const queryId = url.searchParams.get('v');
-      if (queryId) return queryId;
+    if (url.hostname === 'youtu.be') {
+      candidate = url.pathname.split('/').filter(Boolean)[0] ?? null;
+    } else if (url.hostname.endsWith('youtube.com')) {
       const parts = url.pathname.split('/').filter(Boolean);
       const marker = parts.findIndex((part) => part === 'shorts' || part === 'embed');
-      return marker >= 0 ? parts[marker + 1] ?? null : null;
+      candidate = url.searchParams.get('v') ?? (marker >= 0 ? parts[marker + 1] ?? null : null);
     }
   } catch {
     return null;
   }
-  return null;
+  return candidate && YOUTUBE_VIDEO_ID_PATTERN.test(candidate) ? candidate : null;
 }
 
-/** Resolves a researcher-typed list of ids/URLs to experiment videos, in list order. */
+/**
+ * Resolves a researcher-typed list (training or warm-up videos: video ids,
+ * YouTube URLs, direct URLs) to experiment video rows, in list order. Rows
+ * carry canonical ids (video-ids.ts): a YouTube URL resolves to the row whose
+ * id is its bare YouTube id; nothing else is rewritten.
+ */
 export function configuredVideos<T extends {
   videoId: string;
   sourceId: string;
@@ -83,7 +90,7 @@ export function configuredVideos<T extends {
     const match = videos.find((video) => {
       if (used.has(video.videoId)) return false;
       if (video.videoId === clean || video.sourceId === clean || video.providerUrl === clean || video.url === clean) return true;
-      return Boolean(id && (video.videoId === `youtube:${id}` || video.sourceId === id));
+      return id !== null && video.videoId === id;
     });
     if (match) {
       used.add(match.videoId);
@@ -153,7 +160,9 @@ export function planSyntheticRun(
     throw new SyntheticRunConfigError('Choose an OpenRouter model for the synthetic participants');
   }
 
-  const parsedPersonas = z.array(PersonaSchema).max(MAX_SYNTHETIC_PERSONAS).safeParse(jsonArray(experiment.syntheticPersonas));
+  // Saved personas passed the experiment schema (unique ids, persona and
+  // total-run limits); this only types the jsonb column.
+  const parsedPersonas = z.array(PersonaSchema).safeParse(jsonArray(experiment.syntheticPersonas));
   if (!parsedPersonas.success) {
     const issue = parsedPersonas.error.issues[0];
     throw new SyntheticRunConfigError(
@@ -163,11 +172,6 @@ export function planSyntheticRun(
   const personas = parsedPersonas.data;
   const totalRuns = totalPersonaRuns(personas);
   if (totalRuns === 0) throw new SyntheticRunConfigError('At least one synthetic persona is required');
-  if (totalRuns > MAX_SYNTHETIC_PERSONA_RUNS) {
-    throw new SyntheticRunConfigError(
-      `Synthetic experiments support at most ${MAX_SYNTHETIC_PERSONA_RUNS} total persona runs (configured: ${totalRuns})`,
-    );
-  }
 
   if (context.playableVideos.length === 0) {
     throw new SyntheticRunConfigError('The experiment has no playable videos');

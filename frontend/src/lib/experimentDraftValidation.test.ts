@@ -15,6 +15,9 @@ import { DEFAULT_SYNTHETIC_PROMPTS } from './syntheticPrompts'
 function draft(overrides: Partial<ExperimentDraftInput> = {}): ExperimentDraftInput {
   return {
     name: 'Recommender Study',
+    participantInstructions: '',
+    datasetName: '',
+    metadata: '',
     experimentPurpose: 'recommender',
     trainingVideoSelection: 'random',
     trainingVideoIds: '',
@@ -258,5 +261,37 @@ describe('validateExperimentDraft', () => {
       expect(validateExperimentDraft(project({ customAlgorithmEnabled: false }), publish)?.message)
         .toBe('Choose at least one baseline or define a custom algorithm.')
     })
+  })
+})
+
+describe('server string limits (every save, drafts included)', () => {
+  const draftSave = { publish: false }
+
+  it('points to the step of the first field longer than the server accepts', () => {
+    const cases: Array<[Partial<ExperimentDraftInput>, number, string]> = [
+      [{ participantInstructions: 'x'.repeat(EXPERIMENT_LIMITS.participantInstructionsMaxLength + 1) }, 0, 'participant instructions'],
+      [{ datasetName: 'd'.repeat(EXPERIMENT_LIMITS.datasetNameMaxLength + 1) }, 1, 'dataset name'],
+      [{ metadata: 'm'.repeat(EXPERIMENT_LIMITS.importedMetadataMaxLength + 1) }, 1, 'metadata'],
+      [{ customAlgorithmEnabled: true, customAlgorithmName: 'n'.repeat(EXPERIMENT_LIMITS.customAlgorithmNameMaxLength + 1), customAlgorithmCode: DEFAULT_ALGORITHM_PYTHON }, 2, 'algorithm name'],
+      [{ preFilteringEnabled: true, customPreFilterEnabled: true, customPreFilterName: 'f'.repeat(EXPERIMENT_LIMITS.customFilterNameMaxLength + 1) }, 2, 'pre-filter name'],
+      [{ openRouterModel: 'o'.repeat(EXPERIMENT_LIMITS.openRouterModelMaxLength + 1) }, 3, 'model ID'],
+      [{ warmupEnabled: true, warmupVideoIds: 'w'.repeat(EXPERIMENT_LIMITS.warmupVideoIdsMaxLength + 1) }, 4, 'warm-up'],
+      [{ endFormEnabled: true, questions: [{ id: 'q1', text: 'q'.repeat(EXPERIMENT_LIMITS.questionTextMaxLength + 1), type: 'text' }] }, 4, 'questionnaire question'],
+    ]
+    for (const [overrides, step, label] of cases) {
+      const issue = validateExperimentDraft(draft(overrides), draftSave)
+      expect(issue?.step, label).toBe(step)
+      expect(issue?.message, label).toContain(label)
+      expect(issue?.message, label).toContain('at most')
+    }
+  })
+
+  it('opens the prompt editor for an oversized prompt and ignores fields the save does not send', () => {
+    const prompt = validateExperimentDraft(draft({ syntheticChoicePrompt: 'p'.repeat(EXPERIMENT_LIMITS.syntheticPromptMaxLength + 1) }), draftSave)
+    expect(prompt).toMatchObject({ step: 3, openPromptEditor: true })
+    // A disabled custom algorithm or warm-up is not saved, so its text cannot fail the save.
+    expect(validateExperimentDraft(draft({ customAlgorithmEnabled: false, customAlgorithmName: 'n'.repeat(500) }), draftSave)).toBeNull()
+    expect(validateExperimentDraft(draft({ warmupEnabled: false, warmupVideoIds: 'w'.repeat(EXPERIMENT_LIMITS.warmupVideoIdsMaxLength + 5) }), draftSave)).toBeNull()
+    expect(validateExperimentDraft(draft({ participantInstructions: 'x'.repeat(EXPERIMENT_LIMITS.participantInstructionsMaxLength) }), draftSave)).toBeNull()
   })
 })

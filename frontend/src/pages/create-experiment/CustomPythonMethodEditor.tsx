@@ -13,6 +13,7 @@ import {
   filterVariablesForStage,
   sampleFilterRows,
 } from '../../lib/filterConfiguration.ts'
+import { EXPERIMENT_LIMITS } from '../../lib/experimentContract.ts'
 import {
   MAX_PYTHON_FILTER_LENGTH,
   validatePythonMethodStructure,
@@ -128,6 +129,7 @@ export default function CustomPythonMethodEditor({
             id={`custom-${stage}-method-name`}
             className="input"
             value={name}
+            maxLength={stage === 'algorithm' ? EXPERIMENT_LIMITS.customAlgorithmNameMaxLength : EXPERIMENT_LIMITS.customFilterNameMaxLength}
             onChange={(event) => onNameChange(event.currentTarget.value)}
             placeholder={stage === 'pre' ? 'my-candidate-rule' : stage === 'post' ? 'my-ranking-formula' : 'my-python-ranker'}
           />

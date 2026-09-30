@@ -1,4 +1,4 @@
-import type { PublishedAlgorithmDetail } from '../../api/types.ts'
+import type { PublishedAlgorithmSnapshot } from '../../api/types.ts'
 import {
   FEEDBACK_OPTIONS,
   countNonEmptyLines,
@@ -28,7 +28,7 @@ interface ReviewStepProps {
   filterMethodCount: number
   preFilterCount: number
   postFilterCount: number
-  publishedAlgorithms: PublishedAlgorithmDetail[]
+  publishedAlgorithms: PublishedAlgorithmSnapshot[]
   /** "name — quick function" or "name — Python project (…)"; null without a researcher-defined arm. */
   customAlgorithmSummary: string | null
   participantMode: ParticipantMode

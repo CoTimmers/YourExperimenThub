@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import {
   getPublishedAlgorithm,
-  getPublishedAlgorithms,
+  listAllPublishedAlgorithms,
   publishResearchAlgorithm,
   unpublishResearchAlgorithm,
   validateResearchPythonFilter,
   type ResearchPythonFilterSample,
 } from '../../api/endpoints.ts'
-import type { PublishedAlgorithmDetail, PublishedAlgorithmSummary } from '../../api/types.ts'
+import type { PublishedAlgorithmDetail, PublishedAlgorithmSnapshot, PublishedAlgorithmSummary } from '../../api/types.ts'
+import { publishedAlgorithmSnapshot } from '../../lib/experiments/algorithms.ts'
 import { sampleAlgorithmRows } from '../../lib/algorithmConfiguration.ts'
 import { validatePythonMethodStructure } from '../../lib/pythonFilter.ts'
 
@@ -47,7 +48,7 @@ export function usePublishedAlgorithmCatalog({
   customAlgorithmCode,
   onAdoptAlgorithm,
 }: {
-  setPublishedAlgorithms: Dispatch<SetStateAction<PublishedAlgorithmDetail[]>>
+  setPublishedAlgorithms: Dispatch<SetStateAction<PublishedAlgorithmSnapshot[]>>
   customAlgorithmEnabled: boolean
   customAlgorithmName: string
   customAlgorithmCode: string
@@ -69,9 +70,9 @@ export function usePublishedAlgorithmCatalog({
     let cancelled = false
     setCatalogLoading(true)
     setCatalogError(null)
-    getPublishedAlgorithms()
-      .then((page) => {
-        if (!cancelled) setAlgorithmCatalog(page.items)
+    listAllPublishedAlgorithms()
+      .then((items) => {
+        if (!cancelled) setAlgorithmCatalog(items)
       })
       .catch((loadError: unknown) => {
         if (!cancelled) setCatalogError(loadError instanceof Error ? loadError.message : 'Could not load published algorithms.')
@@ -100,14 +101,14 @@ export function usePublishedAlgorithmCatalog({
 
   async function togglePublishedAlgorithm(summary: PublishedAlgorithmSummary, checked: boolean) {
     if (!checked) {
-      setPublishedAlgorithms((current) => current.filter((algorithm) => algorithm.id !== summary.id))
+      setPublishedAlgorithms((current) => current.filter((algorithm) => algorithm.publicationId !== summary.id))
       return
     }
     const detail = await inspectPublishedAlgorithm(summary)
     if (!detail) return
     setPublishedAlgorithms((current) => [
-      ...current.filter((algorithm) => algorithm.id !== detail.id),
-      detail,
+      ...current.filter((algorithm) => algorithm.publicationId !== detail.id),
+      publishedAlgorithmSnapshot(detail),
     ])
   }
 
@@ -148,8 +149,8 @@ export function usePublishedAlgorithmCatalog({
       setCatalogDetails((current) => ({ ...current, [published.id]: published }))
       setAlgorithmCatalog((current) => [published, ...current.filter((algorithm) => algorithm.id !== published.id)])
       setPublishedAlgorithms((current) => [
-        ...current.filter((algorithm) => algorithm.id !== published.id),
-        published,
+        ...current.filter((algorithm) => algorithm.publicationId !== published.id),
+        publishedAlgorithmSnapshot(published),
       ])
       setPublishFamilyId(published.id)
       setPublishAcknowledged(false)
@@ -180,8 +181,7 @@ export function usePublishedAlgorithmCatalog({
     setCatalogError(null)
     try {
       await unpublishResearchAlgorithm(summary.id)
-      const page = await getPublishedAlgorithms()
-      setAlgorithmCatalog(page.items)
+      setAlgorithmCatalog(await listAllPublishedAlgorithms())
       setCatalogExpandedId('')
       setCatalogMessage(`${summary.name} was removed from the catalog. Existing experiment snapshots remain runnable.`)
     } catch (removeError) {

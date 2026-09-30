@@ -1,29 +1,51 @@
-import {
-  ALGORITHM_ASSIGNMENT_SOURCES,
-  type AlgorithmAssignmentMode,
-  type AlgorithmAssignmentSource,
-} from '../experimentContract.ts'
+import type { AlgorithmAssignmentMode } from '../experimentContract.ts'
 import { findColumn, hasAnyHeader, parseCsv } from './csv.ts'
+import type { PublishedAlgorithmDetail, PublishedAlgorithmSnapshot } from '../../api/types.ts'
 import type { ExperimentDraft, ExperimentUserRow } from './types.ts'
-
-const ASSIGNMENT_SOURCES = new Set<string>(ALGORITHM_ASSIGNMENT_SOURCES)
-
-export function isAssignmentSource(value: unknown): value is AlgorithmAssignmentSource {
-  return typeof value === 'string' && ASSIGNMENT_SOURCES.has(value)
-}
 
 export function publishedAlgorithmArmId(publicationId: string): string {
   return `published:${publicationId}`
 }
 
+/** The snapshot an experiment pins for a catalog version (the server re-resolves it on save). */
+export function publishedAlgorithmSnapshot(detail: PublishedAlgorithmDetail): PublishedAlgorithmSnapshot {
+  return {
+    publicationId: detail.id,
+    name: detail.name,
+    version: detail.version,
+    authorDisplayName: detail.authorDisplayName,
+    description: detail.description,
+    source: detail.source,
+    contractVersion: 'candidate-context-v1',
+    checksum: detail.checksum,
+  }
+}
+
 export function experimentAlgorithmIds(
   experiment: Pick<ExperimentDraft, 'algorithms' | 'publishedAlgorithms' | 'customAlgorithmName'>,
 ): string[] {
-  const publishedIds = (experiment.publishedAlgorithms ?? []).map((algorithm) => publishedAlgorithmArmId(algorithm.id))
+  const publishedIds = (experiment.publishedAlgorithms ?? []).map((algorithm) => publishedAlgorithmArmId(algorithm.publicationId))
   const ids = [...experiment.algorithms, ...publishedIds, experiment.customAlgorithmName.trim()].map((id) => id.trim()).filter(Boolean)
   const unique = new Map<string, string>()
   for (const id of ids) unique.set(id.toLowerCase(), id)
   return Array.from(unique.values()).length > 0 ? Array.from(unique.values()) : ['popularity']
+}
+
+/**
+ * The arms the server assigns and ranks with, in configuration order (built-in
+ * ids, catalog snapshots, the researcher-defined arm); no placeholder when none
+ * is configured. Training studies have the single `data-collection` arm.
+ */
+export function configuredArmIds(
+  experiment: Pick<ExperimentDraft, 'experimentPurpose' | 'algorithms' | 'publishedAlgorithms' | 'customAlgorithmName'>,
+): string[] {
+  if (experiment.experimentPurpose === 'training') return ['data-collection']
+  const ids = [
+    ...experiment.algorithms,
+    ...(experiment.publishedAlgorithms ?? []).map((algorithm) => publishedAlgorithmArmId(algorithm.publicationId)),
+    experiment.customAlgorithmName,
+  ].map((id) => id.trim()).filter(Boolean)
+  return Array.from(new Set(ids))
 }
 
 export function effectiveAlgorithmAssignmentMode(

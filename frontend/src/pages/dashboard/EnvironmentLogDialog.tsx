@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getResearchEnvironment, type ResearchEnvironment } from '../../api/endpoints.ts'
 import { ENVIRONMENT_STATUS_LABELS, formatBytes } from '../../lib/environments.ts'
 import { useModalFocus } from '../../lib/modalFocus.ts'
+import { usePolling } from '../../lib/polling.ts'
 
 const LOG_POLL_MS = 2_000
 
@@ -20,7 +21,6 @@ export default function EnvironmentLogDialog({ environment, onClose, onUpdated }
   const [log, setLog] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [refreshTick, setRefreshTick] = useState(0)
   const onUpdatedRef = useRef(onUpdated)
   const environmentId = environment.id
 
@@ -28,33 +28,23 @@ export default function EnvironmentLogDialog({ environment, onClose, onUpdated }
     onUpdatedRef.current = onUpdated
   }, [onUpdated])
 
-  useEffect(() => {
-    let cancelled = false
-    let timer: number | undefined
-    const controller = new AbortController()
-    getResearchEnvironment(environmentId, { signal: controller.signal })
-      .then((detail) => {
-        if (cancelled) return
-        setCurrent(detail.environment)
-        setLog(typeof detail.log === 'string' ? detail.log : '')
-        setError(null)
-        onUpdatedRef.current(detail.environment)
-        if (detail.environment.status === 'building') {
-          timer = window.setTimeout(() => setRefreshTick((value) => value + 1), LOG_POLL_MS)
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load the build log.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [environmentId, refreshTick])
+  // Refreshed while the build runs (sequential, paused in a hidden tab, backing off after failures).
+  usePolling(true, environmentId, {
+    intervalMs: LOG_POLL_MS,
+    run: (signal) => getResearchEnvironment(environmentId, { signal }),
+    onResult: (detail) => {
+      setCurrent(detail.environment)
+      setLog(typeof detail.log === 'string' ? detail.log : '')
+      setError(null)
+      setLoading(false)
+      onUpdatedRef.current(detail.environment)
+      return detail.environment.status === 'building'
+    },
+    onError: (reason) => {
+      setError(reason instanceof Error ? reason.message : 'Could not load the build log.')
+      setLoading(false)
+    },
+  })
 
   const building = current.status === 'building'
 

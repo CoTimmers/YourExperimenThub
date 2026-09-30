@@ -1,12 +1,13 @@
 import type { Dispatch, SetStateAction } from 'react'
-import type { PublishedAlgorithmDetail } from '../../api/types.ts'
+import type { PublishedAlgorithmSnapshot } from '../../api/types.ts'
 import { ALGORITHM_CONTEXT_VARIABLES, ALGORITHM_VARIABLES } from '../../lib/algorithmConfiguration.ts'
 import type { PublishedAlgorithmCatalogState } from './usePublishedAlgorithmCatalog.ts'
+import TruncatedListNotice from '../../components/TruncatedListNotice.tsx'
 
 interface PublishedAlgorithmCatalogProps {
   algorithms: string[]
-  publishedAlgorithms: PublishedAlgorithmDetail[]
-  setPublishedAlgorithms: Dispatch<SetStateAction<PublishedAlgorithmDetail[]>>
+  publishedAlgorithms: PublishedAlgorithmSnapshot[]
+  setPublishedAlgorithms: Dispatch<SetStateAction<PublishedAlgorithmSnapshot[]>>
   catalog: PublishedAlgorithmCatalogState
 }
 
@@ -39,11 +40,12 @@ export default function PublishedAlgorithmCatalog({
         {catalogLoading && <span role="status">Loading catalog…</span>}
       </div>
       {catalogError && <div className="form-error" role="alert">{catalogError}</div>}
+      <TruncatedListNotice list={algorithmCatalog} what="published algorithms" />
       {!catalogLoading && algorithmCatalog.length === 0 && !catalogError && (
         <p className="muted">No researcher algorithms have been published yet.</p>
       )}
       {algorithmCatalog.map((summary) => {
-        const selectedIndex = publishedAlgorithms.findIndex((algorithm) => algorithm.id === summary.id)
+        const selectedIndex = publishedAlgorithms.findIndex((algorithm) => algorithm.publicationId === summary.id)
         const selectedSnapshot = selectedIndex >= 0 ? publishedAlgorithms[selectedIndex] : undefined
         const detail = catalogDetails[summary.id]
         const expanded = catalogExpandedId === summary.id
@@ -131,14 +133,14 @@ export default function PublishedAlgorithmCatalog({
         )
       })}
       {publishedAlgorithms
-        .filter((snapshot) => !algorithmCatalog.some((summary) => summary.id === snapshot.id))
+        .filter((snapshot) => !algorithmCatalog.some((summary) => summary.id === snapshot.publicationId))
         .map((snapshot) => (
-          <article className="builder-catalog__item" key={`pinned:${snapshot.id}:${snapshot.version}`}>
+          <article className="builder-catalog__item" key={`pinned:${snapshot.publicationId}:${snapshot.version}`}>
             <label className="builder-option">
               <input
                 type="checkbox"
                 checked
-                onChange={() => setPublishedAlgorithms((current) => current.filter((algorithm) => algorithm.id !== snapshot.id))}
+                onChange={() => setPublishedAlgorithms((current) => current.filter((algorithm) => algorithm.publicationId !== snapshot.publicationId))}
               />
               <span>
                 <strong>{snapshot.name} <span className="builder-filter-order">#{algorithms.length + publishedAlgorithms.indexOf(snapshot) + 1}</span></strong>

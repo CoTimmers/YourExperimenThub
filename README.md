@@ -24,13 +24,17 @@ development and tests, a Docker Compose stack in production.
 - **Accounts & channels** — email/password auth (bcrypt 12), short-lived JWT
   access tokens kept in browser memory + rotating, revocable refresh tokens in
   an HttpOnly cookie (sessions synchronized across tabs); researcher sign-up
-  can be open, gated by an access code, or closed; every user owns a channel
-  (@handle, display name, description, avatar, subscriber count).
-- **Videos** — mp4/webm uploads (streamed, size + magic-byte checked,
-  per-user quota), ffmpeg thumbnail + duration extraction, HTTP Range
-  streaming, deduplicated view counting, like/dislike, public / unlisted /
-  private visibility enforced everywhere (feeds, search, streams, thumbs),
-  owner Studio for edit/delete.
+  can be open, gated by an access code, or closed; every researcher owns a
+  channel (@handle, display name, description, avatar, subscriber count).
+  Participants get a generated `participant_…` handle and the neutral name
+  "Participant" and have no public channel, so a study id never becomes a
+  public identity.
+- **Videos** — mp4/webm uploads by researcher accounts (streamed, size +
+  magic-byte checked, per-user quota, platform-wide cap and free-disk floor),
+  ffmpeg thumbnail + duration extraction, HTTP Range streaming, deduplicated
+  and batched view counting, like/dislike, public / unlisted / private
+  visibility enforced everywhere (feeds, search, streams, thumbs), owner
+  Studio for edit/delete.
 - **Comments** — one level of replies, comment likes, edit/delete (author or
   video owner), Top/Newest sort.
 - **Experiment builder** — researcher/participant entry point, private
@@ -45,7 +49,7 @@ development and tests, a Docker Compose stack in production.
   pandas / scipy / scikit-learn, and the researcher's own pinned packages,
   executed in gVisor sandboxes with a validation console (stage, traceback,
   captured output, ranking preview), per-researcher environments and quotas.
-- **YouTube-like participant surface** — paginated home feed (recommended/latest/popular), search across title /
+- **YouTube-like participant surface** — paginated home feed (recommended/latest/popular), search (terms with a word of 3+ letters or digits) across title /
   tags / description / channel with relevance/date/views sort, related
   videos, and an optional Python recommender service for recommended feeds.
 - **Subscriptions & library** — subscribe/unsubscribe, subscriptions feed,
@@ -96,8 +100,11 @@ The setup script installs locked Node dependencies, creates
 environment template, starts the development PostgreSQL
 ([docker-compose.dev.yml](docker-compose.dev.yml): container
 `yeh-dev-postgres`, `127.0.0.1:55432`, data in the `yeh-dev-pgdata` volume),
-applies the migrations, and optionally seeds demo data. The development script
-makes sure that database is running and migrated, then starts the recommender
+applies the migrations, and optionally seeds demo data (a database created
+before the 2026-09-29 migration-history reset is refused with the command that
+recreates it, see [CONTRIBUTING.md](CONTRIBUTING.md#database-migrations)). The
+development script makes sure that database is running and migrated, then
+starts the recommender
 on port 7010 (bound to `127.0.0.1` — it executes researcher Python and has no
 container around it in development), API on port 3001, and web app on port
 5173; press Ctrl+C once to stop all three (the database container keeps
@@ -248,8 +255,8 @@ replicas + PostgreSQL + the sandboxed Python recommender.
 printf 'JWT_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGNUP_CODE=%s\n' \
   "$(openssl rand -hex 48)" "$(openssl rand -hex 32)" "$(openssl rand -hex 12)" > .env
 
-# 2. Build and start. A one-shot migration service applies the committed
-#    Postgres migrations before any API replica starts.
+# 2. Build and start. A one-shot migration service (same image as the API)
+#    applies the committed Postgres migrations before any API replica starts.
 docker compose up -d --build
 
 # 3. Open http://localhost:8080 — then verify the user and research journeys
@@ -260,8 +267,9 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 ```
 
 Every knob (cookie security, invitation TTL, trusted upstream proxies,
-recommender budgets, Python-project executor, container memory) is documented
-in [.env.example](.env.example).
+upload and media limits, database pool and PostgreSQL settings, recommender
+budgets, Python-project executor, container memory) is documented in
+[.env.example](.env.example).
 
 **Python projects (optional).** They need gVisor on the host and the executor
 overlay:
@@ -285,9 +293,29 @@ Operational notes:
   against the committed `backend/prisma/migrations/` (the same history
   development and CI use) and refuses to start without one;
   `docker compose run --rm migrate prisma migrate status` inspects a database.
+  The history was reset on 2026-09-29 to a single `init` migration: a stack
+  whose `pgdata` volume was created before that must be recreated with
+  `docker compose down -v` (deletes the database **and** the `media` volume).
   Adding a migration: [CONTRIBUTING.md](CONTRIBUTING.md#database-migrations);
   CI fails when `backend/prisma/schema.prisma` has changes no migration covers
   (`npm --prefix backend run db:check`).
+- **Fail-closed configuration** — the API treats an unset `NODE_ENV` as
+  `production`: it refuses to start without a strong `JWT_SECRET` (≥ 32
+  characters), keeps researcher sign-up closed and hides error details. Only
+  an explicit `NODE_ENV=development` (backend/.env, `scripts/dev.sh`) or `test`
+  accepts the development secret.
+- **Media storage** — uploads are for researcher accounts
+  (`ALLOW_PARTICIPANT_UPLOADS=true` opens them to participants). Besides the
+  per-user quota (`USER_QUOTA_MB`), all stored media together may not exceed
+  `MEDIA_TOTAL_MAX_GB` (default 50) and an upload may not leave less than
+  `MEDIA_MIN_FREE_GB` (default 5) free on the media volume, which shares the
+  disk with PostgreSQL on a single host; both answer `507 STORAGE_FULL`.
+  Spool files abandoned by a crash are swept after `UPLOAD_TMP_MAX_AGE_HOURS`.
+- **Database sizing** — each API replica opens at most `DATABASE_POOL_SIZE`
+  (default 10) connections; keep replicas × pool size + 5 below
+  `POSTGRES_MAX_CONNECTIONS` (default 100). The `postgres` service runs with
+  explicit settings (`POSTGRES_SHARED_BUFFERS`, `POSTGRES_WORK_MEM`, … in
+  `.env.example`) instead of the image defaults.
 - **Sessions over HTTPS** — the refresh cookie is `Secure` by default
   (`COOKIE_SECURE=true`). Browsers accept it on `http://localhost`; any other
   plain-HTTP deployment must terminate TLS in front of nginx (recommended) or
@@ -308,7 +336,7 @@ Operational notes:
   (synthetic runs, enrichment, invitation delivery) coordinates through the
   database and is safe with several replicas; keep
   `RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT` × replicas within the
-  recommender's `MAX_CONCURRENT_REQUESTS`.
+  recommender's `MAX_CONCURRENT_RESEARCH_REQUESTS`.
 - **Health** — liveness `GET /api/v1/healthz`, readiness `GET /api/v1/readyz`
   (DB + writable media + ffmpeg + the configured recommender's `/readyz`).
   Compose gates frontend on API health, API on the one-shot migration and
@@ -357,7 +385,7 @@ Base path `/api/v1` — full contract with shapes and conventions in
 | Media | `GET /media/videos/:id/stream` (Range/206) · `GET /media/videos/:id/thumb` |
 | Comments | `GET /videos/:id/comments` · `GET /comments/:id/replies` · `POST /videos/:id/comments` · `PATCH /comments/:id` · `DELETE /comments/:id` · `PUT /comments/:id/like` |
 | Subscriptions & library | `PUT /subscriptions/:handle` · `GET /subscriptions` · `GET /subscriptions/feed` · `GET /history` · `DELETE /history` |
-| Research | `GET /research/capabilities` · experiments (`mine`, `database` GET/PUT, PATCH, DELETE, `videos/enrich`) · participants (`code/:code`, `assignment`, `rank`, `interactions`, `questionnaire-responses`) · invitations (`send`, list, `accept`) · synthetic runs and activity · published algorithms · shared datasets |
+| Research | `GET /research/capabilities` · experiments (`mine`, `database` GET/PUT, `tables/:table`, `export`, PATCH, DELETE, `videos/enrich`) · participants (`code/:code`, `assignment`, `progress`, `rank`, `interactions`, `questionnaire-responses`) · invitations (`send`, list, `accept`) · synthetic runs and activity · published algorithms · shared datasets (researchers only: summary, tables, export) |
 | Health | `GET /healthz` · `GET /readyz` |
 
 Conventions: JSON error envelope `{ error: { code, message } }`; cursor

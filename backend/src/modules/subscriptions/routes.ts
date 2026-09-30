@@ -2,11 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import { clampLimit, cursorDate, decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import { mutationLimit } from '../../lib/rate-limits.js';
 import { HandleParamsSchema, ListQuerySchema } from '../../lib/schemas.js';
-import { CARD_OWNER_SELECT } from '../../lib/videos.js';
+import { CARD_OWNER_SELECT, PUBLIC_CHANNEL_ACCOUNT } from '../../lib/videos.js';
 import { toVideoCard } from '../videos/serialize.js';
 
 const SubscribeSchema = z.object({ subscribed: z.boolean() });
@@ -20,8 +21,9 @@ export default async function subscriptionRoutes(app: FastifyInstance) {
     const { subscribed: wanted } = SubscribeSchema.parse(req.body);
     const me = req.user!.id;
 
-    const target = await prisma.user.findUnique({
-      where: { handle },
+    // Participant accounts have no channel to subscribe to.
+    const target = await prisma.user.findFirst({
+      where: { handle, ...PUBLIC_CHANNEL_ACCOUNT },
       select: { id: true, subscriberCount: true },
     });
     if (!target) throw notFound('Channel not found');
@@ -44,7 +46,7 @@ export default async function subscriptionRoutes(app: FastifyInstance) {
             data: { subscriberCount: { increment: 1 } },
             select: { subscriberCount: true },
           });
-        });
+        }, SHORT_TRANSACTION);
       } catch (err) {
         // Unique violation → concurrent duplicate subscribe: the other request
         // won; treat as already-subscribed, counter untouched.
@@ -63,12 +65,13 @@ export default async function subscriptionRoutes(app: FastifyInstance) {
         data: { subscriberCount: { decrement: 1 } },
         select: { subscriberCount: true },
       });
-    });
+    }, SHORT_TRANSACTION);
     return { subscribed: false, subscriberCount: updated?.subscriberCount ?? target.subscriberCount };
   });
 
   // Channels I subscribe to, newest subscription first: (createdAt, channelId)
-  // desc keyset over the Subscription rows themselves.
+  // desc keyset over the Subscription rows themselves. Only researcher channels
+  // can be subscribed to (PUT above).
   app.get('/subscriptions', { preHandler: [app.authenticate] }, async (req) => {
     const query = ListQuerySchema.parse(req.query);
     const limit = clampLimit(query.limit);

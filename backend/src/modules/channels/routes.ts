@@ -7,7 +7,7 @@ import { toPublicChannel } from '../../lib/serialize.js';
 import { clampLimit, cursorDate, decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import { mutationLimit } from '../../lib/rate-limits.js';
 import { HandleParamsSchema, ListQuerySchema } from '../../lib/schemas.js';
-import { CARD_OWNER_SELECT } from '../../lib/videos.js';
+import { CARD_OWNER_SELECT, PUBLIC_CHANNEL_ACCOUNT } from '../../lib/videos.js';
 import { toVideoCard } from '../videos/serialize.js';
 
 type ChannelUser = Pick<
@@ -34,7 +34,7 @@ const UpdateChannelSchema = z.object({
 export default async function channelRoutes(app: FastifyInstance) {
   app.get('/channels/:handle', { preHandler: [app.optionalAuth] }, async (req) => {
     const { handle } = HandleParamsSchema.parse(req.params);
-    const user = await prisma.user.findUnique({ where: { handle } });
+    const user = await prisma.user.findFirst({ where: { handle, ...PUBLIC_CHANNEL_ACCOUNT } });
     if (!user) throw notFound('Channel not found');
     const [videoCount, sub] = await Promise.all([
       prisma.video.count({ where: { ownerId: user.id, visibility: 'public' } }),
@@ -51,7 +51,7 @@ export default async function channelRoutes(app: FastifyInstance) {
   app.get('/channels/:handle/videos', { preHandler: [app.optionalAuth] }, async (req) => {
     const { handle } = HandleParamsSchema.parse(req.params);
     const query = ListQuerySchema.parse(req.query);
-    const channel = await prisma.user.findUnique({ where: { handle }, select: { id: true } });
+    const channel = await prisma.user.findFirst({ where: { handle, ...PUBLIC_CHANNEL_ACCOUNT }, select: { id: true } });
     if (!channel) throw notFound('Channel not found');
 
     const limit = clampLimit(query.limit);

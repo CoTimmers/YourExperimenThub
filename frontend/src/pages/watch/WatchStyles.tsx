@@ -34,6 +34,8 @@ const css = `
 .watch-desc__meta{font-weight:500;margin-bottom:6px;}
 .watch-desc__tag{position:relative;z-index:1;color:var(--link);margin-left:8px;}
 .watch-desc__tag:hover{text-decoration:underline;}
+.watch-desc__tag--plain{color:var(--text-2);}
+.watch-desc__tag--plain:hover{text-decoration:none;}
 .watch-desc__text{white-space:pre-wrap;overflow-wrap:anywhere;}
 .watch-desc__text--clamped{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
 .watch-desc__toggle{display:block;margin-top:8px;font-weight:500;color:var(--text);}

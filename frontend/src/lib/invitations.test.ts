@@ -10,22 +10,18 @@ import {
 const TOKEN = 'A'.repeat(43)
 
 describe('extractInvitationToken', () => {
-  it('prefers the URL fragment (contract C4)', () => {
-    expect(extractInvitationToken({ hash: `#${TOKEN}` })).toBe(TOKEN)
-    expect(extractInvitationToken({ hash: `#token=${TOKEN}` })).toBe(TOKEN)
-    expect(extractInvitationToken({ hash: `#${TOKEN}`, pathToken: 'B'.repeat(43) })).toBe(TOKEN)
+  it('reads the token from the URL fragment only (contract C4)', () => {
+    expect(extractInvitationToken(`#${TOKEN}`)).toBe(TOKEN)
+    expect(extractInvitationToken(`#token=${TOKEN}`)).toBe(TOKEN)
+    expect(extractInvitationToken(`#${encodeURIComponent(TOKEN)}`)).toBe(TOKEN)
   })
 
-  it('accepts the legacy path segment when there is no fragment', () => {
-    expect(extractInvitationToken({ hash: '', pathToken: TOKEN })).toBe(TOKEN)
-    expect(extractInvitationToken({ pathToken: encodeURIComponent(TOKEN) })).toBe(TOKEN)
-  })
-
-  it('rejects malformed or implausible tokens', () => {
-    expect(extractInvitationToken({ hash: '#short' })).toBeNull()
-    expect(extractInvitationToken({ hash: '#<script>alert(1)</script>' + 'x'.repeat(30) })).toBeNull()
-    expect(extractInvitationToken({ hash: `#${'A'.repeat(201)}` })).toBeNull()
-    expect(extractInvitationToken({})).toBeNull()
+  it('rejects malformed, implausible or missing tokens', () => {
+    expect(extractInvitationToken('#short')).toBeNull()
+    expect(extractInvitationToken('#<script>alert(1)</script>' + 'x'.repeat(30))).toBeNull()
+    expect(extractInvitationToken(`#${'A'.repeat(201)}`)).toBeNull()
+    expect(extractInvitationToken('')).toBeNull()
+    expect(extractInvitationToken(undefined)).toBeNull()
   })
 })
 

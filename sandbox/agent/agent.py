@@ -17,9 +17,13 @@ line on stdin, one response object per line on stdout. Ops, in lifecycle order:
       candidates). Success carries ``scores``.
   {"op": "ping"}
 
-Every response: {"ok": bool, "op", "stage", "durationMs", "output"} plus
-``error`` ({"type", "message", "traceback", "location"}) on failure. ``output``
-is the project's print()/stderr text, capped at 16 KB per call.
+Every request carries a random ``nonce`` that the response echoes, binding
+each reply to its request. Every response: {"ok": bool, "op", "stage",
+"nonce", "durationMs", "output"} plus ``error`` ({"type", "message",
+"traceback", "location"}) on failure. ``output`` is the project's
+print()/stderr text, capped at 16 KB per call. The agent writes exactly one
+line per request and nothing else; the executor kills a sandbox that writes
+to the protocol channel while no request is in flight.
 
 Trust model: researcher code runs in THIS process, so nothing here is a
 security boundary — the container is. The agent only (1) keeps the protocol
@@ -47,7 +51,8 @@ import time
 import traceback
 from typing import Any
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
+MAX_NONCE_CHARS = 64
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_CHARS = 16 * 1024
 MAX_ERROR_CHARS = 2_000
@@ -323,6 +328,9 @@ class Agent:
         op = message.get("op")
         started = time.monotonic()
         response: dict[str, Any] = {"ok": True, "op": op if isinstance(op, str) else None}
+        nonce = message.get("nonce")
+        if isinstance(nonce, str) and len(nonce) <= MAX_NONCE_CHARS:
+            response["nonce"] = nonce
         original_streams = (sys.stdout, sys.stderr)
         sys.stdout = sys.stderr = self.capture
         try:

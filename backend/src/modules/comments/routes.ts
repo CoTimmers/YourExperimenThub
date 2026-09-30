@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
 import { badRequest, forbidden, notFound } from '../../lib/errors.js';
 import {
@@ -164,7 +165,7 @@ export default async function commentRoutes(app: FastifyInstance) {
         }
         await tx.video.update({ where: { id }, data: { commentCount: { increment: 1 } } });
         return c;
-      });
+      }, SHORT_TRANSACTION);
       return reply.status(201).send({ comment: toComment(created, false) });
     },
   );
@@ -222,7 +223,7 @@ export default async function commentRoutes(app: FastifyInstance) {
               SET "commentCount" = (SELECT COUNT(*) FROM "Comment" WHERE "videoId" = ${comment.videoId})
               WHERE "id" = ${comment.videoId}
             `;
-          });
+          }, SHORT_TRANSACTION);
         } else {
           await prisma.$transaction([
             prisma.comment.delete({ where: { id } }),
@@ -272,7 +273,7 @@ export default async function commentRoutes(app: FastifyInstance) {
         const deleted = await tx.commentLike.deleteMany({ where: { userId, commentId: id } });
         if (deleted.count === 0) return null; // was not liked — nothing to decrement
         return tx.comment.update({ where: { id }, data: { likeCount: { decrement: 1 } } });
-      });
+      }, SHORT_TRANSACTION);
       if (updated) likeCount = updated.likeCount;
     }
     return { myLike: liked, likeCount };

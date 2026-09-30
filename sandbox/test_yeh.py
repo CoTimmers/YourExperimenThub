@@ -184,12 +184,23 @@ class PipelineParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         path = os.path.join(SANDBOX_DIR, "..", "recommender", "research_pipeline.py")
+        recommender_dir = os.path.dirname(os.path.abspath(path))
+        if recommender_dir not in sys.path:
+            sys.path.insert(0, recommender_dir)  # research_pipeline imports sandbox_pool
         spec = importlib.util.spec_from_file_location("research_pipeline", path)
         module = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
         sys.modules["research_pipeline"] = module  # dataclasses resolve the module by name
         spec.loader.exec_module(module)
         cls.pipeline = module
+
+    def rank(self, request: dict[str, Any]) -> dict[str, Any]:
+        """The pipeline's ranking for ``request``: its interactions travel as
+        an uncached dataset (the recommender's dataset protocol)."""
+        payload = {key: value for key, value in request.items() if key != "interactions"}
+        payload.update({"tenantId": "parity-tenant", "datasetKey": "parity", "datasetInteractions": request["interactions"],
+                        "datasetPartial": True, "ownInteractions": []})
+        return self.pipeline.rank_experiment(payload)
 
     def random_request(self, seed: int) -> dict[str, Any]:
         rng = random.Random(seed)
@@ -235,7 +246,7 @@ class PipelineParityTests(unittest.TestCase):
             request = self.random_request(seed)
             for methods in subsets:
                 request["preFilterMethods"] = methods
-                expected = {item["videoId"] for item in self.pipeline.rank_experiment(request)["items"]}
+                expected = {item["videoId"] for item in self.rank(request)["items"]}
                 actual = {row["videoId"] for row in yeh.apply_pre_filters(request, methods)}
                 self.assertEqual(actual, expected, f"seed={seed} methods={methods}")
 
@@ -245,7 +256,7 @@ class PipelineParityTests(unittest.TestCase):
         scores and order exactly."""
         for seed in range(15):
             request = self.random_request(seed)
-            items = self.pipeline.rank_experiment(request)["items"]
+            items = self.rank(request)["items"]
             features = yeh.features_by_id(yeh.candidate_features(request))
             max_position = max(c["position"] for c in request["candidates"])
             expected = {
@@ -260,15 +271,15 @@ class PipelineParityTests(unittest.TestCase):
     def test_post_filters_match_pipeline(self) -> None:
         for seed in range(15):
             request = self.random_request(seed)
-            base_order = [item["videoId"] for item in self.pipeline.rank_experiment(request)["items"]]
+            base_order = [item["videoId"] for item in self.rank(request)["items"]]
             ranked = [next(c for c in request["candidates"] if c["videoId"] == video_id) for video_id in base_order]
             for method in yeh.POST_FILTER_METHODS:
                 request["postFilterMethods"] = [method]
-                expected = [item["videoId"] for item in self.pipeline.rank_experiment(request)["items"]]
+                expected = [item["videoId"] for item in self.rank(request)["items"]]
                 actual = [row["videoId"] for row in yeh.apply_post_filters(request, ranked, [method], experiment_id="exp")]
                 self.assertEqual(actual, expected, f"seed={seed} method={method}")
             request["postFilterMethods"] = list(yeh.POST_FILTER_METHODS)
-            expected = [item["videoId"] for item in self.pipeline.rank_experiment(request)["items"]]
+            expected = [item["videoId"] for item in self.rank(request)["items"]]
             actual = [row["videoId"] for row in yeh.apply_post_filters(
                 request, ranked, yeh.POST_FILTER_METHODS, experiment_id="exp")]
             self.assertEqual(actual, expected, f"seed={seed} all methods")

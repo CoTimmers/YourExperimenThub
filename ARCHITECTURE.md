@@ -29,7 +29,24 @@
   `syncVersion`); assignments, participant events, ranking, invitations and
   synthetic runs are backend-backed.
 - **API replicas are stateless for HTTP state** (JWT identity, no sessions, no
-  sticky routing). Shared dependencies are the explicit scaling contract:
+  sticky routing). The few in-process caches hold derived, read-only data
+  keyed by what makes it stale (a study's data version — its id, the
+  server-generated `dataEpoch` of that incarnation of the row, and
+  `syncVersion` — and its video enrichment state), so replicas never need to
+  invalidate each other, and an experiment id deleted and created again (ids
+  are client-chosen, `syncVersion` restarts at 1) never matches an entry of the
+  previous incarnation: the serialized
+  participant study payload (served with an ETag) and the serialized
+  researcher-imported ranking history, both bounded LRUs. Two hot-path probes
+  of data that can change without a new version (enrichment, platform video
+  visibility) are also cached per version, with a short TTL: the participant
+  payload's version probe (5 s) and the ranking candidate pool (10 s), so a
+  burst of participants reads them once per replica every few seconds. Per-participant
+  ranking guards and Python slots are per replica, like the in-app rate
+  limits. The one piece of buffered *write* state is the view-counter buffer:
+  increments are additive and flushed every few seconds and on graceful
+  shutdown, so replicas never coordinate over it. Shared dependencies are the
+  explicit scaling contract:
   1. the **database** — also the coordination point for background work
      (synthetic-run leases, enrichment claims, invitation delivery status), and
   2. the **media store**.
@@ -42,7 +59,8 @@
   can see which impressions were served by their algorithm and which by a
   fallback. Researchers write either **quick functions** (`pre_filter`,
   `score_candidate`, `post_filter`) executed by the recommender's restricted
-  sandbox (numpy-only allowlist, 3 s per stage, 8 s per request), or **Python
+  sandbox (numpy-only allowlist, 3 s per stage, 8 s per request; each stage in
+  a single-use fork of a pre-started worker), or **Python
   projects** — several files, classes, pandas/scipy/scikit-learn and their own
   pinned packages — executed by the optional sandbox executor in gVisor
   containers. Their source never reaches participant browsers.
@@ -73,8 +91,10 @@ backend/
       auth/                 # register (+ researcher gate), login, cookie refresh/logout, password, me
       channels/  videos/  comments/  subscriptions/  history/  recommendations/
       research/             # routes.ts registers sync / participant / invitation / synthetic /
-                            # shared-dataset routes; runner, lease, enrichment, invitations,
-                            # ranking events, Python client, published algorithms
+                            # shared-dataset / environment / project routes; participant access
+                            # and identity, ranking, structural lock, tables & exports, caches,
+                            # runner, lease, enrichment, invitations, ranking events, Python and
+                            # executor clients, published algorithms
   test/                     # vitest: unit + app.inject() integration tests, one PostgreSQL database per file
 frontend/
   src/ api/ components/ context/ lib/ pages/   # lib/experimentContract.ts mirrors backend limits
@@ -98,17 +118,20 @@ scripts/                    # setup, dev, checks (incl. db-check.sh), e2e journe
 | Concern | Decision | Why it scales / holds |
 |---|---|---|
 | Identity | Access JWT (15 min, in browser memory only) + rotating refresh token (30 d, SHA-256-hashed at rest) carried in an **HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth`**; refresh/logout also require the `X-YEH-Session: 1` header (CSRF guard). Rotation is atomic (guarded update — concurrent refreshes can't both win). **Reuse of a rotated token = assumed theft → revoke all of the user's refresh tokens.** Logout and password changes *delete* tokens so a stale device is only a 401, never a theft signal. Password change bumps `authVersion`, invalidating access tokens and private-media tokens (`ver` claim), and starts a fresh session. Browser tabs serialize refreshes with a Web Lock and share tokens over `BroadcastChannel` — this single-flighting is load-bearing: two concurrent refreshes of the same cookie look like reuse and end the session everywhere | Stateless verification on every replica (one user lookup checks `authVersion`); rotation touches the DB only on refresh |
-| Researcher accounts | Researcher self-registration is `open` (dev default), `code` (`RESEARCHER_SIGNUP_CODE`, timing-safe compare) or `closed` (production default unless configured) | Only vetted accounts can author Python code, publish algorithms or start LLM runs |
+| Researcher accounts | Researcher self-registration is `open` (dev default), `code` (`RESEARCHER_SIGNUP_CODE`, timing-safe compare) or `closed` (production default unless configured). Only researcher accounts upload videos (`ALLOW_PARTICIPANT_UPLOADS` opens it to participants) | Only vetted accounts can author Python code, publish algorithms, start LLM runs or host public media |
+| Participant identity | Participants self-register (a study page is their entry point), so their account carries no chosen identity: a participant registers with credentials only (a handle or display name is a `400`), the server assigns `participant_` + 10 random base32 characters and the name "Participant", and reserves the prefix. Participant accounts have no channel: channel pages 404, nobody can subscribe, and search never matches their names | A Prolific/SONA id typed at sign-up never becomes a public, probeable identity; research identities are derived separately (see Security model) |
 | Pagination | Opaque `cursor` param; keyset per sort — `(publishedAt,id)` for recency, `(viewCount,id)` / `(likeCount,id)` for popularity sorts (drift accepted), `(updatedAt,id)` for research lists; search uses capped offset (≤ 1000). Cursor values are validated (integers in range) → malformed cursors are `400`, never `500` | No deep OFFSET scans on hot feeds; composite indexes back each keyset |
-| Counters | Denormalized `viewCount/likeCount/…/subscriberCount` via **single-statement atomic increments** (`UPDATE … SET x = x + 1`) inside the same transaction as the event row. Where a transaction decides from what it read (reaction state → delta, top-level comment delete → `commentCount` recount, participant join → `participantCount` recount) it first locks the parent row (`SELECT … FOR UPDATE`), because PostgreSQL's READ COMMITTED would otherwise let two such transactions miss each other's writes | Hot reads are single-row; increments don't read-modify-write |
-| Views | Dedup per viewer per 6 h via unique `(videoId, viewerKey, bucket)` upsert. viewerKey = userId when authed, else server-derived `hash(IP+UA)` — **best-effort anti-replay, not adversarial-proof**. `POST /view` is per-IP rate-limited. A daily retention job deletes dedup rows > 24 h old (indexed on `createdAt`). Authenticated views also upsert watch history (single history write path) | One upsert per view; bounded table; eventual consistency tolerated |
+| Counters | Denormalized `viewCount/likeCount/…/subscriberCount` via **single-statement atomic increments** (`UPDATE … SET x = x + 1`) inside the same transaction as the event row. A research join is one `UPDATE … RETURNING` that increments the round-robin index and `participantCount` and returns the arm configuration under the row lock, then inserts the participant row (a unique key per account and study makes duplicates impossible). Where a transaction decides from what it read (reaction state → delta, top-level comment delete → `commentCount` recount, the structural lock of a study save) it first locks the parent row (`SELECT … FOR UPDATE`), because PostgreSQL's READ COMMITTED would otherwise let two such transactions miss each other's writes | Hot reads are single-row; increments don't read-modify-write |
+| Views | Dedup per viewer per 6 h via the unique `(videoId, viewerKey, bucket)` row, inserted by the request (`ON CONFLICT DO NOTHING`); the answer `{ counted }` says whether this call counted a view, so clients reconcile an optimistic increment. viewerKey = userId when authed, else server-derived `hash(IP+UA)` — **best-effort anti-replay, not adversarial-proof**. A counted view is added to the replica's in-memory buffer; every `VIEW_FLUSH_INTERVAL_MS` (5 s) and on shutdown one `UPDATE … FROM unnest(ids, counts)` statement per 1 000 videos adds the deltas (a failed flush keeps them for the next). `viewCount` feeds the popular index, so its updates can never be HOT: each one writes a new entry into every index of the row, the trigram GINs included — batching turns N views of a video per interval into one row version. `POST /view` is per-IP rate-limited. A daily retention job deletes dedup rows > 24 h old (indexed on `createdAt`). Authenticated views also upsert watch history (single history write path) | One insert per view, no row lock on hot videos; counts lag ≤ 5 s; a crash loses at most one interval of increments. Measured (120 000 videos, 20 000 views over 50 study videos): row versions 20 000 → 1 999, trigram-index growth 25 → 8 MB, WAL 207 → 28 MB; catalog-wide long-tail views gain little (one version per distinct video and interval) |
 | Streaming | `Range` requests via `StorageAdapter.createReadStream(start,end)`; constant memory per connection. Private media uses a stateless 6 h `mediaToken` (`?t=`, JWT scoped to videoId + owner `authVersion`) valid for stream *and* thumb; player refetches metadata on 401 to re-mint. nginx: `proxy_buffering off` on `/media`, token query param never logged | Offloadable to nginx/S3/CDN later; no server-side token state |
-| Search & related | Search isolated behind `searchVideos()`: escaped `ILIKE '%…%'` over title, tags, description and channel name/handle, each backed by a `pg_trgm` GIN index (tags through the indexed `video_tags_text(tags)`, the comma-joined text[]); video and channel predicates are separate `UNION` arms so each is a bitmap OR of index scans. Relevance = title > tag > description/channel, ties by recency. Related videos match whole tags with array overlap (`tags && …`, GIN index). Full-text search would slot in behind the same seam | Contract stays stable when the engine is swapped; substring search does not scan the catalog |
-| Recommendations | Optional for ordinary feeds (≤ 2000 candidates per call), required for recommender experiments. Bounded payloads contain already-visible candidates and interaction signals; responses contain ranked IDs, finite final scores, and bounded warnings. The API ignores unknown IDs and hydrates valid rows itself. Research ranking is capped per experiment and replica (`RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT`, default 2) so one heavy study cannot starve the shared recommender, and every attempt is stored as a ranking event (`python` / `fallback` + reason) | Researchers can replace ranking logic without handling auth, media, SQL visibility, or frontend contracts; fallbacks are measurable instead of silent |
-| Research background work | **Synthetic runs** hold a DB lease (`syntheticRunLeaseId` + heartbeat on every model attempt); a supervisor (boot + every 60 s, safe on N replicas) fails runs whose heartbeat is older than 5 min with `Interrupted: …`; graceful shutdown aborts local runs. **Invitation emails** are sent after the HTTP response with bounded concurrency; per-invitation delivery status is persisted. **Video enrichment** claims rows (`pending → enriching` with a claim id, stale claims recovered after 10 min) in bounded batches shared by the worker and the route | No duplicate execution across replicas, no run stuck in `queued`, no multi-minute HTTP request |
-| Uploads | Multipart **streamed to a temp file** (never buffered in memory) → size + extension + declared-MIME + **magic-byte** checks (MP4 `ftyp` brand allowlist, WebM EBML DocType) → renamed into storage under a random UUID key (copy only across filesystems); rejects are deleted. Per-user storage quota (env, default 2 GB) + 10/hour/user rate limit. ffmpeg/ffprobe run with `execFile` (no shell), `-threads 1` (ffmpeg also `-nostdin`), hard timeout, at most two at a time, on our own stored file only; probe failure degrades to `durationSec 0` / no thumb | Large files can't exhaust memory; disk exhaustion capped; no shell/arg injection surface |
-| Python projects | A researcher's project (≤ 20 files, `recommender.py` defining `class Recommender` with optional `fit(dataset)` and `rank(request) → {videoId: score}`) runs in a container started by the **executor** with fixed options: runtime `runsc` (gVisor), no network, read-only image, `/tmp` + `/work` as size-capped tmpfs, 1 CPU, 1 GB, 64 processes, no capabilities, non-root. Files and data travel as JSON lines over stdin/stdout. One **warm sandbox per experiment** (keyed by project hash, image and dataset version) keeps the fitted model for 10 min (≤ 6 in total, LRU); a cold start keeps warming even if the API stops waiting, and repeated start failures fall back immediately for 5 min. **Environments** are a shared read-only base (`scientific-cpu-1`: Python 3.12 + numpy, scipy, pandas, scikit-learn, CPU only) plus one small content-addressed layer per distinct requirement set, built from binary wheels only in a tmpfs capped at 500 MB, through a proxy that reaches only PyPI. Quotas: 3 environments / 1 GB of layers per researcher, 20 GB for the platform, 7 200 CPU-seconds per day per researcher for validations, fits, builds and synthetic runs | Researchers get real Python without the executor host growing without bound; disk use is the base once plus deltas; nothing persists from executions |
-| Rate limits | Two layers. (1) nginx `limit_req` on auth, invitation accept and mapped expensive research authoring/ranking/side-effect routes, so those bounds are global. (2) In-app limits keyed **per user** (Bearer JWT subject, verified statelessly) or per IP for anonymous traffic, per replica; `/media` has its own bucket. nginx overwrites `X-Forwarded-For` (after optional real-IP resolution from `NGINX_TRUSTED_PROXIES`); Fastify trusts forwarded headers only from `TRUST_PROXY` = loopback + nginx's fixed `edge` subnet — internal peers such as the recommender cannot forge client IPs | Brute-force and compute/external-side-effect bounds do not multiply with API replicas |
+| Search & related | Search isolated behind `searchVideos()`: escaped `ILIKE '%…%'` (≥ 3 characters — a shorter pattern has no trigram and scans every row) over title, tags, description and channel name/handle (researchers only), each backed by a `pg_trgm` GIN index (tags through the indexed `video_tags_text(tags)`, the comma-joined text[]); the terms must contain a word of ≥ 3 letters or digits (`400 SEARCH_TERMS_TOO_SHORT` otherwise), because pg_trgm extracts no usable trigram from a pattern made of shorter words (`a b`, `a-b`, `!!!`). One `UNION` branch per relevance class (title, tags, description, channel), each ordered by the final tie-break and capped at offset + limit + 1 rows, so the result window is provably identical to the uncapped query while a common term stops after a few dozen matches (ordered index walk) and a rare one uses the trigram bitmap. The statement runs in its own transaction with `SET LOCAL statement_timeout` (`SEARCH_TIMEOUT_MS`, `503 SEARCH_TIMEOUT`) and `plan_cache_mode = force_custom_plan` (Prisma reuses prepared statements; a generic plan cannot see the pattern's selectivity). Relevance = title > tag > description/channel, ties by recency. Related videos match whole tags with array overlap (`tags && …`, GIN index). Full-text search would slot in behind the same seam | Contract stays stable when the engine is swapped. Measured on 120 000 videos (first page): "the" (98 % of descriptions) 701 → 6 ms, "music" 426 → 10 ms, rare terms 27 → 6 ms; 20 concurrent clients p95 1.9 s → 35 ms. Patterns without an extractable trigram are refused before any query |
+| Recommendations | Optional for ordinary feeds (≤ 2000 candidates per call), required for recommender experiments. Bounded payloads contain already-visible candidates and interaction signals; responses contain ranked IDs, finite final scores, and bounded warnings. The API ignores unknown IDs and hydrates valid rows itself. For research ranking the server decides the candidate set (playable, not yet completed or skipped under the one completion rule of `completion.ts` — the video's required feedback or watch step recorded, or reported unavailable, API-CONTRACT.md "Completion" —, platform videos still visible; ≤ 500, sampled deterministically) and sends the participant's own recent events (read through the `(experimentId, participantId, createdAt, interactionId)` index; the database returns only the newest rows whose running size fits 2 MiB, and runtime metadata is capped at 4 000 characters when written, so a participant can make a ranking neither read nor send an unbounded history) plus a `datasetKey` (`experimentId:dataEpoch:syncVersion`) naming the researcher-imported history and the owner as `tenantId`: the recommender keeps that history (≤ 25 000 rows, several MB) in an LRU scoped by (tenant, experiment, key) and bounded by entries, real bytes and age, and answers `409 DATASET_COLD` when it does not hold it, after which the API resends once with it (read once per study version and replica, kept serialized in a bounded LRU; a resend that would exceed the 8 MB limit carries only the newest rows that fit, in bytes, used once). The recommender splits research and feed traffic into separate slot groups (research waits up to 5 s for a slot, feeds 50 ms), so neither can starve the other. Research ranking is capped per experiment and replica (`RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT`, default 2) and per participant (one in flight, 30/min) so one heavy study or one participant cannot starve the shared recommender, and every outcome is stored as a ranking event (`python` / `fallback` + reason, with the `slateId` the client reuses as the impressions' `recommendationSetId`) | Researchers can replace ranking logic without handling auth, media, SQL visibility, or frontend contracts; fallbacks are measurable instead of silent |
+| Research data access | Study-sized tables are never loaded whole on a request path: the participant payload and the owner/shared summaries carry the definition tables only (videos without provider metadata), result tables are served as keyset pages with a total, and exports stream keyset batches (CSV with formula-injection guard, or JSON). Pages and export batches are bounded in bytes as well as rows (≈ 8 MiB, at least one row): a size probe on the same index returns the byte size of the next rows (text lengths come from the value headers, no detoasting), then only the rows that fit are loaded — LLM audit rows can hold 800 KB each. Cursors are sealed (AES-GCM) and bound to the experiment incarnation, the scope (owner or shared), the table and the source filter. A study save sends only the researcher imports it changed (a table left out is kept) and never overwrites server-owned video enrichment; its 32 MiB body is read only for an authenticated researcher and parsed under a per-replica gate for large bodies. Joins, questionnaires, PATCH and listings never read the raw import blobs of the experiment row (Prisma `select`/`omit`); every interactive transaction sets `maxWait`/`timeout` (a test enforces it) | A 200 000-interaction study costs one page per request instead of a multi-GB materialization; exports run in constant memory |
+| Participant runtime (browser) | Every participant event and the final questionnaire go through a per-account outbox in `localStorage` (one key per item): idempotent ids (the server dedupes `interactionId` and `submissionId`; impressions use a deterministic id per participant, slate, video and position), per-item exponential back-off with jitter and `Retry-After`, a 15 s request timeout, at most three requests in flight (no head-of-line blocking), resume at startup / `online` / tab visible, and a `keepalive` flush within the 64 KiB budget when the tab is hidden or unloaded; permanent 4xx are dropped and counted. The questionnaire and the "study complete" screen wait (bounded) for the outbox to drain. Participants never get a client-side ranking order; watch time counts only while the video plays in a visible, focused page, capped by the video duration; every research key is purged on logout and account switch. The study pages speak `participantLanguage` (en/fr/nl/de) and hide the platform chrome (comments, reactions, subscriptions, channel links, sidebar, search) | Offline or flaky participants lose no data and never see "complete" while answers are still local; the experiment arm and its social context stay controlled; a shared computer keeps nothing of the previous participant |
+| Research background work | **Synthetic runs** hold a DB lease (`syntheticRunLeaseId` + heartbeat on every model attempt); a supervisor (boot + every 60 s, safe on N replicas) fails runs whose heartbeat is older than 5 min with `Interrupted: …`; graceful shutdown aborts local runs. A queued/running run locks the study against saves, since it reads the configuration after its enrichment pass. **Invitation emails** are sent after the HTTP response with bounded concurrency; per-invitation delivery status is persisted. **Video enrichment** claims rows (`pending → enriching` with a claim id, stale claims recovered after 10 min) in bounded batches shared by the worker and the route | No duplicate execution across replicas, no run stuck in `queued`, no multi-minute HTTP request |
+| Uploads | Researcher accounts only (participants self-register; `ALLOW_PARTICIPANT_UPLOADS` opts in). Multipart **streamed to a temp file** (never buffered in memory) → size + extension + declared-MIME + **magic-byte** checks (MP4 `ftyp` brand allowlist, WebM EBML DocType) → renamed into storage under a random UUID key (copy only across filesystems); rejects are deleted. Storage limits: per-user quota (`USER_QUOTA_MB`, default 2 GB), a platform-wide cap (`MEDIA_TOTAL_MAX_GB`, default 50) on the sum of every user's reserved bytes (`storageUsedBytes`, kept exact by uploads, failed uploads and deletions), reserved together with the quota in one transaction under a `pg_advisory_xact_lock` (concurrent uploads on any replica cannot overbook it), and a free-space floor on the media filesystem (`MEDIA_MIN_FREE_GB`, default 5 — local media shares the disk with PostgreSQL) read through `StorageAdapter.freeBytes()`; cap and floor are pre-checked before the body is streamed and enforced again once the size is known (`507 STORAGE_FULL`). Spool files orphaned by a crash are swept at startup and hourly once untouched for `UPLOAD_TMP_MAX_AGE_HOURS`. 10/hour/user rate limit. ffmpeg/ffprobe run with `execFile` (no shell), `-threads 1` (ffmpeg also `-nostdin`), hard timeout, at most two at a time, on our own stored file only; probe failure degrades to `durationSec 0` / no thumb | Large files can't exhaust memory; neither one account nor all of them together can fill the disk the database lives on; no shell/arg injection surface |
+| Python projects | A researcher's project (≤ 20 files, `recommender.py` defining `class Recommender` with optional `fit(dataset)` and `rank(request) → {videoId: score}`) runs in a container started by the **executor** with fixed options: runtime `runsc` (gVisor), no network, read-only image, `/tmp` + `/work` as size-capped tmpfs, 1 CPU, 1 GB, 64 processes, no capabilities, non-root. Files and data travel as JSON lines over stdin/stdout. One **warm sandbox per experiment** (keyed by researcher, project hash, image and dataset version) keeps the fitted model for 10 min (≤ 6 in total, LRU); a cold start keeps warming even if the API stops waiting, and repeated start failures fall back immediately for 5 min. **Per-researcher fairness** (the API sends the owner as `tenantId`): ≤ 2 executions in flight, ≤ 3 warm sandboxes (a researcher at the cap replaces its own least recently used one) and ≤ 1 pending build per researcher; ≤ 8 pending builds in total (`503` + `Retry-After` beyond). **Environments** are a shared read-only base (`scientific-cpu-1`: Python 3.12 + numpy, scipy, pandas, scikit-learn, CPU only) plus one small content-addressed layer per distinct requirement set, built from binary wheels only in a tmpfs capped at 500 MB, through a proxy that reaches only PyPI. Quotas: 3 environments / 1 GB of layers per researcher, 20 GB for the platform, 7 200 CPU-seconds per day per researcher for validations, fits, builds and synthetic runs | Researchers get real Python without the executor host growing without bound; disk use is the base once plus deltas; nothing persists from executions |
+| Rate limits | Two layers. (1) nginx `limit_req` on auth (credentials 10/min per IP; session upkeep — refresh, `/auth/me`, logout — 300/min with a burst of 150, because a classroom shares one NAT address and a `429` on refresh logs a tab out), invitation accept and mapped expensive research authoring/ranking/side-effect routes, so those bounds are global. (2) In-app limits keyed **per user** (Bearer JWT subject, verified statelessly) or per IP for anonymous traffic, per replica; `/media` has its own bucket. nginx overwrites `X-Forwarded-For` (after optional real-IP resolution from `NGINX_TRUSTED_PROXIES`); Fastify trusts forwarded headers only from `TRUST_PROXY` = loopback + nginx's fixed `edge` subnet — internal peers such as the recommender cannot forge client IPs | Brute-force and compute/external-side-effect bounds do not multiply with API replicas |
 
 ## Database: PostgreSQL everywhere
 
@@ -122,7 +145,10 @@ production behaviour.
   `npm run db:migrate -- --name <change>` (`prisma migrate dev` against the
   development database) → review the SQL (renames are DROP + ADD unless
   hand-edited) → commit it with the schema change
-  ([CONTRIBUTING.md](CONTRIBUTING.md#database-migrations)).
+  ([CONTRIBUTING.md](CONTRIBUTING.md#database-migrations)). The history was
+  reset on 2026-09-29 before any deployment: it starts with the single
+  `20260929000000_init` migration, and a database created earlier is
+  recreated, never migrated.
   `npm run db:check` (`scripts/db-check.sh`: `prisma migrate diff
   --from-migrations … --to-schema-datamodel … --exit-code` on a throwaway
   shadow database) fails when the schema has changes no migration covers; CI
@@ -139,17 +165,19 @@ production behaviour.
   every competing writer touches (`lockRowForUpdate()` in `src/lib/prisma.ts`).
   List queries always end their `orderBy` with a unique key.
 - **Native types.** Zod still validates every write at the boundary; the
-  database types then hold the same invariants (migration `native_types`):
+  database types then hold the same invariants (init migration):
   - **Enums** for every column whose values are closed in the code (every
     writer is a Zod enum or a server constant): account type, video
     visibility, reaction type, experiment status / purpose / training-video
-    selection / participant mode / synthetic run status / assignment mode /
-    custom-algorithm mode, invitation delivery status, LLM call type / phase /
+    selection / dataset mode / video format / participant mode /
+    participant language / synthetic run
+    status / assignment mode / custom-algorithm mode, invitation delivery
+    status, LLM call type / phase /
     status / result status, ranking outcome / reason / source, environment
-    status. The API emits the same strings; the two empty-string values keep
-    the empty label in the database behind named Prisma members
-    (`RankingReason.none`, `InvitationDeliveryStatus.legacy`, `@map("")`),
-    translated where rows become payloads (`rankingReasonWire()`).
+    status. The API emits the same strings; the empty ranking reason keeps
+    the empty label in the database behind the named Prisma member
+    `RankingReason.none` (`@map("")`), translated where rows become payloads
+    (`rankingReasonWire()`).
   - **`jsonb`** for structured values: the experiment's participant emails,
     personas, algorithms, published-algorithm snapshots, project files,
     filter methods, feedback types and questions; ranking-event `warnings`;
@@ -162,30 +190,36 @@ production behaviour.
     schema order, while free-form JSON text (`metadataJson`, `parsedAnswer`)
     and project-file maps come back in jsonb's order (same JSON value).
   - **`text[]`** for video tags (trimmed, lowercase, unique, non-empty; a CHECK
-    forbids empty elements) with a GIN index; the API still takes a
-    comma-separated string on upload/patch and returns `tags: string[]`.
+    forbids empty elements, and the column is `NOT NULL` in hand-written SQL
+    because Prisma creates scalar lists nullable) with a GIN index; the API
+    takes a comma-separated string on upload/patch and returns
+    `tags: string[]`.
   - **CHECK constraints** (hand-written SQL; Prisma does not model them and
     `db:check` ignores them): counters and sizes are never negative
     (`viewCount`, `likeCount`, `dislikeCount`, `commentCount`, `fileSize`,
     `subscriberCount`, `storageUsedBytes`, `authVersion`, comment
     `likeCount`/`replyCount`, `participantCount`, `syncVersion`,
     `nextAssignmentIndex`, synthetic run counters, ranking-event counts and
-    latency, environment `sizeBytes`, compute `cpuMs`), plus the jsonb shapes
-    above.
-  - **Extension:** the migration runs `CREATE EXTENSION IF NOT EXISTS
+    latency, environment `sizeBytes`, compute `cpuMs`, invitation email
+    `emailCount`), plus the jsonb shapes above.
+  - **Storage parameter:** `"Video"` has `fillfactor = 90` (init
+    migration): the unindexed counters (`likeCount`, `dislikeCount`,
+    `commentCount`) then update in place (HOT) without touching the trigram
+    indexes — measured HOT ratio 53 % → 99.9 %, WAL per 20 000 updates
+    117 MB → 3 MB. `viewCount` is indexed and never HOT (see Views).
+  - **Extension:** the init migration runs `CREATE EXTENSION IF NOT EXISTS
     pg_trgm` (a trusted extension since PostgreSQL 13: the role running
     `migrate deploy` needs `CREATE` on the database; managed services ship it).
   - **Text on purpose:** columns the API contract leaves open stay `text`, since
     an enum would turn accepted requests into `400`s or rewrite stored values:
-    `datasetMode` and `videoFormat` (any 1–40 characters in the draft schema;
-    imports use values such as `platform` or `imported`), research-video
-    `enrichmentStatus` (any string ≤ 80 in the sync schema) and `tags`
+    research-video `enrichmentStatus` (any string ≤ 80 in the sync schema) and `tags`
     (imported `a|b` / `a,b` text echoed verbatim), feedback-question `type`
     and questionnaire `questionType` (any string ≤ 80), participant `source` /
-    `assignmentSource`, interaction `eventType` / `source` / `metadata`
-    (imported rows carry any value; metadata is free-form client text), and
-    the experiment's raw import blobs (`videoIds`, `interactions`, `metadata`,
-    `userIds`). `rawAnswer` keeps the model output verbatim (it may not be
+    `assignmentSource` / `externalId`, interaction `eventType` / `source` /
+    `metadata` (imported rows carry any value; metadata is free-form client
+    text), and the experiment's raw import blobs (`videoIds`, `interactions`,
+    `metadata`, `userIds`; together up to ~5 MB, so only the queries that need
+    them read them). `rawAnswer` keeps the model output verbatim (it may not be
     JSON).
 
 | | Development | Tests / CI | Production |
@@ -207,12 +241,40 @@ production behaviour.
   404-on-existence, enforced in *every* query that can reach a video —
   including comments, reactions, views, media streams, thumbs, and list joins.
 - Ownership checks server-side on every mutation; foreign research resources
-  answer 404. Participant and public-dataset payloads are allow-list
-  serialized: no researcher id, Python source, emails, personas, prompts, LLM
-  audit rows or ranking events.
+  answer 404, and so do invite-only, synthetic and unpublished studies to
+  callers without access (no existence oracle). Participant and shared-dataset
+  payloads are allow-list serialized: no researcher id, Python source, emails,
+  personas, prompts, LLM audit rows, ranking events or researcher diagnostics
+  (run state, counters, enrichment status and errors). Shared datasets are
+  researcher-only, never carry study codes (a participant credential), and
+  replace participant, interaction, slate and submission ids with stable keyed
+  pseudonyms (HMAC with a key derived from `JWT_SECRET`, per experiment
+  incarnation). Table cursors seal the raw keyset values and are bound to the
+  read they came from, so a cursor replayed on another experiment or scope
+  cannot serve as an ordering oracle over pseudonymized ids.
+- Research participant identities are derived by the server (open code:
+  `p-` + hash of study and account; invitations: the invitation's id; manual
+  mode: the claimed imported id, bound to the first account). A client can
+  neither squat another participant's id nor rewrite researcher-imported
+  rows, and study data is written only under the caller's own binding. In
+  manual mode the imported id is the credential a participant types, so
+  researchers must import long random ids (saves warn about short or
+  sequential ones: `GUESSABLE_PARTICIPANT_IDS`).
+- Study saves may change the structure a study's data depends on (videos,
+  arms, pipeline code, modes, imports, the completion rule's inputs and the
+  questionnaire's structure) only until data collection starts; a synthetic
+  study's results can be cleared to lift that lock. The save body is strict:
+  server-owned fields (owner, run state, counters, timestamps, sharing flags)
+  and server rows (arms, questions, participants, answers, LLM calls, ranking
+  events) are refused, never silently dropped.
 - Invitation tokens: 256-bit, SHA-256 at rest, expire after
   `INVITATION_TTL_DAYS`, delivered in the URL **fragment** (never sent to
-  servers or logged) and accepted through a POST body.
+  servers or logged) and accepted through a POST body. Access requires an
+  invitation that is still current (removing an email revokes it on save).
+  Invitation emails cannot be used as a relay: platform sender, fixed subject,
+  the study name only as escaped body text, and a per-researcher daily cap
+  (`RESEARCH_MAX_INVITATION_EMAILS_PER_DAY`, counted in the database so it
+  holds across replicas).
 - Third-party keys belong to the researcher: the platform has no OpenRouter or
   YouTube Data API key. A researcher's key is sent with the synthetic run or
   enrichment request that uses it, kept in memory for that work only, and never
@@ -230,7 +292,18 @@ production behaviour.
   every container option in code (request input never becomes a Docker
   option), never runs researcher code itself, and parses sandbox output as
   untrusted (size-capped, strict JSON). Researcher code runs only in gVisor
-  sandboxes; `runc` is refused unless explicitly allowed for development.
+  sandboxes, and that is **verified, not assumed**: before accepting work (and
+  every 30 min) a canary sandbox started with the configured runtime must
+  show gVisor's kernel signature (its fake `syslog` boot log, a boot id other
+  than the host's) or the executor refuses to start; `runc` is refused unless
+  explicitly allowed for development, and `/readyz` reports `insecureRuntime`
+  truthfully (the API in production disables Python projects while it is
+  true, unless `ALLOW_INSECURE_EXECUTOR=true`). Researcher code shares the
+  in-sandbox agent's process, so the executor enforces an output discipline
+  on the agent's stdout — exactly one line per request, each echoing the
+  request's random nonce; any output while no call is in flight kills the
+  sandbox — and never buffers more than one line (a hostile warm sandbox
+  cannot exhaust the executor's memory).
   Phase 3 (Kata/Firecracker micro-VMs on dedicated execution hosts) is a
   runtime switch plus infrastructure, see `executor/README.md`.
 
@@ -244,19 +317,36 @@ production behaviour.
   `restart: unless-stopped`; the API is capped (`mem_limit`, `pids_limit`,
   sized for Node + two single-threaded ffmpeg processes) with a 40 s
   `stop_grace_period`.
-- **Graceful shutdown:** SIGTERM → stop background workers and supervisors →
-  abort this process's synthetic runs (`Interrupted: server shutdown`) →
-  `fastify.close()` (drain in-flight requests incl. streams) → wait for
-  invitation deliveries → Prisma disconnect → exit, with a hard 25 s deadline.
+- **Database sizing:** each API replica's Prisma pool is `DATABASE_POOL_SIZE`
+  connections (default 10, appended to `DATABASE_URL` as `connection_limit` /
+  `pool_timeout`; explicit URL parameters win). The `postgres` service runs
+  with explicit settings from `POSTGRES_*` variables (defaults for a 4–8 GB
+  host: `max_connections` 100, `shared_buffers` 512 MB, `effective_cache_size`
+  2 GB, `work_mem` 16 MB, `maintenance_work_mem` 256 MB,
+  `max_parallel_workers_per_gather` 1, `random_page_cost` 1.1, `shm_size`
+  256 MB). Replicas × pool size + the migrate service must stay below
+  `max_connections`.
+- **Images:** `api` and `migrate` run the same image (`API_IMAGE`, built once
+  by the api service, never pulled).
+- **Graceful shutdown:** SIGTERM → stop background workers, supervisors and
+  the periodic view flush → abort this process's synthetic runs
+  (`Interrupted: server shutdown`) → `fastify.close()` (drain in-flight
+  requests incl. streams, then the final view-counter flush in `onClose`) →
+  wait for invitation deliveries → Prisma disconnect → exit, with a hard 25 s
+  deadline.
   Dockerfiles use exec form so signals reach node; non-root user.
 - **ffmpeg:** installed in the API image (apk). Presence checked at startup —
   missing binaries log a prominent warning and surface in `/readyz`;
   graceful fallback is for bare-metal dev only.
 - **nginx specifics** (in `infra/nginx.conf`): `client_max_body_size` matched
-  to `MAX_UPLOAD_MB` + headroom; `proxy_request_buffering off` on the upload
+  to `MAX_UPLOAD_MB` + headroom (520m for the default 500; raise both
+  together); `proxy_request_buffering off` on the upload
   route; `proxy_buffering off` on `/media`; Docker-DNS `resolver 127.0.0.11`
   with the upstream in a variable so scaled replica IPs re-resolve; media
   access logs use a format without the query string (mediaToken never logged);
+  `POST /research/projects/validate` has its own location with a 180 s read
+  timeout (a validation may run `EXECUTOR_VALIDATE_TIMEOUT_MS` = 120 s; other
+  `/api/` routes keep 75 s);
   optional `NGINX_TRUSTED_PROXIES` (validated at container start) enables
   real-IP resolution behind a TLS terminator or load balancer so limits key on
   real clients.
@@ -270,18 +360,32 @@ production behaviour.
   non-root with a read-only root filesystem, `cap_drop: ALL` and
   `no-new-privileges`, on an egress-less internal-only network, built from a
   patch-pinned Python image with hash-pinned numpy and no application secrets,
-  with process/memory limits and bounded request concurrency (a startup
-  self-check lowers concurrency when `MAX_CONCURRENT_REQUESTS ×
-  SANDBOX_MEMORY_MB + headroom` exceeds the cgroup limit). Request bodies are
-  read under a deadline before a slot is taken. Defense in depth in front of
+  with process/memory limits and bounded request concurrency — separate slot
+  groups for research and feed requests, and a bounded number of connection
+  threads before any slot; startup self-checks lower the research concurrency
+  (= worker pool size) when `research slots × (SANDBOX_MEMORY_MB +
+  SANDBOX_WORKER_MAX_RSS_MB) + RESEARCH_DATASET_CACHE_MB + headroom` exceeds
+  the cgroup memory limit, and refuse to start when the worst case of
+  processes + threads exceeds its pids limit. Request bodies are read under a
+  deadline before a slot is taken. Inside that container a task process can
+  neither start a process or thread (`RLIMIT_NPROC = 1`) nor leave one behind
+  (own session, its process group and every re-parented descendant killed and
+  reaped by the subreaper template when the task ends). Defense in depth in front of
   that container: the AST validator and guarded `__import__` limit researcher
   code to a numpy-only allowlisted module set; every attribute read goes
   through a guard that refuses non-allowlisted modules by type; each stage runs
-  in a fresh short-lived `spawn` child with CPU, address-space (512 MB), file
-  size, file-descriptor and core-dump limits; children report back as bounded
-  JSON (never pickle) validated by the broker; the broker scrubs its
-  environment at startup so children inherit no credentials; outside Docker the
-  service binds to loopback only. `recommender/sandbox_surface_baseline.json`
+  in a **single-use `fork` of a pre-started template worker** (spawned once
+  after the environment scrub, numpy and the allowlisted modules preloaded,
+  single-threaded, non-dumpable, never running researcher code itself), so
+  every task starts from the same pristine memory image — nothing an earlier
+  task did to module state, numpy globals or RNG state is observable — with
+  CPU, address-space (512 MB), file size, file-descriptor and core-dump
+  limits; templates are replaced after N tasks, above an RSS cap and on any
+  failure. A custom stage costs ~7 ms instead of the ~0.3 s+ a spawned
+  interpreter took. Task processes report back as bounded JSON (never
+  pickle) validated by the broker; the broker scrubs its environment at
+  startup (only the named `PYTHON*` variables it needs survive) so workers
+  inherit no credentials; outside Docker the service binds to loopback only. `recommender/sandbox_surface_baseline.json`
   pins the reachable attribute surface, so a dependency upgrade that widens it
   fails CI until reviewed. Custom stages fail open per candidate by design;
   those cases are surfaced as `stage_errors` ranking events.
@@ -289,12 +393,23 @@ production behaviour.
   (user-space kernel; systrap platform, no `/dev/kvm` needed — the host must be
   a real VM, not an OpenVZ/LXC container). `scripts/install-gvisor.sh`
   installs and registers `runsc`. The executor removes orphaned sandboxes at
-  startup, (re)builds the base image when missing, and reports its runtime in
-  `/readyz`; the API's own readiness never depends on it (projects fall back,
-  the rest of the platform stays up). Failures in researcher code are
-  `project_error` ranking events.
+  startup, (re)builds the base image when missing, verifies the runtime with
+  its canary (refusing to start when gVisor's signature is missing; the real
+  `runsc` path is verified on the gVisor host, development machines run
+  `runc` explicitly marked insecure) and reports the verdict in `/readyz`;
+  a verdict lost at a re-check kills every sandbox and bumps a generation so
+  no request admitted before it can keep or create one. The executor admits
+  request bodies against a byte budget before reading them and bounds its
+  connection threads; its memory and pids budget (docker clients included)
+  is documented and logged at startup. The API's own readiness never depends
+  on it (projects fall back, the rest of the platform stays up). Failures in
+  researcher code are `project_error` ranking events; infrastructure failures
+  (a warm sandbox that died before its call) are retried, never blamed on the
+  researcher.
 - **Retention:** daily job (in-process, idempotent, safe under N replicas)
-  deletes `VideoView` dedup rows older than 24 h and expired refresh tokens.
+  deletes `VideoView` dedup rows older than 24 h and expired refresh tokens;
+  an hourly sweep deletes upload spool files (`tmp/` in the media store) that
+  nothing has written to for `UPLOAD_TMP_MAX_AGE_HOURS`.
 
 ## Dev vs prod
 
@@ -303,7 +418,7 @@ production behaviour.
 | DB | PostgreSQL container (`docker-compose.dev.yml`), `prisma migrate deploy` of the committed history | PostgreSQL (`prisma migrate deploy` of the same history by the one-shot `migrate` service) |
 | Media | `backend/uploads/` | one shared volume for ALL replicas (single host) → S3 adapter (multi-host) |
 | Frontend | Vite dev server proxying `/api` + `/media` | nginx static + proxy |
-| Secrets | `.env` development defaults | required JWT and generated Postgres password, fail-fast |
+| Secrets | `.env` development defaults (`NODE_ENV=development` explicitly) | required JWT and generated Postgres password, fail-fast; an unset `NODE_ENV` is production, so a missing/weak `JWT_SECRET` stops the boot |
 | Researcher sign-up | open | closed unless `RESEARCHER_SIGNUP_CODE` or `ALLOW_OPEN_RESEARCHER_SIGNUP=true` |
 | Session cookie | `Secure` off (plain HTTP) | `Secure` on (`COOKIE_SECURE`) |
 | Recommender | loopback-only process, no container boundary | hardened container on an internal network |

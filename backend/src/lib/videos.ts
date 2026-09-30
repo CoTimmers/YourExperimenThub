@@ -1,4 +1,4 @@
-import type { Video } from '@prisma/client';
+import type { Prisma, Video } from '@prisma/client';
 import { notFound } from './errors.js';
 import { prisma } from './prisma.js';
 
@@ -17,6 +17,14 @@ export const CARD_OWNER_SELECT = {
   authVersion: true,
 } as const;
 export const FULL_OWNER_SELECT = { ...CARD_OWNER_SELECT, subscriberCount: true } as const;
+
+/**
+ * Accounts that have a public channel. Participant accounts do not
+ * (API-CONTRACT.md "Channels"): their channel pages answer 404 like an
+ * unknown handle, nobody can subscribe to them and search never matches
+ * their names, so taking part in a study never creates a findable identity.
+ */
+export const PUBLIC_CHANNEL_ACCOUNT = { accountType: { not: 'participant' } } satisfies Prisma.UserWhereInput;
 
 /**
  * The single visibility rule (API-CONTRACT.md): public and unlisted are

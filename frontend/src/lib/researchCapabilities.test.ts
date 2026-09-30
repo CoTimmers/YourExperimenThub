@@ -42,7 +42,7 @@ describe('normalizeResearchCapabilities', () => {
       .toEqual({ maxEnvironments: 0, maxTotalBytes: 0, maxEnvironmentBytes: 0, dailyComputeSeconds: 0 })
   })
 
-  it('treats older servers without the project fields as unavailable', () => {
+  it('reads anything but an explicit true as unavailable', () => {
     expect(normalizeResearchCapabilities({ emailDelivery: false })).toEqual({ ...DEFAULT_RESEARCH_CAPABILITIES, emailDelivery: false })
     expect(normalizeResearchCapabilities(null)).toBe(DEFAULT_RESEARCH_CAPABILITIES)
     expect(normalizeResearchCapabilities({ pythonProjects: 'yes' }).pythonProjects).toBe(false)

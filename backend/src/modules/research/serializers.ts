@@ -1,52 +1,38 @@
+import { createHmac } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
-import type { z } from 'zod';
+import { config } from '../../config.js';
 import type { PythonExperimentInteraction } from './python-filter-client.js';
 import { parseStoredProjectFiles } from './project-files.js';
 import { parsePublishedAlgorithmSnapshots } from './published-algorithms.js';
-import { MAX_RANKING_EVENTS_IN_PAYLOAD, toRankingEventPayload, type RankingEventRow } from './ranking-events.js';
 import { jsonArray, jsonText } from './shared.js';
-import type { VideoRowSchema } from './schemas.js';
 
 // Row -> payload transformations. Owner payloads keep everything; participant
-// and public payloads are explicit reductions of the owner shape.
+// and shared (public) payloads are explicit allow-lists, so a column added to
+// the schema never becomes public by accident. Video ids are served exactly as
+// stored: they were checked when written (video-ids.ts).
 
-export function normalizeRecommendedVideoIds(value: string): string {
-  return value
-    .split('|')
-    .map((videoId) => videoId.trim().replace(/^youtube:/i, ''))
-    .filter(Boolean)
-    .join('|');
-}
-
-// Explicit primary-key order for every table: PostgreSQL returns rows without
-// ORDER BY in no particular order (it changes as rows are updated), and the
-// payload feeds researcher exports. Each order is served by the primary key
-// index; toDatabase() re-sorts some tables by position/time on top of it.
-export const includeDatabase = {
-  videos: { orderBy: { videoId: 'asc' } },
-  users: { orderBy: { participantId: 'asc' } },
-  interactions: { orderBy: { interactionId: 'asc' } },
-  algorithmRows: { orderBy: { algorithmId: 'asc' } },
-  feedbackQuestions: { orderBy: { questionId: 'asc' } },
-  questionnaireResponses: { orderBy: [{ participantId: 'asc' }, { questionId: 'asc' }] },
-  syntheticLlmCalls: { orderBy: { callId: 'asc' } },
-} satisfies Prisma.ResearchExperimentInclude;
-
-// Owner payloads additionally carry the ranking audit (newest first, bounded;
-// the id breaks createdAt ties so the bounded window is deterministic).
-export const includeOwnerDatabase = {
-  ...includeDatabase,
-  rankingEvents: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: MAX_RANKING_EVENTS_IN_PAYLOAD },
-} satisfies Prisma.ResearchExperimentInclude;
+/**
+ * The experiment row's raw researcher imports (up to ~5 MB together). Only
+ * the owner's full draft (`GET …/database`, exports) and the participant
+ * draft (`videoIds`) read them; every other query omits them.
+ */
+export const omitRawImports = {
+  videoIds: true,
+  importedInteractions: true,
+  metadata: true,
+  userIds: true,
+} satisfies Prisma.ResearchExperimentOmit;
 
 export type ResearchExperimentRow = Prisma.ResearchExperimentGetPayload<{}>;
-export type ResearchExperimentWithDatabase = Prisma.ResearchExperimentGetPayload<{ include: typeof includeDatabase }>;
+export type ExperimentSummaryRow = Prisma.ResearchExperimentGetPayload<{ omit: typeof omitRawImports }>;
 export type ResearchExperimentVideoRow = Prisma.ResearchExperimentVideoGetPayload<{}>;
 export type ResearchExperimentInteractionRow = Prisma.ResearchExperimentInteractionGetPayload<{}>;
-export type VideoRowInput = z.infer<typeof VideoRowSchema>;
 
 export function toPythonExperimentInteraction(
-  interaction: ResearchExperimentInteractionRow,
+  interaction: Pick<
+    ResearchExperimentInteractionRow,
+    'participantId' | 'videoId' | 'eventType' | 'rating' | 'liked' | 'watchTimeMs' | 'createdAt' | 'metadata'
+  >,
 ): PythonExperimentInteraction {
   return {
     userId: interaction.participantId.slice(0, 500),
@@ -57,43 +43,6 @@ export function toPythonExperimentInteraction(
     watchTimeMs: interaction.watchTimeMs.slice(0, 120),
     createdAt: interaction.createdAt.slice(0, 80),
     metadata: interaction.metadata.slice(0, 10_000),
-  };
-}
-
-export function hasEnrichment(video: VideoRowInput): boolean {
-  return Boolean(
-    video.enrichedAt ||
-    video.enrichmentStatus === 'complete' ||
-    video.enrichmentStatus === 'partial' ||
-    video.viewCount ||
-    video.channelTitle ||
-    video.publishedAt ||
-    video.durationSeconds > 0,
-  );
-}
-
-export function preserveExistingEnrichment(video: VideoRowInput, existing: ResearchExperimentVideoRow | undefined): VideoRowInput {
-  if (!existing || hasEnrichment(video)) return video;
-  if (!hasEnrichment(existing as unknown as VideoRowInput)) return video;
-
-  return {
-    ...video,
-    title: existing.title || video.title,
-    providerUrl: existing.providerUrl || video.providerUrl,
-    thumbnailUrl: existing.thumbnailUrl || video.thumbnailUrl,
-    description: existing.description,
-    channelTitle: existing.channelTitle,
-    publishedAt: existing.publishedAt,
-    durationSeconds: existing.durationSeconds,
-    viewCount: existing.viewCount,
-    likeCount: existing.likeCount,
-    commentCount: existing.commentCount,
-    tags: existing.tags,
-    metadataJson: existing.metadataJson,
-    enrichmentStatus: existing.enrichmentStatus,
-    enrichedAt: existing.enrichedAt,
-    enrichmentError: existing.enrichmentError,
-    playable: existing.playable,
   };
 }
 
@@ -112,7 +61,13 @@ function inKeyOrder(value: Prisma.JsonValue, keys: readonly string[]): Prisma.Js
   return ordered;
 }
 
-export function toDraft(row: ResearchExperimentRow) {
+type RawImports = Pick<ResearchExperimentRow, 'videoIds' | 'importedInteractions' | 'metadata' | 'userIds'>;
+
+/**
+ * The owner draft. With `raw` the four raw import fields are emitted in their
+ * usual place; without it (listings, PATCH answers) they are left out.
+ */
+function draftOf(row: ExperimentSummaryRow, raw: RawImports | null) {
   return {
     id: row.id,
     researcherId: row.ownerId,
@@ -125,21 +80,17 @@ export function toDraft(row: ResearchExperimentRow) {
     participantInstructions: row.participantInstructions,
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
-    videoIds: row.videoIds,
-    interactions: row.importedInteractions,
-    metadata: row.metadata,
+    ...(raw ? { videoIds: raw.videoIds, interactions: raw.importedInteractions, metadata: raw.metadata } : {}),
     videoFormat: row.videoFormat,
-    userIds: row.userIds,
+    ...(raw ? { userIds: raw.userIds } : {}),
     participantMode: row.participantMode,
     participantEmails: jsonArray(row.participantEmails),
-    syntheticUsers: row.syntheticUsers,
     openRouterModel: row.openRouterModel,
     syntheticPersonas: jsonArray(row.syntheticPersonas).map((persona) => inKeyOrder(persona, PERSONA_KEY_ORDER)),
     syntheticSystemPrompt: row.syntheticSystemPrompt,
     syntheticChoicePrompt: row.syntheticChoicePrompt,
     syntheticDecisionPrompt: row.syntheticDecisionPrompt,
     syntheticQuestionnairePrompt: row.syntheticQuestionnairePrompt,
-    syntheticPromptVersion: row.syntheticPromptVersion,
     syntheticRunStatus: row.syntheticRunStatus,
     syntheticRunCompleted: row.syntheticRunCompleted,
     syntheticRunTotal: row.syntheticRunTotal,
@@ -152,6 +103,7 @@ export function toDraft(row: ResearchExperimentRow) {
     customAlgorithmMode: row.customAlgorithmMode,
     customProjectFiles: parseStoredProjectFiles(row.customProjectFiles),
     customProjectEnvironmentId: row.customProjectEnvironmentId,
+    participantLanguage: row.participantLanguage,
     preFilterMethods: jsonArray(row.preFilterMethods),
     postFilterMethods: jsonArray(row.postFilterMethods),
     customPreFilterName: row.customPreFilterName,
@@ -176,291 +128,505 @@ export function toDraft(row: ResearchExperimentRow) {
   };
 }
 
-export function toDatabase(row: ResearchExperimentWithDatabase & { rankingEvents?: RankingEventRow[] }) {
-  return {
-    experiment: {
-      id: row.id,
-      code: row.code,
-      name: row.name,
-      researcherId: row.ownerId,
-      status: row.status,
-      datasetMode: row.datasetMode,
-      videoFormat: row.videoFormat,
-      preFilterMethods: jsonArray(row.preFilterMethods),
-      postFilterMethods: jsonArray(row.postFilterMethods),
-      customPreFilterName: row.customPreFilterName,
-      customPostFilterName: row.customPostFilterName,
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-    },
-    videos: row.videos
-      .slice()
-      .sort((a, b) => a.position - b.position)
-      .map((video) => ({
-        experimentId: video.experimentId,
-        videoId: video.videoId,
-        source: video.source,
-        sourceId: video.sourceId,
-        title: video.title,
-        url: video.url,
-        providerUrl: video.providerUrl,
-        thumbnailUrl: video.thumbnailUrl,
-        description: video.description,
-        channelTitle: video.channelTitle,
-        publishedAt: video.publishedAt,
-        durationSeconds: video.durationSeconds,
-        viewCount: video.viewCount,
-        likeCount: video.likeCount,
-        commentCount: video.commentCount,
-        tags: video.tags,
-        metadataJson: jsonText(video.metadataJson),
-        enrichmentStatus: video.enrichmentStatus,
-        enrichedAt: video.enrichedAt,
-        enrichmentError: video.enrichmentError,
-        datasetName: video.datasetName,
-        position: video.position,
-        playable: video.playable,
-      })),
-    users: row.users.map((user) => ({
-      experimentId: user.experimentId,
-      userId: user.participantId,
-      source: user.source,
-      profile: user.profile,
-      contactAgain: user.contactAgain,
-      algorithmId: user.algorithmId,
-      assignmentSource: user.assignmentSource,
-      joinedAt: user.joinedAt,
-    })),
-    interactions: row.interactions.map((interaction) => ({
-      experimentId: interaction.experimentId,
-      interactionId: interaction.interactionId,
-      userId: interaction.participantId,
-      videoId: interaction.videoId,
-      eventType: interaction.eventType,
-      rating: interaction.rating,
-      liked: interaction.liked,
-      watchTimeMs: interaction.watchTimeMs,
-      algorithmId: interaction.algorithmId,
-      rank: interaction.rank,
-      recommendationSetId: interaction.recommendationSetId,
-      recommendedVideoIds: normalizeRecommendedVideoIds(interaction.recommendedVideoIds),
-      recommendationLatencyMs: interaction.recommendationLatencyMs,
-      textFeedback: interaction.textFeedback,
-      createdAt: interaction.createdAt,
-      source: interaction.source,
-      metadata: interaction.metadata,
-    })),
-    algorithms: row.algorithmRows.map((algorithm) => ({
-      experimentId: algorithm.experimentId,
-      algorithmId: algorithm.algorithmId,
-      label: algorithm.label,
-      source: algorithm.source,
-      shared: algorithm.shared,
-      trainBeforeStart: algorithm.trainBeforeStart,
-      warmupInteractions: algorithm.warmupInteractions,
-    })),
-    feedbackQuestions: row.feedbackQuestions
-      .slice()
-      .sort((a, b) => a.position - b.position)
-      .map((question) => ({
-        experimentId: question.experimentId,
-        questionId: question.questionId,
-        text: question.text,
-        type: question.type,
-        position: question.position,
-      })),
-    questionnaireResponses: row.questionnaireResponses
-      .slice()
-      .sort((a, b) => a.submittedAt.getTime() - b.submittedAt.getTime())
-      .map((response) => ({
-        experimentId: response.experimentId,
-        participantId: response.participantId,
-        questionId: response.questionId,
-        questionText: response.questionText,
-        questionType: response.questionType,
-        answerText: response.answerText,
-        answerValue: response.answerValue,
-        submissionId: response.submissionId,
-        submittedAt: response.submittedAt.toISOString(),
-      })),
-    syntheticLlmCalls: row.syntheticLlmCalls
-      .slice()
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-      .map((call) => ({
-        experimentId: call.experimentId,
-        callId: call.callId,
-        participantId: call.participantId,
-        personaId: call.personaId,
-        personaName: call.personaName,
-        personaRun: call.personaRun,
-        callType: call.callType,
-        phase: call.phase,
-        sequence: call.sequence,
-        attempt: call.attempt,
-        videoId: call.videoId,
-        recommendationSetId: call.recommendationSetId,
-        model: call.model,
-        systemPrompt: call.systemPrompt,
-        userPrompt: call.userPrompt,
-        rawAnswer: call.rawAnswer,
-        parsedAnswer: jsonText(call.parsedAnswer),
-        status: call.status,
-        error: call.error,
-        latencyMs: call.latencyMs,
-        resultStatus: call.resultStatus,
-        createdAt: call.createdAt.toISOString(),
-      })),
-    rankingEvents: (row.rankingEvents ?? [])
-      .slice()
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .map(toRankingEventPayload),
+/** The complete owner draft (`GET …/database`, whole-study export). */
+export function toDraft(row: ResearchExperimentRow) {
+  return draftOf(row, row) as ReturnType<typeof draftOf> & {
+    videoIds: string;
+    interactions: string;
+    metadata: string;
+    userIds: string;
   };
 }
 
-// Participant-facing and public payloads never carry the owner's account id.
-export function withoutResearcherId<T extends { researcherId: string }>(value: T): Omit<T, 'researcherId'> {
-  const { researcherId: _researcherId, ...rest } = value;
-  return rest;
+/** The owner draft without the raw import fields (`mine`, PATCH answers). */
+export function toDraftSummary(row: ExperimentSummaryRow) {
+  return draftOf(row, null);
 }
 
-export function toParticipantDraft(row: ResearchExperimentWithDatabase) {
-  const draft = withoutResearcherId(toDraft(row));
+/** `database.experiment` of owner, participant and shared payloads (owner shape). */
+export function databaseExperimentPayload(row: Pick<
+  ExperimentSummaryRow,
+  'id' | 'code' | 'name' | 'ownerId' | 'status' | 'datasetMode' | 'videoFormat' | 'preFilterMethods'
+  | 'postFilterMethods' | 'customPreFilterName' | 'customPostFilterName' | 'createdAt' | 'updatedAt'
+>) {
   return {
-    ...draft,
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    researcherId: row.ownerId,
+    status: row.status,
+    datasetMode: row.datasetMode,
+    videoFormat: row.videoFormat,
+    preFilterMethods: jsonArray(row.preFilterMethods),
+    postFilterMethods: jsonArray(row.postFilterMethods),
+    customPreFilterName: row.customPreFilterName,
+    customPostFilterName: row.customPostFilterName,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+// ---- table rows (owner shapes; the tables endpoint and exports) -------------
+
+/** Video columns every payload reads; `metadataJson` only where a full row is served. */
+export const videoSummarySelect = {
+  experimentId: true,
+  videoId: true,
+  source: true,
+  sourceId: true,
+  title: true,
+  url: true,
+  providerUrl: true,
+  thumbnailUrl: true,
+  description: true,
+  channelTitle: true,
+  publishedAt: true,
+  durationSeconds: true,
+  viewCount: true,
+  likeCount: true,
+  commentCount: true,
+  tags: true,
+  enrichmentStatus: true,
+  enrichedAt: true,
+  enrichmentError: true,
+  datasetName: true,
+  position: true,
+  playable: true,
+} satisfies Prisma.ResearchExperimentVideoSelect;
+export type VideoSummaryRow = Prisma.ResearchExperimentVideoGetPayload<{ select: typeof videoSummarySelect }>;
+
+/** A video without `metadataJson` (summaries, participant payloads). */
+export function videoSummaryPayload(video: VideoSummaryRow) {
+  return {
+    experimentId: video.experimentId,
+    videoId: video.videoId,
+    source: video.source,
+    sourceId: video.sourceId,
+    title: video.title,
+    url: video.url,
+    providerUrl: video.providerUrl,
+    thumbnailUrl: video.thumbnailUrl,
+    description: video.description,
+    channelTitle: video.channelTitle,
+    publishedAt: video.publishedAt,
+    durationSeconds: video.durationSeconds,
+    viewCount: video.viewCount,
+    likeCount: video.likeCount,
+    commentCount: video.commentCount,
+    tags: video.tags,
+    enrichmentStatus: video.enrichmentStatus,
+    enrichedAt: video.enrichedAt,
+    enrichmentError: video.enrichmentError,
+    datasetName: video.datasetName,
+    position: video.position,
+    playable: video.playable,
+  };
+}
+
+/** The full video row (tables endpoint, exports, enrichment answers). */
+export function videoRowPayload(video: ResearchExperimentVideoRow) {
+  const { enrichmentStatus, enrichedAt, enrichmentError, datasetName, position, playable, ...head } = videoSummaryPayload(video);
+  return {
+    ...head,
+    metadataJson: jsonText(video.metadataJson),
+    enrichmentStatus,
+    enrichedAt,
+    enrichmentError,
+    datasetName,
+    position,
+    playable,
+  };
+}
+
+export function userRowPayload(user: Prisma.ResearchExperimentUserGetPayload<{}> & { skippedVideoCount?: number }) {
+  return {
+    experimentId: user.experimentId,
+    userId: user.participantId,
+    // Recruitment-platform id supplied at join time (contract C12), owner-only.
+    externalId: user.externalId,
+    source: user.source,
+    profile: user.profile,
+    contactAgain: user.contactAgain,
+    algorithmId: user.algorithmId,
+    assignmentSource: user.assignmentSource,
+    joinedAt: user.joinedAt,
+    // Distinct study videos the participant reported unavailable (REVIEW-1B B2).
+    skippedVideoCount: user.skippedVideoCount ?? 0,
+  };
+}
+
+export function interactionRowPayload(interaction: ResearchExperimentInteractionRow) {
+  return {
+    experimentId: interaction.experimentId,
+    interactionId: interaction.interactionId,
+    userId: interaction.participantId,
+    videoId: interaction.videoId,
+    eventType: interaction.eventType,
+    rating: interaction.rating,
+    liked: interaction.liked,
+    watchTimeMs: interaction.watchTimeMs,
+    algorithmId: interaction.algorithmId,
+    rank: interaction.rank,
+    recommendationSetId: interaction.recommendationSetId,
+    recommendedVideoIds: interaction.recommendedVideoIds,
+    recommendationLatencyMs: interaction.recommendationLatencyMs,
+    textFeedback: interaction.textFeedback,
+    createdAt: interaction.createdAt,
+    source: interaction.source,
+    metadata: interaction.metadata,
+  };
+}
+
+export function algorithmRowPayload(algorithm: Prisma.ResearchExperimentAlgorithmGetPayload<{}>) {
+  return {
+    experimentId: algorithm.experimentId,
+    algorithmId: algorithm.algorithmId,
+    label: algorithm.label,
+    source: algorithm.source,
+    shared: algorithm.shared,
+    trainBeforeStart: algorithm.trainBeforeStart,
+    warmupInteractions: algorithm.warmupInteractions,
+  };
+}
+
+export function feedbackQuestionPayload(question: Prisma.ResearchExperimentFeedbackQuestionGetPayload<{}>) {
+  return {
+    experimentId: question.experimentId,
+    questionId: question.questionId,
+    text: question.text,
+    type: question.type,
+    position: question.position,
+  };
+}
+
+export function questionnaireResponsePayload(response: Prisma.ResearchExperimentQuestionnaireResponseGetPayload<{}>) {
+  return {
+    experimentId: response.experimentId,
+    participantId: response.participantId,
+    questionId: response.questionId,
+    questionText: response.questionText,
+    questionType: response.questionType,
+    answerText: response.answerText,
+    answerValue: response.answerValue,
+    submissionId: response.submissionId,
+    submittedAt: response.submittedAt.toISOString(),
+  };
+}
+
+export function syntheticLlmCallPayload(call: Prisma.ResearchExperimentSyntheticLlmCallGetPayload<{}>) {
+  return {
+    experimentId: call.experimentId,
+    callId: call.callId,
+    participantId: call.participantId,
+    personaId: call.personaId,
+    personaName: call.personaName,
+    personaRun: call.personaRun,
+    callType: call.callType,
+    phase: call.phase,
+    sequence: call.sequence,
+    attempt: call.attempt,
+    videoId: call.videoId,
+    recommendationSetId: call.recommendationSetId,
+    model: call.model,
+    systemPrompt: call.systemPrompt,
+    userPrompt: call.userPrompt,
+    rawAnswer: call.rawAnswer,
+    parsedAnswer: jsonText(call.parsedAnswer),
+    status: call.status,
+    error: call.error,
+    latencyMs: call.latencyMs,
+    resultStatus: call.resultStatus,
+    createdAt: call.createdAt.toISOString(),
+  };
+}
+
+// ---- participant payloads ---------------------------------------------------
+
+// Participant-facing and public payloads never carry the owner's account id.
+
+/**
+ * The study as a participant sees it — an explicit allow-list (a column added
+ * to the schema never reaches participants by accident). Owner-only content
+ * is carried as empty values so the draft keeps one shape: no owner id,
+ * emails, personas, prompts, Python source, project files or raw imports
+ * other than `videoIds` (the player still resolves external ids from it).
+ * Researcher diagnostics (synthetic run state, counters) are left out; they
+ * also change without a new syncVersion, and the cached, ETag-validated
+ * participant payload must not depend on them.
+ */
+export function toParticipantDraft(row: ExperimentSummaryRow & Pick<ResearchExperimentRow, 'videoIds'>) {
+  return {
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    status: row.status,
+    experimentPurpose: row.experimentPurpose,
+    trainingVideoSelection: row.trainingVideoSelection,
+    trainingVideoIds: row.trainingVideoIds,
+    participantInstructions: row.participantInstructions,
+    datasetMode: row.datasetMode,
+    datasetName: row.datasetName,
+    videoIds: row.videoIds,
     interactions: '',
     metadata: '',
+    videoFormat: row.videoFormat,
     userIds: '',
+    participantMode: row.participantMode,
     participantEmails: [],
-    syntheticUsers: false,
     openRouterModel: '',
     syntheticPersonas: [],
     syntheticSystemPrompt: '',
     syntheticChoicePrompt: '',
     syntheticDecisionPrompt: '',
     syntheticQuestionnairePrompt: '',
-    syntheticPromptVersion: 1,
-    syntheticRunError: '',
+    algorithms: jsonArray(row.algorithms),
+    // Researcher source is executed only by the internal services; it never
+    // reaches participant browsers, even when a method name is public.
+    publishedAlgorithms: parsePublishedAlgorithmSnapshots(row.publishedAlgorithms).map((algorithm) => ({ ...algorithm, source: '' })),
+    algorithmAssignmentMode: row.algorithmAssignmentMode,
+    customAlgorithmName: row.customAlgorithmName,
     customAlgorithmCode: '',
     // Project files and the environment id are owner-only (contract P5); the
     // mode itself only tells the client how the arm is implemented.
+    customAlgorithmMode: row.customAlgorithmMode,
     customProjectFiles: {},
     customProjectEnvironmentId: '',
-    publishedAlgorithms: draft.publishedAlgorithms.map((algorithm) => ({
-      ...algorithm,
-      source: '',
-    })),
-    // Researcher source is executed only by the internal Python service. It is
-    // never sent to participant browsers, even when the method name is public.
+    participantLanguage: row.participantLanguage,
+    preFilterMethods: jsonArray(row.preFilterMethods),
+    postFilterMethods: jsonArray(row.postFilterMethods),
+    customPreFilterName: row.customPreFilterName,
     customPreFilterCode: '',
+    customPostFilterName: row.customPostFilterName,
     customPostFilterCode: '',
+    shareAlgorithm: row.shareAlgorithm,
+    trainBeforeStart: row.trainBeforeStart,
+    warmupInteractions: row.warmupInteractions,
+    warmupVideoIds: row.warmupVideoIds,
+    warmupMinWatchSeconds: row.warmupMinWatchSeconds,
+    feedbackTypes: jsonArray(row.feedbackTypes),
+    interactionDepth: row.interactionDepth,
+    recommendationLimit: row.recommendationLimit,
+    endFormEnabled: row.endFormEnabled,
+    questions: jsonArray(row.questions).map((question) => inKeyOrder(question, QUESTION_KEY_ORDER)),
     shareData: false,
+    syncVersion: row.syncVersion,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
-export function toParticipantDatabase(row: ResearchExperimentWithDatabase) {
-  // The ranking audit is owner-only and never part of participant payloads.
-  const { rankingEvents: _rankingEvents, ...database } = toDatabase(row);
+/**
+ * A video of the participant payload: the summary without the enrichment
+ * diagnostics (`enrichmentStatus`, `enrichedAt`, `enrichmentError` are
+ * researcher-facing; the error text can name API keys or quota problems).
+ */
+export function participantVideoPayload(video: VideoSummaryRow) {
   return {
-    ...database,
-    experiment: withoutResearcherId(database.experiment),
-    users: [],
-    interactions: [],
-    questionnaireResponses: [],
-    syntheticLlmCalls: [],
+    experimentId: video.experimentId,
+    videoId: video.videoId,
+    source: video.source,
+    sourceId: video.sourceId,
+    title: video.title,
+    url: video.url,
+    providerUrl: video.providerUrl,
+    thumbnailUrl: video.thumbnailUrl,
+    description: video.description,
+    channelTitle: video.channelTitle,
+    publishedAt: video.publishedAt,
+    durationSeconds: video.durationSeconds,
+    viewCount: video.viewCount,
+    likeCount: video.likeCount,
+    commentCount: video.commentCount,
+    tags: video.tags,
+    datasetName: video.datasetName,
+    position: video.position,
+    playable: video.playable,
   };
 }
 
-// Shared datasets deliberately expose the anonymized result tables, not the
-// owner's editable experiment object. Keep this as an explicit allowlist-like
-// transformation so newly added secrets do not become public by accident.
-export function toPublicSharedExperiment(row: ResearchExperimentWithDatabase) {
-  const participant = toParticipantDraft(row);
-  if (!row.shareAlgorithm) {
-    return {
-      ...participant,
-      algorithms: [],
-      publishedAlgorithms: participant.publishedAlgorithms.map((algorithm) => ({
-        ...algorithm,
-        source: '',
-      })),
-      customAlgorithmName: '',
-      customAlgorithmCode: '',
-      preFilterMethods: [],
-      postFilterMethods: [],
-      customPreFilterName: '',
-      customPreFilterCode: '',
-      customPostFilterName: '',
-      customPostFilterCode: '',
-      shareAlgorithm: false,
-      shareData: true,
-    };
-  }
-  const owner = toDraft(row);
+/** `database.experiment` of participant and shared payloads: no owner id and no study code where the code is not the caller's. */
+export function publicDatabaseExperimentPayload(
+  row: Parameters<typeof databaseExperimentPayload>[0],
+  options: { includeCode: boolean },
+) {
+  const { researcherId: _researcherId, code, ...rest } = databaseExperimentPayload(row);
+  return { ...rest, code: options.includeCode ? code : '' };
+}
+
+// ---- shared (public) datasets -----------------------------------------------
+
+/**
+ * The experiment of a shared dataset: an explicit allow-list. Algorithm
+ * settings (quick-function source included, never project files) only when
+ * the owner shares the algorithm. The study code is a participant credential
+ * (enough to join an open study): it is never shared (`code: ''`).
+ */
+export function toSharedExperiment(row: ExperimentSummaryRow & Pick<ResearchExperimentRow, 'videoIds'>) {
+  const algorithmShared = row.shareAlgorithm;
+  const snapshots = parsePublishedAlgorithmSnapshots(row.publishedAlgorithms);
   return {
-    ...participant,
-    algorithms: owner.algorithms,
-    publishedAlgorithms: owner.publishedAlgorithms,
-    customAlgorithmName: owner.customAlgorithmName,
+    id: row.id,
+    code: '',
+    name: row.name,
+    status: row.status,
+    experimentPurpose: row.experimentPurpose,
+    trainingVideoSelection: row.trainingVideoSelection,
+    trainingVideoIds: row.trainingVideoIds,
+    participantInstructions: row.participantInstructions,
+    datasetMode: row.datasetMode,
+    datasetName: row.datasetName,
+    videoIds: row.videoIds,
+    interactions: '',
+    metadata: '',
+    videoFormat: row.videoFormat,
+    userIds: '',
+    participantMode: row.participantMode,
+    participantEmails: [],
+    openRouterModel: '',
+    syntheticPersonas: [],
+    syntheticSystemPrompt: '',
+    syntheticChoicePrompt: '',
+    syntheticDecisionPrompt: '',
+    syntheticQuestionnairePrompt: '',
+    syntheticRunStatus: row.syntheticRunStatus,
+    syntheticRunCompleted: row.syntheticRunCompleted,
+    syntheticRunTotal: row.syntheticRunTotal,
+    syntheticRunError: '',
+    algorithms: algorithmShared ? jsonArray(row.algorithms) : [],
+    publishedAlgorithms: snapshots.map((snapshot) => ({ ...snapshot, source: algorithmShared ? snapshot.source : '' })),
+    algorithmAssignmentMode: row.algorithmAssignmentMode,
+    customAlgorithmName: algorithmShared ? row.customAlgorithmName : '',
     // In project mode the quick-function source is a leftover the researcher
     // believes is ignored; it is never published.
-    customAlgorithmCode: owner.customAlgorithmMode === 'project' ? '' : owner.customAlgorithmCode,
-    preFilterMethods: owner.preFilterMethods,
-    postFilterMethods: owner.postFilterMethods,
-    customPreFilterName: owner.customPreFilterName,
-    customPreFilterCode: owner.customPreFilterCode,
-    customPostFilterName: owner.customPostFilterName,
-    customPostFilterCode: owner.customPostFilterCode,
+    customAlgorithmCode: algorithmShared && row.customAlgorithmMode !== 'project' ? row.customAlgorithmCode : '',
+    customAlgorithmMode: row.customAlgorithmMode,
     // Sharing an algorithm shares the quick-function source, never the
     // sandbox project files or the environment id.
     customProjectFiles: {},
     customProjectEnvironmentId: '',
-    shareAlgorithm: true,
+    participantLanguage: row.participantLanguage,
+    preFilterMethods: algorithmShared ? jsonArray(row.preFilterMethods) : [],
+    postFilterMethods: algorithmShared ? jsonArray(row.postFilterMethods) : [],
+    customPreFilterName: algorithmShared ? row.customPreFilterName : '',
+    customPreFilterCode: algorithmShared ? row.customPreFilterCode : '',
+    customPostFilterName: algorithmShared ? row.customPostFilterName : '',
+    customPostFilterCode: algorithmShared ? row.customPostFilterCode : '',
+    shareAlgorithm: algorithmShared,
+    trainBeforeStart: row.trainBeforeStart,
+    warmupInteractions: row.warmupInteractions,
+    warmupVideoIds: row.warmupVideoIds,
+    warmupMinWatchSeconds: row.warmupMinWatchSeconds,
+    feedbackTypes: jsonArray(row.feedbackTypes),
+    interactionDepth: row.interactionDepth,
+    recommendationLimit: row.recommendationLimit,
+    endFormEnabled: row.endFormEnabled,
+    questions: jsonArray(row.questions).map((question) => inKeyOrder(question, QUESTION_KEY_ORDER)),
     shareData: true,
+    participantCount: row.participantCount,
+    syncVersion: row.syncVersion,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
-export function anonymizeDatabase(input: ReturnType<typeof toDatabase>) {
-  const { rankingEvents: _rankingEvents, ...database } = input;
-  const ids = new Map<string, string>();
-  let index = 1;
-  const anonymizedId = (value: string): string => {
+/**
+ * Stable pseudonyms for identifiers in shared datasets. Keyed (HMAC with a
+ * key derived from the server secret) and per experiment incarnation, so the
+ * same participant keeps its pseudonym on every page and export while the raw
+ * id (often guessable: imported ids, recruitment ids) cannot be recovered by
+ * hashing candidates. The incarnation (`dataEpoch`) is part of the key: a
+ * researcher who recreates a deleted experiment id with guessed participant
+ * ids and shares it gets different pseudonyms than the original dataset had.
+ */
+export function sharedPseudonymizer(experiment: { id: string; dataEpoch: string }) {
+  const key = createHmac('sha256', config.JWT_SECRET).update('research-shared-dataset-pseudonyms-v2').digest();
+  const cache = new Map<string, string>();
+  return (kind: 'participant' | 'interaction' | 'slate' | 'submission', value: string): string => {
     if (!value.trim()) return '';
-    const existing = ids.get(value);
-    if (existing) return existing;
-    const next = `participant-${String(index).padStart(3, '0')}`;
-    index += 1;
-    ids.set(value, next);
-    return next;
+    const cacheKey = `${kind}\u0000${value}`;
+    const known = cache.get(cacheKey);
+    if (known) return known;
+    const digest = createHmac('sha256', key)
+      .update(`${experiment.id}\u0000${experiment.dataEpoch}\u0000${kind}\u0000${value}`)
+      .digest('hex')
+      .slice(0, 16);
+    const pseudonym = `${kind}-${digest}`;
+    if (cache.size < 100_000) cache.set(cacheKey, pseudonym);
+    return pseudonym;
   };
+}
+export type SharedPseudonymizer = ReturnType<typeof sharedPseudonymizer>;
 
+/** A shared video in the dataset summary (no `metadataJson`, no enrichment error text). */
+export function sharedVideoSummary(video: VideoSummaryRow) {
   return {
-    ...database,
-    experiment: withoutResearcherId(database.experiment),
-    users: database.users.map((user) => ({
-      ...user,
-      userId: anonymizedId(user.userId),
-      profile: '',
-      contactAgain: false,
-      joinedAt: '',
-    })),
-    videos: database.videos.map((video) => ({
-      ...video,
-      metadataJson: '',
-      enrichmentError: '',
-    })),
-    interactions: database.interactions.map((interaction) => ({
-      ...interaction,
-      userId: anonymizedId(interaction.userId),
-      textFeedback: '',
-      metadata: '',
-    })),
-    questionnaireResponses: database.questionnaireResponses.map((response) => ({
-      ...response,
-      participantId: anonymizedId(response.participantId),
-      answerText: response.answerValue === null ? '' : response.answerText,
-    })),
-    // Full prompts may contain researcher instructions and persona details, so
-    // the audit trail remains owner-only even when the result dataset is shared.
-    syntheticLlmCalls: [],
+    ...videoSummaryPayload(video),
+    enrichmentError: '',
+  };
+}
+
+/** A shared video table row: the owner row shape with provider metadata and errors blanked. */
+export function sharedVideoRow(video: ResearchExperimentVideoRow) {
+  return {
+    ...videoRowPayload(video),
+    metadataJson: '',
+    enrichmentError: '',
+  };
+}
+
+export function sharedUserRow(
+  user: Prisma.ResearchExperimentUserGetPayload<{}> & { skippedVideoCount?: number },
+  pseudonym: SharedPseudonymizer,
+) {
+  return {
+    experimentId: user.experimentId,
+    userId: pseudonym('participant', user.participantId),
+    source: user.source,
+    profile: '',
+    contactAgain: false,
+    algorithmId: user.algorithmId,
+    assignmentSource: user.assignmentSource,
+    joinedAt: '',
+    skippedVideoCount: user.skippedVideoCount ?? 0,
+  };
+}
+
+export function sharedInteractionRow(interaction: ResearchExperimentInteractionRow, pseudonym: SharedPseudonymizer) {
+  return {
+    experimentId: interaction.experimentId,
+    interactionId: pseudonym('interaction', interaction.interactionId),
+    userId: pseudonym('participant', interaction.participantId),
+    videoId: interaction.videoId,
+    eventType: interaction.eventType,
+    rating: interaction.rating,
+    liked: interaction.liked,
+    watchTimeMs: interaction.watchTimeMs,
+    algorithmId: interaction.algorithmId,
+    rank: interaction.rank,
+    recommendationSetId: pseudonym('slate', interaction.recommendationSetId),
+    recommendedVideoIds: interaction.recommendedVideoIds,
+    recommendationLatencyMs: interaction.recommendationLatencyMs,
+    textFeedback: '',
+    createdAt: interaction.createdAt,
+    source: interaction.source,
+    metadata: '',
+  };
+}
+
+export function sharedQuestionnaireRow(
+  response: Prisma.ResearchExperimentQuestionnaireResponseGetPayload<{}>,
+  pseudonym: SharedPseudonymizer,
+) {
+  return {
+    experimentId: response.experimentId,
+    participantId: pseudonym('participant', response.participantId),
+    questionId: response.questionId,
+    questionText: response.questionText,
+    questionType: response.questionType,
+    // Free-text answers may identify the participant; scale answers are kept.
+    answerText: response.answerValue === null ? '' : response.answerText,
+    answerValue: response.answerValue,
+    submissionId: pseudonym('submission', response.submissionId),
+    submittedAt: response.submittedAt.toISOString(),
   };
 }

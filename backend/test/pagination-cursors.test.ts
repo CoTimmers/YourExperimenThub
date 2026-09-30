@@ -11,7 +11,7 @@ describe('opaque cursors', () => {
 
   beforeAll(async () => {
     app = await buildTestApp();
-    user = await createTestUser();
+    user = await createTestUser({ accountType: 'researcher' });
     videoId = (await createTestVideo({ ownerId: user.id })).id;
     const created = await app.inject({
       method: 'POST', url: `/api/v1/videos/${videoId}/comments`, headers: user.headers, payload: { text: 'root' },
@@ -36,12 +36,12 @@ describe('opaque cursors', () => {
     for (const cursor of [fractional, huge, text]) {
       await expectInvalidCursor(`/api/v1/videos?sort=popular&cursor=${cursor}`);
       await expectInvalidCursor(`/api/v1/videos/${videoId}/comments?sort=top&cursor=${cursor}`);
-      await expectInvalidCursor(`/api/v1/videos/search?q=a&cursor=${cursor}`);
+      await expectInvalidCursor(`/api/v1/videos/search?q=abc&cursor=${cursor}`);
       await expectInvalidCursor(`/api/v1/videos?sort=recommended&cursor=${cursor}`);
     }
     await expectInvalidCursor(`/api/v1/videos?sort=recommended&cursor=${cursorOf({ v: -1, id: 'x' })}`);
     await expectInvalidCursor(`/api/v1/videos?sort=recommended&cursor=${cursorOf({ v: 1001, id: 'x' })}`);
-    await expectInvalidCursor(`/api/v1/videos/search?q=a&cursor=${cursorOf({ v: 1001, id: 'x' })}`);
+    await expectInvalidCursor(`/api/v1/videos/search?q=abc&cursor=${cursorOf({ v: 1001, id: 'x' })}`);
   });
 
   it('rejects malformed date cursors on every recency keyset', async () => {
@@ -69,7 +69,7 @@ describe('opaque cursors', () => {
   });
 
   it('pages through keysets without duplicates, including ties on the sort value', async () => {
-    const owner = await createTestUser();
+    const owner = await createTestUser({ accountType: 'researcher' });
     const ids = new Set<string>();
     for (let i = 0; i < 5; i += 1) {
       ids.add((await createTestVideo({ ownerId: owner.id, viewCount: 7, title: `tie ${i}` })).id);
@@ -94,7 +94,7 @@ describe('opaque cursors', () => {
   });
 
   it('clamps limit to the contract range', async () => {
-    const owner = await createTestUser();
+    const owner = await createTestUser({ accountType: 'researcher' });
     for (let i = 0; i < 3; i += 1) await createTestVideo({ ownerId: owner.id });
     const huge = await app.inject({ method: 'GET', url: `/api/v1/channels/${owner.handle}/videos?limit=999` });
     expect(huge.statusCode).toBe(200);

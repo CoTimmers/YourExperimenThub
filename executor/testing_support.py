@@ -91,15 +91,15 @@ def dataset() -> dict[str, Any]:
 
 
 def rank_body(**overrides: Any) -> dict[str, Any]:
-    body = {"experimentId": "exp-1", "projectHash": "h" * 64, "imageTag": None, "baseId": "scientific-cpu-1",
-            "datasetVersion": "exp-1:3", "request": rank_request()}
+    body = {"tenantId": "tenant-1", "experimentId": "exp-1", "projectHash": "h" * 64, "imageTag": None,
+            "baseId": "scientific-cpu-1", "datasetVersion": "exp-1:3", "request": rank_request()}
     body.update(overrides)
     return body
 
 
 def validate_body(files: dict[str, str] | None = None, **overrides: Any) -> dict[str, Any]:
-    body = {"imageTag": None, "baseId": "scientific-cpu-1", "files": files or PROJECT, "dataset": dataset(),
-            "request": rank_request()}
+    body = {"tenantId": "tenant-1", "imageTag": None, "baseId": "scientific-cpu-1", "files": files or PROJECT,
+            "dataset": dataset(), "request": rank_request()}
     body.update(overrides)
     return body
 

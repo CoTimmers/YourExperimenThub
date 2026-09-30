@@ -35,18 +35,41 @@ body {
   padding: 0;
 }
 
-.research-preview-banner {
-  position: sticky;
-  top: var(--navbar-h);
-  z-index: 20;
-  margin: 0 0 14px;
-  padding: 10px 16px;
-  border: 1px solid #d79b00;
-  border-radius: 8px;
-  background: #fff4cc;
-  color: #694b00;
-  font-weight: 600;
-  text-align: center;
+/* Text for screen readers only (still focusable content stays reachable). */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.character-counter {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: right;
+}
+
+.character-counter--low {
+  color: var(--danger, #d93025);
+}
+
+/* Participants (and everyone else) who ask for less motion get no animations,
+   transitions or smooth scrolling; spinners stop turning but keep their label. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 body {

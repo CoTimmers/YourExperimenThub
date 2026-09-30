@@ -30,9 +30,11 @@ RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
 
 COPY main.py /app/main.py
 COPY research_pipeline.py /app/research_pipeline.py
+COPY sandbox_pool.py /app/sandbox_pool.py
 
-# Researcher filters run in short-lived constrained child processes.  Keep the
-# broker and every child unprivileged as an additional containment boundary.
+# Researcher methods run in single-use, resource-limited forks of pre-started
+# sandbox workers.  Keep the broker, the workers and every task process
+# unprivileged as an additional containment boundary.
 RUN useradd --no-log-init --create-home --uid 10001 recommender
 USER recommender
 

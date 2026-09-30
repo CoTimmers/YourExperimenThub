@@ -64,15 +64,17 @@ describe('denormalized state under concurrent requests', () => {
     const { prisma } = await import('../src/lib/prisma.js');
     const { draft } = await createExperiment(app, owner, { status: 'published' });
     const participants = await Promise.all(Array.from({ length: 8 }, () => createTestUser()));
-    const responses = await Promise.all(participants.map((participant, index) => app.inject({
+    // Each account joins twice at once: the counter must still count accounts.
+    const responses = await Promise.all([...participants, ...participants].map((participant, index) => app.inject({
       method: 'POST',
       url: `/api/v1/research/experiments/${draft.id}/assignment`,
       headers: participant.headers,
-      payload: { participantId: `participant-${index}`, profile: '', contactAgain: false },
+      payload: { externalId: `panel-${index % participants.length}`, profile: '', contactAgain: false },
     })));
-    expect(responses.map((response) => response.statusCode)).toEqual(Array(8).fill(200));
+    expect(responses.map((response) => response.statusCode)).toEqual(Array(16).fill(200));
     const experiment = await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } });
     expect(experiment.participantCount).toBe(8);
+    expect(await prisma.researchExperimentUser.count({ where: { experimentId: draft.id } })).toBe(8);
   });
 });
 
@@ -84,7 +86,7 @@ describe('NUL characters in client input', () => {
 
   beforeAll(async () => {
     app = await buildTestApp();
-    user = await createTestUser();
+    user = await createTestUser({ accountType: 'researcher' });
   });
 
   afterAll(async () => {

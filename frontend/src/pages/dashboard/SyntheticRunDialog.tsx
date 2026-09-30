@@ -1,4 +1,5 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import { SYNTHETIC_LIMITS } from '../../lib/experimentContract.ts'
 import type { ExperimentDraft } from '../../lib/experiments.ts'
 import type { ApiKeyRequirement } from '../../lib/researchCapabilities.ts'
 
@@ -60,6 +61,7 @@ export default function SyntheticRunDialog({
               id="openrouter-run-api-key"
               type="password"
               value={syntheticRunApiKey}
+              maxLength={SYNTHETIC_LIMITS.openRouterApiKeyMaxLength}
               onChange={(event) => setSyntheticRunApiKey(event.target.value)}
               autoComplete="off"
               placeholder={openRouterKeyRule.placeholder}

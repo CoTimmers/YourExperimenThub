@@ -5,7 +5,7 @@
  */
 
 import { api, apiPath, endSession, qs, startSession } from './client.ts'
-import type { RequestOptions } from './client.ts'
+import type { DownloadedFile, RequestOptions } from './client.ts'
 import type {
   AuthResponse,
   Channel,
@@ -24,13 +24,25 @@ import type {
   SearchSort,
   SharedResearchDatasetSummary,
   SubscriptionResult,
+  TablePage,
   User,
   VideoCard,
   VideoFull,
   VideoStudio,
+  ViewResult,
   Visibility,
 } from './types.ts'
-import type { ExperimentDatabase, ExperimentDraft, ExperimentInteractionRow, ExperimentUserRow } from '../lib/experiments.ts'
+import type {
+  ExperimentDefinitionTables,
+  ExperimentDraft,
+  ParticipantInteractionRow,
+  ExperimentQuestionnaireResponseRow,
+  ExperimentSaveDraft,
+  ExperimentSyncDatabase,
+  ExperimentTableCounts,
+  ExperimentVideoRow,
+  SharedDatasetTableCounts,
+} from '../lib/experiments/types.ts'
 import { normalizeResearchCapabilities, type ResearchCapabilities } from '../lib/researchCapabilities.ts'
 import {
   MY_EXPERIMENTS_PAGE_LIMIT,
@@ -38,8 +50,17 @@ import {
   type AlgorithmAssignmentSource,
   type EnvironmentStatus,
   type ExperimentStatus,
+  type ExportFormat,
+  type InteractionSource,
   type InvitationStatus,
+  type ParticipantLanguage,
+  type ParticipantReference,
   type ProjectValidationStage,
+  type RankingEventSource,
+  type RankingOutcome,
+  type RankingReason,
+  type ResearchTableName,
+  type SharedResearchTableName,
   type SyntheticRunStatus,
 } from '../lib/experimentContract.ts'
 
@@ -50,15 +71,26 @@ export interface PageParams {
 
 /* ================= Auth ================= */
 
-export interface RegisterInput {
-  email: string
-  password: string
-  handle: string
-  displayName: string
-  accountType: 'researcher' | 'participant'
-  /** Required for researchers when registration-options says `code`; ignored for participants. */
-  researcherSignupCode?: string
-}
+/**
+ * `POST /auth/register` body, strict per account type. A participant registers
+ * with credentials only (the server names the account `participant_…`); any
+ * other field is a 400. Researchers choose their handle and display name.
+ */
+export type RegisterInput =
+  | {
+      accountType: 'participant'
+      email: string
+      password: string
+    }
+  | {
+      accountType: 'researcher'
+      email: string
+      password: string
+      handle: string
+      displayName: string
+      /** Required when registration-options says `code`. */
+      researcherSignupCode?: string
+    }
 
 /** GET /auth/registration-options — whether researchers may self-register here. */
 export function getRegistrationOptions(options?: RequestOptions): Promise<RegistrationOptions> {
@@ -131,10 +163,10 @@ export async function getVideo(id: string, options?: RequestOptions): Promise<Vi
   return res.video
 }
 
-/** GET /videos/:id/related — max 20 public related videos. */
+/** GET /videos/:id/related — `{ items }`, max 20 public related videos. */
 export async function getRelated(id: string, options?: RequestOptions): Promise<VideoCard[]> {
-  const res = await api.get<{ items: VideoCard[] } | VideoCard[]>(apiPath`/videos/${id}/related`, options)
-  return Array.isArray(res) ? res : (res.items ?? [])
+  const res = await api.get<{ items: VideoCard[] }>(apiPath`/videos/${id}/related`, options)
+  return Array.isArray(res?.items) ? res.items : []
 }
 
 export interface UploadVideoInput {
@@ -180,9 +212,12 @@ export function deleteVideo(id: string): Promise<void> {
   return api.del(apiPath`/videos/${id}`)
 }
 
-/** POST /videos/:id/view — counts a deduped view; when authed also upserts watch history. */
-export function postView(id: string): Promise<void> {
-  return api.post<void>(apiPath`/videos/${id}/view`)
+/**
+ * POST /videos/:id/view — counts a view deduped per viewer per 6 h (`counted`
+ * says whether this call counted one); when authed also upserts watch history.
+ */
+export function postView(id: string): Promise<ViewResult> {
+  return api.post<ViewResult>(apiPath`/videos/${id}/view`)
 }
 
 /** PUT /videos/:id/reaction */
@@ -300,15 +335,60 @@ export function getMine(params: PageParams = {}, options?: RequestOptions): Prom
 /* ================= Research experiments ================= */
 
 /**
- * Wire shapes of the research endpoints. The JSON is typed here for callers,
- * and `lib/experiments.ts` validates/normalises every payload it keeps
- * (`isExperimentDraft`, `isExperimentDatabase`) before it reaches storage or UI.
+ * Wire shapes of the research endpoints. The JSON is typed here for callers;
+ * `lib/experiments/*` validates and normalises every payload it keeps
+ * (`isExperimentDraft`, `isExperimentDefinitionTables`) before it reaches the UI.
  */
 
-/** `GET /research/experiments/:id/database`, `GET /research/experiments/code/:code`, shared datasets. */
-export interface ResearchExperimentDatabasePayload {
+/** Owner `GET /research/experiments/:id/database`: the complete draft, definition tables and row counts (contract C15). */
+/** A video participants reported they could not play (`video_unavailable`; skipped for them). */
+export interface ResearchUnavailableVideo {
+  videoId: string
+  participants: number
+  lastReportedAt: string
+}
+
+export interface ResearchStudySummaryPayload {
   experiment: ExperimentDraft
-  database: ExperimentDatabase
+  database: ExperimentDefinitionTables
+  counts: ExperimentTableCounts
+  /** Most reported first, at most 200. */
+  unavailableVideos: ResearchUnavailableVideo[]
+}
+
+/** `DELETE …/synthetic-results` answer: the rows removed; the study stays locked when other data exists. */
+export interface ResearchSyntheticResultsCleared {
+  deleted: { users: number; interactions: number; questionnaireResponses: number; syntheticLlmCalls: number; rankingEvents: number }
+  locked: boolean
+}
+
+/**
+ * Removes a synthetic study's results (participants, interactions, answers, LLM
+ * calls, ranking events) and resets its run state, so an obsolete or failed
+ * run no longer locks the structure. 409 SYNTHETIC_RUN_ACTIVE while a run is
+ * queued or running.
+ */
+export function clearResearchSyntheticResults(id: string): Promise<ResearchSyntheticResultsCleared> {
+  return api.del<ResearchSyntheticResultsCleared>(apiPath`/research/experiments/${id}/synthetic-results`)
+}
+
+/** `GET /research/shared-datasets/:id/database`: the anonymized summary. */
+export interface SharedDatasetSummaryPayload {
+  experiment: ExperimentDraft
+  database: ExperimentDefinitionTables
+  counts: SharedDatasetTableCounts
+}
+
+/** Participant `GET /research/experiments/code/:code` (ETag-cached per study version). */
+export interface ResearchParticipantStudyPayload {
+  experiment: ExperimentDraft
+  database: ExperimentDefinitionTables
+}
+
+/** `PUT /research/experiments/:id/database` body (strict: API-CONTRACT.md "Saving a study"). */
+export interface ResearchExperimentSyncPayload {
+  experiment: ExperimentSaveDraft
+  database: ExperimentSyncDatabase
 }
 
 export interface ResearchVideoEnrichmentSummary {
@@ -321,10 +401,10 @@ export interface ResearchVideoEnrichmentSummary {
   remaining: number
 }
 
-/** `POST /research/experiments/:id/videos/enrich` */
+/** `POST /research/experiments/:id/videos/enrich`: the batch summary and the full rows it enriched (≤ 200). */
 export interface ResearchVideoEnrichmentPayload {
   summary: ResearchVideoEnrichmentSummary
-  database: ExperimentDatabase
+  videos: ExperimentVideoRow[]
 }
 
 export interface ResearchSyntheticActivityCall {
@@ -379,10 +459,12 @@ export interface ResearchInvitationDeliveryResult {
 export interface ResearchInvitationStatusRow {
   email: string
   status: InvitationStatus
-  error: string | null
+  /** `''` when there is no delivery error. */
+  error: string
   sentAt: string | null
   acceptedAt: string | null
-  expiresAt: string | null
+  /** Every invitation is issued with an expiry. */
+  expiresAt: string
 }
 
 export interface ResearchInvitationStatusResult {
@@ -395,6 +477,8 @@ export interface AcceptedResearchInvitation {
   participantId: string
   code: string
   studyName: string
+  /** The study's participant language: the invitation and study pages speak it. */
+  participantLanguage: ParticipantLanguage
 }
 
 export interface ResearchPythonFilterSample {
@@ -417,28 +501,94 @@ export function validateResearchPythonFilter(input: {
   return api.post<ResearchPythonFilterValidation>('/research/python-filters/validate', input)
 }
 
-export interface ResearchExperimentRankResult {
-  items: Array<{ videoId: string; score?: number; reason?: string }>
-  fallback?: boolean
-  warnings?: string[]
+/**
+ * `POST /research/experiments/code/:code/rank` body (contract C13). Omit
+ * `candidateIds` to let the server rank every playable study video the
+ * participant has not completed; `preview` (owner only) needs `algorithmId`
+ * and records nothing.
+ */
+export interface ResearchRankRequest {
+  participantId?: string
+  algorithmId?: string
+  candidateIds?: string[]
+  sourceVideoId?: string
+  limit: number
+  preview?: boolean
+}
+
+/** `POST …/rank` answer: `slateId` is reused as the impressions' `recommendationSetId`. */
+export interface ResearchRankResult {
+  slateId: string
+  algorithmId: string
+  items: Array<{ videoId: string; score?: number }>
+  fallback: boolean
+  warnings: string[]
+}
+
+/** Server-side progress of one participant (contract C12), the source of truth for resuming. */
+export interface ResearchParticipantProgress {
+  /** Oldest completion first. */
+  completedVideoIds: string[]
+  completedVideoCount: number
+  /** Videos the participant reported unavailable and did not complete (resolved: never shown or ranked again). */
+  skippedVideoIds: string[]
+  videoPhaseComplete: boolean
+  questionnaireSubmitted: boolean
+  completed: boolean
+}
+
+/**
+ * `POST /research/experiments/:id/assignment` body: the participant id is
+ * always server-assigned. This is the only request that sets the participant
+ * row's `profile` and `contactAgain`.
+ */
+export interface ResearchAssignmentRequest {
+  /** Recruitment id (e.g. a Prolific PID), or the imported participant id to claim in manual mode. */
+  externalId?: string
+  profile?: string
+  contactAgain?: boolean
 }
 
 export interface ResearchParticipantAssignment {
   participantId: string
+  externalId: string
   algorithmId: string
   assignmentSource: AlgorithmAssignmentSource
+  progress: ResearchParticipantProgress
+  /** The experiment owner joined outside preview: the rows are real study data. */
+  ownerParticipant: boolean
+}
+
+/** `GET /research/experiments/:id/progress`; an owner without a binding gets `preview: true` and an empty progress. */
+export interface ResearchProgressResult {
+  participantId: string
+  progress: ResearchParticipantProgress
+  preview: boolean
 }
 
 export interface ResearchInteractionAcknowledgement {
-  saved?: boolean
-  interactionId?: string
-  completedVideoCount?: number
-  videoPhaseComplete?: boolean
+  saved: boolean
+  interactionId: string
+  createdAt: string
+  completedVideoCount: number
+  skippedVideoCount: number
+  videoPhaseComplete: boolean
 }
 
 /** `PUT /research/experiments/:id/database` answer: the new optimistic-concurrency version (contract C2). */
 export interface ResearchExperimentSyncResult {
   syncVersion: number
+  /**
+   * The stored status after the save: a save never changes the status of an
+   * existing experiment (only PATCH publishes, unpublishes or archives); a new
+   * experiment starts with the status it was created with.
+   */
+  status: ExperimentStatus
+  /** Server timestamps (a save never sends them). */
+  createdAt: string
+  updatedAt: string
+  /** Non-blocking notes (`RESEARCH_SAVE_WARNING_CODES`), e.g. guessable manual-mode participant ids. */
+  warnings: Array<{ code: string; message: string }>
 }
 
 export interface ResearchSyntheticRunStart {
@@ -446,10 +596,7 @@ export interface ResearchSyntheticRunStart {
   estimatedCalls: number
 }
 
-/**
- * `GET /research/capabilities` (researcher auth, contracts C8 and P5).
- * Normalised so servers without the Python-project fields read as "unavailable".
- */
+/** `GET /research/capabilities` (researcher auth), validated field by field. */
 export async function getResearchCapabilities(options?: RequestOptions): Promise<ResearchCapabilities> {
   return normalizeResearchCapabilities(await api.get<unknown>('/research/capabilities', options))
 }
@@ -532,8 +679,9 @@ export function getResearchEnvironments(options?: RequestOptions): Promise<Resea
 
 /**
  * `POST /research/environments` → 202 while the build runs. 400 VALIDATION
- * names the offending requirement line; 409 ENVIRONMENT_QUOTA_EXCEEDED when
- * the per-researcher count or bytes are exhausted.
+ * names the offending requirement line; 409 ENVIRONMENT_QUOTA_EXCEEDED /
+ * COMPUTE_QUOTA_EXCEEDED; 503 EXECUTOR_BUSY (Retry-After) / EXECUTOR_UNAVAILABLE;
+ * 507 ENV_STORAGE_FULL.
  */
 export async function createResearchEnvironment(input: {
   name: string
@@ -554,7 +702,7 @@ export async function rebuildResearchEnvironment(id: string): Promise<ResearchEn
   return response.environment
 }
 
-/** `DELETE /research/environments/:id` — 409 ENVIRONMENT_IN_USE while a non-archived experiment references it. */
+/** `DELETE /research/environments/:id` — 409 ENVIRONMENT_IN_USE while any experiment (archived included) references it. */
 export function deleteResearchEnvironment(id: string): Promise<void> {
   return api.del(apiPath`/research/environments/${id}`)
 }
@@ -577,8 +725,41 @@ export function validateResearchProject(
   return api.post<ResearchProjectValidation>('/research/projects/validate', body, options)
 }
 
-export function getPublishedAlgorithms(): Promise<Page<PublishedAlgorithmSummary>> {
-  return api.get<Page<PublishedAlgorithmSummary>>('/research/published-algorithms')
+export function getPublishedAlgorithms(params: PageParams = {}, options?: RequestOptions): Promise<Page<PublishedAlgorithmSummary>> {
+  return api.get<Page<PublishedAlgorithmSummary>>(`/research/published-algorithms${qs({ cursor: params.cursor, limit: params.limit })}`, options)
+}
+
+/** Lists `readAllPages` stopped at its page cap while the server had more (`isTruncatedList`). */
+const truncatedLists = new WeakSet<readonly unknown[]>()
+
+/** True when this list (as returned by a `listAll…` helper) was cut at the page cap: the UI says so. */
+export function isTruncatedList(list: readonly unknown[] | null | undefined): boolean {
+  return Boolean(list) && truncatedLists.has(list as readonly unknown[])
+}
+
+/** Pages a listing to its end, bounded (`maxPages`) against a cursor that never ends. */
+export async function readAllPages<T>(readPage: (cursor: string | null) => Promise<Page<T>>, maxPages = 40): Promise<T[]> {
+  const items: T[] = []
+  const seen = new Set<string>()
+  let cursor: string | null = null
+  for (let page = 0; page < maxPages; page += 1) {
+    const result: Page<T> = await readPage(cursor)
+    items.push(...(Array.isArray(result.items) ? result.items : []))
+    cursor = typeof result.nextCursor === 'string' && result.nextCursor ? result.nextCursor : null
+    if (!cursor || seen.has(cursor)) {
+      cursor = null
+      break
+    }
+    seen.add(cursor)
+  }
+  // The cap was reached with a next page still announced: the list is incomplete.
+  if (cursor) truncatedLists.add(items)
+  return items
+}
+
+/** The whole published-algorithm catalog (`nextCursor` followed; 100 per page, at most 40 pages). */
+export function listAllPublishedAlgorithms(options?: RequestOptions): Promise<PublishedAlgorithmSummary[]> {
+  return readAllPages((cursor) => getPublishedAlgorithms({ cursor, limit: 100 }, options))
 }
 
 export async function getPublishedAlgorithm(id: string, version?: number): Promise<PublishedAlgorithmDetail> {
@@ -605,23 +786,22 @@ export function unpublishResearchAlgorithm(id: string): Promise<void> {
   return api.del(apiPath`/research/published-algorithms/${id}`)
 }
 
-export function rankResearchExperiment(
-  code: string,
-  input: {
-    participantId: string
-    algorithmId: string
-    candidateIds: string[]
-    sourceVideoId?: string
-    limit: number
-  },
-): Promise<ResearchExperimentRankResult> {
-  return api.post<ResearchExperimentRankResult>(
-    apiPath`/research/experiments/code/${code}/rank`,
-    input,
-  )
+/**
+ * `POST /research/experiments/code/:code/rank` (contract C13). Undefined fields
+ * are left out of the body (the schema is strict). 429 RATE_LIMITED carries
+ * `retryAfterSeconds` on the thrown ApiError.
+ */
+export function rankResearchExperiment(code: string, input: ResearchRankRequest, options?: RequestOptions): Promise<ResearchRankResult> {
+  const body: ResearchRankRequest = { limit: input.limit }
+  if (input.participantId) body.participantId = input.participantId
+  if (input.algorithmId) body.algorithmId = input.algorithmId
+  if (input.candidateIds) body.candidateIds = input.candidateIds
+  if (input.sourceVideoId) body.sourceVideoId = input.sourceVideoId
+  if (input.preview) body.preview = true
+  return api.post<ResearchRankResult>(apiPath`/research/experiments/code/${code}/rank`, body, options)
 }
 
-/** `GET /research/experiments/mine?limit&cursor` — one page (updatedAt desc, id desc). */
+/** `GET /research/experiments/mine?limit&cursor` — one page of draft summaries (updatedAt desc, id desc). */
 export function getMyResearchExperiments(params: PageParams = {}, options?: RequestOptions): Promise<Page<ExperimentDraft>> {
   return api.get<Page<ExperimentDraft>>(`/research/experiments/mine${qs({ cursor: params.cursor, limit: params.limit })}`, options)
 }
@@ -644,56 +824,161 @@ export async function listAllMyResearchExperiments(options?: RequestOptions): Pr
   return items
 }
 
+/**
+ * `POST /research/experiments/:id/assignment` (contract C12). Idempotent:
+ * joining again returns the same binding and fresh progress. Undefined fields
+ * are left out (a omitted profile/contactAgain keeps the stored value).
+ */
 export function assignResearchExperimentParticipant(
   id: string,
-  input: { participantId: string; profile?: string; contactAgain?: boolean },
+  input: ResearchAssignmentRequest = {},
+  options?: RequestOptions,
 ): Promise<ResearchParticipantAssignment> {
-  return api.post<ResearchParticipantAssignment>(apiPath`/research/experiments/${id}/assignment`, input)
+  const body: ResearchAssignmentRequest = {}
+  if (input.externalId?.trim()) body.externalId = input.externalId.trim()
+  if (input.profile !== undefined) body.profile = input.profile
+  if (input.contactAgain !== undefined) body.contactAgain = input.contactAgain
+  return api.post<ResearchParticipantAssignment>(apiPath`/research/experiments/${id}/assignment`, body, options)
+}
+
+/** `GET /research/experiments/:id/progress` — 403 before joining. */
+export function getResearchExperimentProgress(id: string, options?: RequestOptions): Promise<ResearchProgressResult> {
+  return api.get<ResearchProgressResult>(apiPath`/research/experiments/${id}/progress`, options)
 }
 
 /** Requires `experiment.syncVersion` to match the stored value; 409 CONFLICT otherwise (contract C2). */
 export function saveResearchExperimentDatabase(
   id: string,
-  payload: ResearchExperimentDatabasePayload,
+  payload: ResearchExperimentSyncPayload,
 ): Promise<ResearchExperimentSyncResult> {
   return api.put<ResearchExperimentSyncResult>(apiPath`/research/experiments/${id}/database`, payload)
 }
 
+/**
+ * `POST …/interactions`: `user` is the participant reference only (`profile`/`contactAgain` → 400).
+ * Idempotent per `interaction.interactionId`: re-sending the same id stores nothing new.
+ */
 export function appendResearchExperimentInteraction(
   id: string,
-  payload: { user: ExperimentUserRow; interaction: ExperimentInteractionRow },
+  payload: { user: ParticipantReference; interaction: ParticipantInteractionRow },
+  options?: RequestOptions,
 ): Promise<ResearchInteractionAcknowledgement> {
   return api.post<ResearchInteractionAcknowledgement>(
     apiPath`/research/experiments/${id}/interactions`,
     payload,
+    options,
   )
-}
-
-export function submitResearchExperimentQuestionnaire(
-  id: string,
-  payload: {
-    user: ExperimentUserRow
-    responses: Array<{ questionId: string; answerText: string; answerValue: number | null }>
-  },
-): Promise<{ responses: unknown[] }> {
-  return api.post<{ responses: unknown[] }>(
-    apiPath`/research/experiments/${id}/questionnaire-responses`,
-    payload,
-  )
-}
-
-export function getResearchExperimentDatabase(id: string, options?: RequestOptions): Promise<ResearchExperimentDatabasePayload> {
-  return api.get<ResearchExperimentDatabasePayload>(apiPath`/research/experiments/${id}/database`, options)
-}
-
-export function getResearchExperimentByCode(code: string, options?: RequestOptions): Promise<ResearchExperimentDatabasePayload> {
-  return api.get<ResearchExperimentDatabasePayload>(apiPath`/research/experiments/code/${code}`, options)
 }
 
 /**
- * `POST /research/experiments/:id/invitations/send` (contract C4). Answers fast;
- * delivery happens in the background. `resendPending` re-issues every
- * unaccepted invitation (token rotated).
+ * `POST …/questionnaire-responses` — stored once per participant (contract
+ * C12). Re-posting the same `submissionId` is an idempotent 200; any other
+ * second submission is 409 QUESTIONNAIRE_ALREADY_SUBMITTED.
+ */
+export function submitResearchExperimentQuestionnaire(
+  id: string,
+  payload: {
+    user: ParticipantReference
+    submissionId: string
+    responses: Array<{ questionId: string; answerText: string; answerValue: number | null }>
+  },
+  options?: RequestOptions,
+): Promise<{ responses: ExperimentQuestionnaireResponseRow[] }> {
+  return api.post<{ responses: ExperimentQuestionnaireResponseRow[] }>(
+    apiPath`/research/experiments/${id}/questionnaire-responses`,
+    payload,
+    options,
+  )
+}
+
+/** Owner study summary (contract C15): complete draft, definition tables, row counts. */
+export function getResearchExperimentDatabase(id: string, options?: RequestOptions): Promise<ResearchStudySummaryPayload> {
+  return api.get<ResearchStudySummaryPayload>(apiPath`/research/experiments/${id}/database`, options)
+}
+
+export interface TablePageParams {
+  cursor?: string | null
+  limit?: number
+  /** Interactions table only: the rows of one source, newest first (its own cursors). */
+  source?: InteractionSource
+}
+
+/** `GET /research/experiments/:id/tables/:table?limit&cursor` (owner): one keyset page plus the row count. */
+export function getResearchExperimentTable<T = Record<string, unknown>>(
+  id: string,
+  table: ResearchTableName,
+  params: TablePageParams = {},
+  options?: RequestOptions,
+): Promise<TablePage<T>> {
+  return api.get<TablePage<T>>(
+    `${apiPath`/research/experiments/${id}/tables/${table}`}${qs({ limit: params.limit, cursor: params.cursor, source: params.source })}`,
+    options,
+  )
+}
+
+/** One (arm, source, outcome, reason) group of an experiment's ranking events. */
+export interface ResearchRankingSummaryGroup {
+  algorithmId: string
+  source: RankingEventSource
+  outcome: RankingOutcome
+  /** `''` when the attempt did not fall back and no custom stage failed. */
+  reason: RankingReason
+  count: number
+  /** Events of the group whose `warnings` list is not empty. */
+  withWarnings: number
+  /** Sum of the group's `latencyMs` (average = latencyMsTotal / count). */
+  latencyMsTotal: number
+}
+
+/**
+ * `GET /research/experiments/:id/ranking-summary` (owner): every ranking event
+ * of the experiment aggregated by the server (no row limit).
+ */
+export interface ResearchRankingSummary {
+  total: number
+  /** Oldest and newest event time (ISO), null without events. */
+  firstAt: string | null
+  lastAt: string | null
+  groups: ResearchRankingSummaryGroup[]
+  /** The most frequent warning texts (at most five), most frequent first. */
+  topWarnings: Array<{ message: string; count: number }>
+}
+
+export function getResearchRankingSummary(id: string, options?: RequestOptions): Promise<ResearchRankingSummary> {
+  return api.get<ResearchRankingSummary>(apiPath`/research/experiments/${id}/ranking-summary`, options)
+}
+
+/**
+ * `GET /research/experiments/:id/export?format&table` (owner): the server
+ * streams the attachment (CSV with a UTF-8 BOM and formula-injection guard, or
+ * JSON); without `table`, JSON only, the whole study.
+ */
+export function downloadResearchExperimentExport(
+  id: string,
+  input: { format: ExportFormat; table?: ResearchTableName },
+  options?: RequestOptions,
+): Promise<DownloadedFile> {
+  return api.download(
+    `${apiPath`/research/experiments/${id}/export`}${qs({ format: input.format, table: input.table })}`,
+    `${input.table ?? 'study'}.${input.format}`,
+    options,
+  )
+}
+
+/**
+ * Participant view of a published study (contract C15). Sent with an ETag
+ * (`cache-control: private, no-cache`): the browser revalidates and serves the
+ * cached body on `304`, so nothing here may defeat its HTTP cache.
+ */
+export function getResearchExperimentByCode(code: string, options?: RequestOptions): Promise<ResearchParticipantStudyPayload> {
+  return api.get<ResearchParticipantStudyPayload>(apiPath`/research/experiments/code/${code}`, options)
+}
+
+/**
+ * `POST /research/experiments/:id/invitations/send` (contract C4/C16). Answers
+ * fast; delivery happens in the background. `resendPending` re-issues every
+ * unaccepted invitation (token rotated). 409 INVITATION_QUOTA_EXCEEDED when the
+ * researcher's daily email cap would be exceeded (nothing is issued then).
  */
 export function sendResearchExperimentInvitations(
   id: string,
@@ -746,21 +1031,62 @@ export function enrichResearchExperimentVideos(
   return api.post<ResearchVideoEnrichmentPayload>(apiPath`/research/experiments/${id}/videos/enrich`, payload)
 }
 
+/** `PATCH /research/experiments/:id` (strict body) → the updated draft summary (no raw import fields). */
 export function patchResearchExperiment(
   id: string,
   patch: { status?: ExperimentStatus; shareData?: boolean; shareAlgorithm?: boolean },
 ): Promise<{ experiment: ExperimentDraft }> {
-  return api.patch<{ experiment: ExperimentDraft }>(apiPath`/research/experiments/${id}`, patch)
+  const body: { status?: ExperimentStatus; shareData?: boolean; shareAlgorithm?: boolean } = {}
+  if (patch.status !== undefined) body.status = patch.status
+  if (patch.shareData !== undefined) body.shareData = patch.shareData
+  if (patch.shareAlgorithm !== undefined) body.shareAlgorithm = patch.shareAlgorithm
+  return api.patch<{ experiment: ExperimentDraft }>(apiPath`/research/experiments/${id}`, body)
 }
 
 export function deleteResearchExperiment(id: string): Promise<void> {
   return api.del(apiPath`/research/experiments/${id}`)
 }
 
-export function getSharedResearchDatasets(options?: RequestOptions): Promise<Page<SharedResearchDatasetSummary>> {
-  return api.get<Page<SharedResearchDatasetSummary>>('/research/shared-datasets', options)
+/** `GET /research/shared-datasets` (researchers only; no study codes). */
+export function getSharedResearchDatasets(params: PageParams = {}, options?: RequestOptions): Promise<Page<SharedResearchDatasetSummary>> {
+  return api.get<Page<SharedResearchDatasetSummary>>(
+    `/research/shared-datasets${qs({ cursor: params.cursor, limit: params.limit })}`,
+    options,
+  )
 }
 
-export function getSharedResearchDatasetDatabase(id: string, options?: RequestOptions): Promise<ResearchExperimentDatabasePayload> {
-  return api.get<ResearchExperimentDatabasePayload>(apiPath`/research/shared-datasets/${id}/database`, options)
+/** Every shared dataset (`nextCursor` followed; 50 per page, at most 40 pages). */
+export function listAllSharedResearchDatasets(options?: RequestOptions): Promise<SharedResearchDatasetSummary[]> {
+  return readAllPages((cursor) => getSharedResearchDatasets({ cursor, limit: 50 }, options))
+}
+
+/** Anonymized summary of a shared dataset (definition tables + counts). */
+export function getSharedResearchDatasetDatabase(id: string, options?: RequestOptions): Promise<SharedDatasetSummaryPayload> {
+  return api.get<SharedDatasetSummaryPayload>(apiPath`/research/shared-datasets/${id}/database`, options)
+}
+
+/** One keyset page of a shared (anonymized) table. */
+export function getSharedResearchDatasetTable<T = Record<string, unknown>>(
+  id: string,
+  table: SharedResearchTableName,
+  params: TablePageParams = {},
+  options?: RequestOptions,
+): Promise<TablePage<T>> {
+  return api.get<TablePage<T>>(
+    `${apiPath`/research/shared-datasets/${id}/tables/${table}`}${qs({ limit: params.limit, cursor: params.cursor, source: params.source })}`,
+    options,
+  )
+}
+
+/** Streamed export of a shared dataset (anonymized rows; whole-study JSON without `table`). */
+export function downloadSharedResearchDatasetExport(
+  id: string,
+  input: { format: ExportFormat; table?: SharedResearchTableName },
+  options?: RequestOptions,
+): Promise<DownloadedFile> {
+  return api.download(
+    `${apiPath`/research/shared-datasets/${id}/export`}${qs({ format: input.format, table: input.table })}`,
+    `shared-${input.table ?? 'dataset'}.${input.format}`,
+    options,
+  )
 }

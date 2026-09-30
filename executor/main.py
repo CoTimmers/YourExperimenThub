@@ -51,7 +51,13 @@ def main() -> int:
         os.makedirs(docker_config, exist_ok=True)
     log_event("environment_scrubbed", removedCount=len(removed), removed=removed[:50])
 
-    service = ExecutorService(config, DockerCli(config))
+    def fatal(message: str) -> None:
+        # The runtime canary failed after the base image was built in the
+        # background: refuse to keep running (the same refusal as at startup).
+        log_event("startup_refused", level="error", error=message)
+        os._exit(1)
+
+    service = ExecutorService(config, DockerCli(config), on_fatal=fatal)
     try:
         service.startup()
     except SystemExit as error:
@@ -70,7 +76,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     log_event("server_started", address=f"http://{config.host}:{config.port}", runtime=config.sandbox_runtime,
-              insecureRuntime=service.insecure_runtime, maxWarmSandboxes=config.max_warm_sandboxes,
+              insecureRuntime=service.insecure_runtime, runtimeVerified=service.runtime_verified, maxWarmSandboxes=config.max_warm_sandboxes,
               maxConcurrentExecutions=config.max_concurrent_executions, envMaxMb=config.env_max_mb,
               envTotalMaxGb=config.env_total_max_gb)
     serve_forever(server, on_stop=service.shutdown)

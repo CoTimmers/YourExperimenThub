@@ -33,7 +33,10 @@ function nonNegativeNumber(value: unknown): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
 }
 
-/** Tolerates older servers that do not report the project fields yet (they become "unavailable"). */
+/**
+ * Validates `GET /research/capabilities` field by field: anything that is not
+ * exactly `true` reads as unavailable, quotas must be positive finite numbers.
+ */
 export function normalizeResearchCapabilities(value: unknown): ResearchCapabilities {
   if (!value || typeof value !== 'object') return DEFAULT_RESEARCH_CAPABILITIES
   const candidate = value as Partial<Record<keyof ResearchCapabilities, unknown>>
@@ -53,7 +56,7 @@ export function normalizeResearchCapabilities(value: unknown): ResearchCapabilit
 }
 
 export const PYTHON_PROJECTS_UNAVAILABLE_MESSAGE =
-  'Python projects are not available on this server: the sandbox executor is not configured or not ready (EXECUTOR_URL / EXECUTOR_TOKEN). Use the quick function mode, or ask the operator to enable the executor.'
+  'Python projects are not available on this server: the sandbox executor is not configured, not ready, or its sandbox runtime has not proved kernel isolation (EXECUTOR_URL / EXECUTOR_TOKEN, gVisor). Use the quick function mode, or ask the operator to enable the executor.'
 
 export interface PythonProjectAvailability {
   /** Projects can be edited, validated and published. */

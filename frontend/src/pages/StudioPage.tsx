@@ -13,6 +13,8 @@ const MAX_TITLE_LEN = 100
 const MAX_DESCRIPTION_LEN = 5000
 const MAX_TAGS = 10
 const MAX_TAG_LEN = 30
+/** The server's `tags` field: one comma-separated string of at most 1 000 characters. */
+const MAX_TAGS_INPUT_LEN = 1000
 
 function errMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : 'Something went wrong. Please try again.'
@@ -321,6 +323,7 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
                 id="studio-edit-tags"
                 className="input"
                 value={tagsInput}
+                maxLength={MAX_TAGS_INPUT_LEN}
                 disabled={saving}
                 placeholder="gaming, tutorial, music"
                 onChange={(e) => setTagsInput(e.currentTarget.value)}

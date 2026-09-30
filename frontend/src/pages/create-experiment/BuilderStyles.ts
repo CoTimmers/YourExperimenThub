@@ -4,6 +4,8 @@
  * index.css is shared/frozen.
  */
 export const PAGE_CSS = `
+.builder-lock { border: 0; margin: 0; padding: 0; min-width: 0; }
+.builder-lock:disabled { opacity: 0.62; }
 .builder-page { max-width: 1180px; margin: 0 auto; }
 .builder-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .builder-head h1 { font-size: 26px; font-weight: 650; }
@@ -85,6 +87,7 @@ export const PAGE_CSS = `
 .builder-row span { color: var(--text-2); }
 .builder-row strong { text-align: right; font-weight: 500; }
 .builder-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+.builder-status-note { margin-top: 10px; color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .builder-main-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
 .builder-publish-backdrop { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(0, 0, 0, .62); }
 .builder-publish-dialog { width: min(440px, 100%); padding: 22px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: 0 24px 60px rgba(0, 0, 0, .4); }

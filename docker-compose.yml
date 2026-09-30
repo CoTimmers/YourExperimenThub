@@ -12,7 +12,8 @@
 #   3. Open http://localhost:8080  (smoke test: node scripts/e2e-smoke.mjs,
 #      with RESEARCHER_SIGNUP_CODE exported from the same .env)
 #   See .env.example for every knob (cookie security, invitation TTL, trusted
-#   upstream proxies, recommender budgets).
+#   upstream proxies, upload/media limits, database pool and PostgreSQL
+#   settings, recommender budgets).
 #
 # SCALING (single host):
 #   docker compose up -d --scale api=3
@@ -45,22 +46,41 @@ services:
       PORT: "7010"
       LOG_REQUESTS: ${RECOMMENDER_LOG_REQUESTS:-1}
       # Memory contract, self-checked at startup (recommender/README.md
-      # "Memory budget"): MAX_CONCURRENT_REQUESTS x SANDBOX_MEMORY_MB +
-      # PARENT_MEMORY_HEADROOM_MB must fit mem_limit below.
-      # Defaults: 3 x 512 + 256 = 1792 MB <= 2048 MB. When it does not fit the
-      # service lowers its concurrency (logged warning); when not even one
-      # sandbox child fits it refuses to start instead of letting the OOM
-      # killer take the HTTP parent.
-      MAX_CONCURRENT_REQUESTS: ${RECOMMENDER_MAX_CONCURRENT_REQUESTS:-3}
-      REQUEST_QUEUE_TIMEOUT_SECONDS: ${RECOMMENDER_QUEUE_TIMEOUT_SECONDS:-0.05}
+      # "Memory budget"): MAX_CONCURRENT_RESEARCH_REQUESTS x
+      # (SANDBOX_MEMORY_MB + SANDBOX_WORKER_MAX_RSS_MB) + RESEARCH_DATASET_CACHE_MB
+      # + PARENT_MEMORY_HEADROOM_MB must fit mem_limit below. (Host variables
+      # are RECOMMENDER_-prefixed; the executor overlay's sandboxes have their
+      # own EXECUTOR_SANDBOX_MEMORY_MB.)
+      # Defaults: 3 x (512 + 160) + 128 + 256 = 2400 MB <= 3072 MB. When it does
+      # not fit the service lowers its research concurrency (logged warning);
+      # when not even one slot fits it refuses to start instead of letting the
+      # OOM killer take the HTTP parent.
+      # Research (custom Python, imported histories) and ordinary feed ranking
+      # have separate slots; one pre-started sandbox worker per research slot.
+      MAX_CONCURRENT_RESEARCH_REQUESTS: ${RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS:-3}
+      RESEARCH_QUEUE_TIMEOUT_SECONDS: ${RECOMMENDER_RESEARCH_QUEUE_TIMEOUT_SECONDS:-5}
+      MAX_CONCURRENT_FEED_REQUESTS: ${RECOMMENDER_MAX_CONCURRENT_FEED_REQUESTS:-8}
+      FEED_QUEUE_TIMEOUT_SECONDS: ${RECOMMENDER_FEED_QUEUE_TIMEOUT_SECONDS:-0.05}
       # Socket timeout + total deadline for reading one request body; bodies
       # are read before a concurrency slot is taken.
       REQUEST_SOCKET_TIMEOUT_SECONDS: ${RECOMMENDER_SOCKET_TIMEOUT_SECONDS:-10}
+      # Connections served at once (one thread each, counted by pids_limit);
+      # beyond it the accept loop answers 503 RECOMMENDER_BUSY.
+      MAX_CONNECTION_THREADS: ${RECOMMENDER_MAX_CONNECTION_THREADS:-32}
       PARENT_MEMORY_HEADROOM_MB: ${RECOMMENDER_PARENT_MEMORY_HEADROOM_MB:-256}
+      # Imported interaction histories cached per (owner, experiment,
+      # datasetKey), bounded by bytes (a real upper bound), entries and age.
+      RESEARCH_DATASET_CACHE_MB: ${RECOMMENDER_DATASET_CACHE_MB:-128}
+      RESEARCH_DATASET_CACHE_ENTRIES: ${RECOMMENDER_DATASET_CACHE_ENTRIES:-32}
+      RESEARCH_DATASET_CACHE_TTL_SECONDS: ${RECOMMENDER_DATASET_CACHE_TTL_SECONDS:-3600}
+      READINESS_CACHE_SECONDS: ${RECOMMENDER_READINESS_CACHE_SECONDS:-30}
       # Optional researcher-sandbox budget overrides (see recommender/README.md).
       SANDBOX_STAGE_WALL_SECONDS: ${SANDBOX_STAGE_WALL_SECONDS:-3.0}
       SANDBOX_PIPELINE_WALL_SECONDS: ${SANDBOX_PIPELINE_WALL_SECONDS:-8.0}
-      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-512}
+      SANDBOX_MEMORY_MB: ${RECOMMENDER_SANDBOX_MEMORY_MB:-512}
+      # A template worker is replaced after this many tasks or above this RSS.
+      SANDBOX_WORKER_MAX_TASKS: ${RECOMMENDER_SANDBOX_WORKER_MAX_TASKS:-500}
+      SANDBOX_WORKER_MAX_RSS_MB: ${RECOMMENDER_SANDBOX_WORKER_MAX_RSS_MB:-160}
     init: true
     read_only: true
     tmpfs:
@@ -69,9 +89,14 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 64
+    # Processes + threads, self-checked at startup (recommender/README.md
+    # "Process budget"): 3 fixed + MAX_CONNECTION_THREADS + 4 per research
+    # slot (template worker, its single-use task process — RLIMIT_NPROC=1, so
+    # no descendants — a respawn thread, a template being replaced) + 8
+    # headroom. Defaults: 3 + 32 + 4 x 3 + 8 = 55 <= 128.
+    pids_limit: 128
     # Sized for the defaults above (tmpfs /tmp is charged to this cgroup too).
-    mem_limit: ${RECOMMENDER_MEM_LIMIT:-2g}
+    mem_limit: ${RECOMMENDER_MEM_LIMIT:-3g}
     restart: unless-stopped
     networks:
       - recommender_internal
@@ -84,6 +109,31 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    # Explicit sizing instead of the image defaults (128 MB shared_buffers,
+    # 4 MB work_mem, 2 parallel workers per query, spinning-disk costs).
+    # Defaults suit a 4-8 GB VPS that also runs the API and the recommender;
+    # every knob is a POSTGRES_* variable (.env.example). max_connections must
+    # cover api replicas x DATABASE_POOL_SIZE + the migrate service + a few
+    # maintenance sessions.
+    command:
+      - postgres
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-100}
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-512MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-2GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - max_parallel_workers_per_gather=${POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER:-1}
+      - -c
+      - random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}
+    # Parallel queries exchange data through /dev/shm, which Docker caps at
+    # 64 MB by default.
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
     environment:
       POSTGRES_USER: yeh
       # Required even though the DB lives only on an internal Docker network.
@@ -104,8 +154,11 @@ services:
   # backend/prisma/migrations (authored with `npm run db:migrate`, see
   # CONTRIBUTING.md; `docker compose run --rm migrate prisma migrate status`
   # inspects the database). No restart policy: it must run exactly once per up.
+  # It runs the API image (built by the api service below), not a second
+  # ~800 MB build of the same Dockerfile.
   migrate:
-    build: ./backend
+    image: ${API_IMAGE:-yourexperimenthub-api:local}
+    pull_policy: never
     environment:
       DATABASE_URL: postgresql://yeh:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/yourexperimenthub
       RUN_MIGRATIONS: "true"
@@ -126,15 +179,38 @@ services:
     restart: "no"
 
   api:
+    # One image for api and migrate: built here, tagged API_IMAGE (a local
+    # name by default; never pulled from a registry).
     build: ./backend
+    image: ${API_IMAGE:-yourexperimenthub-api:local}
+    pull_policy: never
     environment:
       NODE_ENV: production
       PORT: "3001"
       DATABASE_URL: postgresql://yeh:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env}@postgres:5432/yourexperimenthub
+      # Prisma pool of EACH api replica (appended to DATABASE_URL as
+      # connection_limit / pool_timeout). replicas x this must stay below
+      # POSTGRES_MAX_CONNECTIONS.
+      DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
+      DATABASE_POOL_TIMEOUT_SECONDS: ${DATABASE_POOL_TIMEOUT_SECONDS:-10}
       # Required, >= 32 chars, no default — generate with: openssl rand -hex 48
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required in .env — generate one with openssl rand -hex 48}
       UPLOAD_DIR: /app/uploads
-      MAX_UPLOAD_MB: "500"
+      # Uploads. Above 500 MB, also raise client_max_body_size in
+      # infra/nginx.conf (MAX_UPLOAD_MB + ~20 MB of multipart framing).
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-500}
+      USER_QUOTA_MB: ${USER_QUOTA_MB:-2048}
+      # Participants register themselves; only researchers upload unless true.
+      ALLOW_PARTICIPANT_UPLOADS: ${ALLOW_PARTICIPANT_UPLOADS:-false}
+      # Platform-wide media cap and the free-space floor of the media volume
+      # (shared with the pgdata volume on one disk): 507 STORAGE_FULL.
+      MEDIA_TOTAL_MAX_GB: ${MEDIA_TOTAL_MAX_GB:-50}
+      MEDIA_MIN_FREE_GB: ${MEDIA_MIN_FREE_GB:-5}
+      UPLOAD_TMP_MAX_AGE_HOURS: ${UPLOAD_TMP_MAX_AGE_HOURS:-6}
+      # Search statement timeout; view-counter flush interval (counts lag by
+      # at most this much per replica).
+      SEARCH_TIMEOUT_MS: ${SEARCH_TIMEOUT_MS:-2000}
+      VIEW_FLUSH_INTERVAL_MS: ${VIEW_FLUSH_INTERVAL_MS:-5000}
       # Same-origin in production (nginx proxies /api), so CORS barely matters;
       # set it to the public origin anyway for correctness.
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
@@ -175,6 +251,8 @@ services:
       ALLOW_OPEN_RESEARCHER_SIGNUP: ${ALLOW_OPEN_RESEARCHER_SIGNUP:-false}
       # Participant invitations expire this many days after being (re)issued.
       INVITATION_TTL_DAYS: ${INVITATION_TTL_DAYS:-30}
+      # Invitation emails one researcher may send per UTC day.
+      RESEARCH_MAX_INVITATION_EMAILS_PER_DAY: ${RESEARCH_MAX_INVITATION_EMAILS_PER_DAY:-500}
       # Schema sync is owned by the one-shot migrate service above.
       RUN_MIGRATIONS: "false"
     volumes:

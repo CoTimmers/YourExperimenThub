@@ -140,5 +140,23 @@ class FakeBinaryTests(unittest.TestCase):
             self.cli.run(["frobnicate"])
 
 
+class DockerCliEnvironmentTests(unittest.TestCase):
+    def test_every_docker_client_runs_with_a_pinned_gomaxprocs(self) -> None:
+        """Attached `docker run -i` clients live in the executor's cgroup for
+        a sandbox's whole life; their thread count must not follow the host's
+        CPU count (the executor's pids budget)."""
+        from unittest import mock
+
+        cli = DockerCli(test_config())
+        with mock.patch("subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=b"29.7.2", stderr=b"")
+            cli.server_version()
+        self.assertEqual(run.call_args.kwargs["env"]["GOMAXPROCS"], "2")
+        with mock.patch("subprocess.Popen") as popen:
+            cli.popen(["run", "-i", "x"])
+        self.assertEqual(popen.call_args.kwargs["env"]["GOMAXPROCS"], "2")
+        self.assertIn("PATH", popen.call_args.kwargs["env"])
+
+
 if __name__ == "__main__":
     unittest.main()

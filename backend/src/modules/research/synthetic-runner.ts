@@ -29,11 +29,17 @@ import {
   MAX_EXPERIMENT_RANK_CANDIDATES,
   MAX_EXPERIMENT_RANK_INTERACTIONS,
   isRecommenderBusyError,
+  newestSerialized,
   rankExperimentWithPython,
+  serializeInteractions,
   type PythonExperimentInteraction,
   type PythonExperimentRankingRequest,
   type PythonExperimentRankingResponse,
+  type RankingHistory,
+  type SerializedInteractions,
 } from './python-filter-client.js';
+import type { ExperimentDataVersion } from './data-version.js';
+import { importedDatasetKey } from './imported-interactions.js';
 import { parsePublishedAlgorithmSnapshots, publishedAlgorithmArmId } from './published-algorithms.js';
 import {
   PYTHON_POST_FILTER_METHODS,
@@ -68,6 +74,8 @@ import {
   type ProjectRankTarget,
 } from './project-ranking.js';
 import { pythonOutcomeReason, recordRankingEvent, type RankingFallbackReason } from './ranking-events.js';
+import { encodeQuestionnaireAnswer, isScaleQuestion } from './questionnaire.js';
+import { deleteSyntheticResults, syntheticArmIndex, syntheticParticipantId } from './synthetic-results.js';
 
 // A synthetic run must never silently use a fallback order, so it waits for a
 // Python capacity slot far longer than a participant request (heartbeating
@@ -92,6 +100,7 @@ class RecommenderBusyTimeoutError extends Error {
 
 async function rankWithBusyRetry(
   request: PythonExperimentRankingRequest,
+  history: RankingHistory,
   lease: SyntheticRunLease,
   logger: FastifyBaseLogger,
 ): Promise<PythonExperimentRankingResponse> {
@@ -99,7 +108,7 @@ async function rankWithBusyRetry(
   let attempts = 0;
   for (;;) {
     try {
-      return await rankExperimentWithPython(request);
+      return await rankExperimentWithPython(request, history);
     } catch (error) {
       if (!isRecommenderBusyError(error)) throw error;
       attempts += 1;
@@ -140,6 +149,7 @@ class ProjectRankingError extends Error {
 async function rankProjectWithBusyRetry(
   target: ProjectRankTarget,
   request: PythonExperimentRankingRequest,
+  interactions: PythonExperimentInteraction[],
   lease: SyntheticRunLease,
   logger: FastifyBaseLogger,
 ): Promise<PythonExperimentRankingResponse> {
@@ -153,7 +163,7 @@ async function rankProjectWithBusyRetry(
       ...(request.sourceVideoId ? { sourceVideoId: request.sourceVideoId } : {}),
       limit: request.limit,
       candidates: request.candidates,
-      interactions: request.interactions,
+      interactions,
     }, {
       warmTimeoutMs: config.EXECUTOR_TIMEOUT_MS,
       coldTimeoutMs: Math.max(config.EXECUTOR_COLD_RANK_TIMEOUT_MS, SYNTHETIC_COLD_RANK_TIMEOUT_MS),
@@ -663,12 +673,9 @@ async function auditedOpenRouterJson<T>(input: {
   return { value, latencyMs };
 }
 
-function configuredPrompt(value: string, fallback: string, version: number): string {
-  const clean = value.trim();
-  if (!clean) return fallback;
-  if (version >= 2) return clean;
-  if (clean.includes('{{')) return clean;
-  return `${fallback}\n\nAdditional researcher instructions:\n${clean}`;
+/** The researcher's template (validated on save), or the default one when left empty. */
+function configuredPrompt(value: string, fallback: string): string {
+  return value.trim() || fallback;
 }
 
 function eventRow(input: {
@@ -703,7 +710,8 @@ function eventRow(input: {
     recommendationLatencyMs: input.recommendationLatencyMs == null ? '' : String(input.recommendationLatencyMs),
     textFeedback: input.textFeedback ?? '',
     createdAt: new Date().toISOString(),
-    source: 'runtime',
+    // Interaction provenance (INTERACTION_SOURCES): a persona run, never a human.
+    source: 'synthetic',
     metadata: JSON.stringify(input.metadata),
   };
 }
@@ -741,6 +749,34 @@ function toPythonImportedInteraction(row: RankingInteraction): PythonExperimentI
     watchTimeMs: row.watchTimeMs.slice(0, 120),
     createdAt: interactionCreatedAt(row.createdAt),
     metadata: row.metadata.slice(0, 10_000),
+  };
+}
+
+/**
+ * The run's imported history for the recommender's dataset protocol: keyed
+ * like the participant path (same experiment version => same rows, oldest
+ * first), serialized at most once per run and only when the recommender
+ * asks for it (409 DATASET_COLD) or a project arm needs the whole list.
+ */
+interface SyntheticImportedDataset {
+  datasetKey: string;
+  /** The experiment owner: the recommender scopes its dataset cache by it. */
+  tenantId: string;
+  load: () => Promise<SerializedInteractions>;
+}
+
+function syntheticImportedDataset(
+  experiment: ExperimentDataVersion & { ownerId: string },
+  rows: readonly RankingInteraction[],
+): SyntheticImportedDataset {
+  let serialized: SerializedInteractions | null = null;
+  return {
+    datasetKey: importedDatasetKey(experiment),
+    tenantId: experiment.ownerId,
+    load: async () => {
+      serialized ??= serializeInteractions(rows.slice(-MAX_EXPERIMENT_RANK_INTERACTIONS).map(toPythonImportedInteraction));
+      return serialized;
+    },
   };
 }
 
@@ -802,7 +838,7 @@ async function rankSyntheticVideosWithPython(input: {
   participantId: string;
   algorithmId: string;
   candidates: SyntheticRankableVideo[];
-  importedInteractions: RankingInteraction[];
+  imported: SyntheticImportedDataset;
   history: SyntheticHistoryEntry[];
   limit: number;
   preFilterMethods: PythonPreFilterMethod[];
@@ -827,14 +863,11 @@ async function rankSyntheticVideosWithPython(input: {
     throw new Error('The synthetic candidate pool contains duplicate video IDs and cannot be filtered safely.');
   }
 
-  const recentHistory = input.history.slice(-MAX_EXPERIMENT_RANK_INTERACTIONS);
-  const importedCapacity = MAX_EXPERIMENT_RANK_INTERACTIONS - recentHistory.length;
-  const interactions = [
-    ...(importedCapacity > 0
-      ? input.importedInteractions.slice(-importedCapacity).map(toPythonImportedInteraction)
-      : []),
-    ...recentHistory.map((row) => toPythonHistoryInteraction(row, input.participantId)),
-  ];
+  // The persona's own history rides with every ranking; the imported history
+  // fills the rest of the bounded window (recommender: from its dataset cache).
+  const own = serializeInteractions(
+    input.history.slice(-MAX_EXPERIMENT_RANK_INTERACTIONS).map((row) => toPythonHistoryInteraction(row, input.participantId)),
+  );
 
   const rankingStartedAt = Date.now();
   const recordOutcome = (event: {
@@ -857,6 +890,7 @@ async function rankSyntheticVideosWithPython(input: {
   try {
     release = await acquireSyntheticRankingSlot(input.lease);
     const rankRequest: PythonExperimentRankingRequest = {
+      tenantId: input.imported.tenantId,
       experimentId: input.experimentId,
       participantId: input.participantId,
       algorithmId: input.algorithmId,
@@ -874,11 +908,19 @@ async function rankSyntheticVideosWithPython(input: {
         index + 1,
         candidate.channelTitle.trim() || `item:${candidate.videoId}`,
       )),
-      interactions,
     };
-    result = input.project
-      ? await rankProjectWithBusyRetry(input.project, rankRequest, input.lease, input.logger)
-      : await rankWithBusyRetry(rankRequest, input.lease, input.logger);
+    if (input.project) {
+      const imported = newestSerialized(await input.imported.load(), MAX_EXPERIMENT_RANK_INTERACTIONS - own.count);
+      const interactions = JSON.parse(`[${[imported.json, own.json].filter(Boolean).join(',')}]`) as PythonExperimentInteraction[];
+      result = await rankProjectWithBusyRetry(input.project, rankRequest, interactions, input.lease, input.logger);
+    } else {
+      result = await rankWithBusyRetry(
+        rankRequest,
+        { datasetKey: input.imported.datasetKey, own, loadDataset: input.imported.load },
+        input.lease,
+        input.logger,
+      );
+    }
   } catch (error) {
     if (error instanceof SyntheticRunLeaseLostError) throw error;
     const reason = error instanceof Error ? error.message : 'Unknown Python recommender failure';
@@ -1113,6 +1155,7 @@ async function executeSyntheticRun(
 
     const experiment = await prisma.researchExperiment.findUnique({
       where: { id: experimentId },
+      omit: { videoIds: true, importedInteractions: true, metadata: true, userIds: true },
       include: {
         videos: { where: { playable: true }, orderBy: { position: 'asc' } },
         interactions: { where: { source: 'imported' }, orderBy: [{ createdAt: 'asc' }, { interactionId: 'asc' }] },
@@ -1130,7 +1173,8 @@ async function executeSyntheticRun(
 
     // Replace the previous synthetic results and move to `running` in one
     // transaction; the lease check inside it stops a reclaimed run before it
-    // deletes anything.
+    // deletes anything. Only synthetic rows go: researcher imports (whatever
+    // their ids) and human participants are never touched.
     await prisma.$transaction(async (tx) => {
       const owned = await tx.researchExperiment.updateMany({
         where: {
@@ -1143,19 +1187,15 @@ async function executeSyntheticRun(
           syntheticRunCompleted: 0,
           syntheticRunTotal: totalRuns,
           syntheticRunError: '',
+          // Counted up as each persona run's results are committed.
           participantCount: 0,
           syntheticRunHeartbeatAt: new Date(),
           updatedAt: new Date(),
         },
       });
       if (owned.count !== 1) throw new SyntheticRunLeaseLostError(experimentId);
-      await tx.researchExperimentInteraction.deleteMany({
-        where: { experimentId, participantId: { startsWith: 'synthetic-' } },
-      });
-      await tx.researchExperimentQuestionnaireResponse.deleteMany({
-        where: { experimentId, participantId: { startsWith: 'synthetic-' } },
-      });
-      await tx.researchExperimentSyntheticLlmCall.deleteMany({ where: { experimentId } });
+      // Users, interactions, answers, LLM calls and synthetic ranking events.
+      await deleteSyntheticResults(tx, experimentId);
     }, { timeout: 60_000, maxWait: 10_000 });
 
     const persistedAlgorithmIds = new Set(experiment.algorithmRows.map((row) => row.algorithmId));
@@ -1172,30 +1212,25 @@ async function executeSyntheticRun(
     if (customAlgorithmId && persistedAlgorithmIds.has(customAlgorithmId)) {
       configuredAlgorithmOrder.push(customAlgorithmId);
     }
-    // The experiment JSON preserves the checkbox/assignment order shown in the
-    // builder. Fall back to persisted rows only for legacy records that predate
-    // that ordered field.
-    const algorithms = Array.from(new Set(
-      configuredAlgorithmOrder.length > 0
-        ? configuredAlgorithmOrder
-        : experiment.algorithmRows.map((row) => row.algorithmId),
-    ));
+    // The arm order is the builder's order (built-ins, published snapshots,
+    // then the researcher's arm), restricted to the persisted arm rows.
+    const algorithms = Array.from(new Set(configuredAlgorithmOrder));
     const allVideos = experiment.videos.map(toRankableVideo);
-    const importedInteractions: RankingInteraction[] = experiment.interactions;
-    const systemPromptTemplate = configuredPrompt(experiment.syntheticSystemPrompt, DEFAULT_SYSTEM_PROMPT, experiment.syntheticPromptVersion);
-    const choicePrompt = configuredPrompt(experiment.syntheticChoicePrompt, DEFAULT_CHOICE_PROMPT, experiment.syntheticPromptVersion);
-    const decisionPrompt = configuredPrompt(experiment.syntheticDecisionPrompt, DEFAULT_FEEDBACK_PROMPT, experiment.syntheticPromptVersion);
-    const questionnairePrompt = configuredPrompt(experiment.syntheticQuestionnairePrompt, DEFAULT_QUESTIONNAIRE_PROMPT, experiment.syntheticPromptVersion);
+    const importedDataset = syntheticImportedDataset(experiment, experiment.interactions);
+    const systemPromptTemplate = configuredPrompt(experiment.syntheticSystemPrompt, DEFAULT_SYSTEM_PROMPT);
+    const choicePrompt = configuredPrompt(experiment.syntheticChoicePrompt, DEFAULT_CHOICE_PROMPT);
+    const decisionPrompt = configuredPrompt(experiment.syntheticDecisionPrompt, DEFAULT_FEEDBACK_PROMPT);
+    const questionnairePrompt = configuredPrompt(experiment.syntheticQuestionnairePrompt, DEFAULT_QUESTIONNAIRE_PROMPT);
 
     const customPreFilter = configuredPythonFilter(
       'pre',
-      experiment.customPreFilterName ?? '',
-      experiment.customPreFilterCode ?? '',
+      experiment.customPreFilterName,
+      experiment.customPreFilterCode,
     );
     const customPostFilter = configuredPythonFilter(
       'post',
-      experiment.customPostFilterName ?? '',
-      experiment.customPostFilterCode ?? '',
+      experiment.customPostFilterName,
+      experiment.customPostFilterCode,
     );
     // Project arms (contract P5) rank in the sandbox executor; the quick
     // function source is ignored in that mode. Preconditions fail the run
@@ -1209,6 +1244,7 @@ async function executeSyntheticRun(
       projectTarget = {
         experimentId,
         ownerId: experiment.ownerId,
+        dataEpoch: experiment.dataEpoch,
         syncVersion: experiment.syncVersion,
         files: parseStoredProjectFiles(experiment.customProjectFiles),
         environmentId: experiment.customProjectEnvironmentId,
@@ -1217,8 +1253,8 @@ async function executeSyntheticRun(
     const configuredCustomAlgorithm = projectMode
       ? null
       : configuredPythonAlgorithm(
-        experiment.customAlgorithmName ?? '',
-        experiment.customAlgorithmCode ?? '',
+        experiment.customAlgorithmName,
+        experiment.customAlgorithmCode,
       );
     const publishedAlgorithmsByArm = new Map(
       publishedAlgorithmSnapshots.map((snapshot) => [
@@ -1227,12 +1263,15 @@ async function executeSyntheticRun(
       ]),
     );
 
-    for (const persona of personas) {
+    for (const [personaIndex, persona] of personas.entries()) {
       for (let run = 1; run <= persona.runCount; run += 1) {
-        const participantId = `synthetic-${persona.id}-run-${run}`;
+        const participantId = syntheticParticipantId(persona.id, run);
+        // Contract C17: arm = arms[(persona + run) % arms] (both 0-based), so
+        // every persona is spread over the arms instead of an arm getting
+        // whole personas by position in the list.
         const algorithmId = experiment.experimentPurpose === 'training'
           ? 'data-collection'
-          : algorithms.length > 0 ? algorithms[completed % algorithms.length]! : 'popularity';
+          : algorithms.length > 0 ? algorithms[syntheticArmIndex(personaIndex, run - 1, algorithms.length)]! : 'popularity';
         const promptVariables = {
           persona_name: persona.name,
           persona_description: persona.description,
@@ -1350,7 +1389,7 @@ async function executeSyntheticRun(
                 participantId,
                 algorithmId,
                 candidates: availableVideos,
-                importedInteractions,
+                imported: importedDataset,
                 history,
                 limit: rankingLimit,
                 preFilterMethods,
@@ -1556,10 +1595,13 @@ async function executeSyntheticRun(
           const answersById = new Map(questionnaireAnswers.map((answer) => [answer.questionId, answer]));
           const submissionId = `synthetic-questionnaire-${randomUUID()}`;
           const submittedAt = new Date();
-          const questionnaireRows = experiment.feedbackQuestions.map((question) => {
+          // Rows only for a questionnaire that was asked (questions of a
+          // disabled end form have no answers).
+          const questionnaireQuestions = experiment.endFormEnabled ? experiment.feedbackQuestions : [];
+          const questionnaireRows = questionnaireQuestions.map((question) => {
             const answer = answersById.get(question.questionId);
             if (!answer) throw new Error(`The LLM did not answer questionnaire question ${question.questionId}`);
-            const isScale = question.type === 'agreement' || question.type === 'likert';
+            const isScale = isScaleQuestion(question.type);
             if (isScale && answer.answerValue == null) {
               throw new Error(`The LLM did not provide a scale value for questionnaire question ${question.questionId}`);
             }
@@ -1572,8 +1614,8 @@ async function executeSyntheticRun(
               questionId: question.questionId,
               questionText: question.text,
               questionType: question.type,
-              answerText: isScale ? String(answer.answerValue!) : answer.answerText.trim(),
-              answerValue: isScale ? answer.answerValue : null,
+              // The encoding human answers use (C17): agreement items store their label.
+              ...encodeQuestionnaireAnswer(question.type, answer),
               submissionId,
               submittedAt,
             };
@@ -1582,18 +1624,31 @@ async function executeSyntheticRun(
           // The persona's results are written atomically and only while this
           // process still owns the run.
           await prisma.$transaction(async (tx) => {
+            // The participant count follows the committed persona runs, so a
+            // failed or interrupted run still reports the results it kept.
             const owned = await tx.researchExperiment.updateMany({
               where: {
                 id: experimentId,
                 syntheticRunLeaseId: lease.leaseId,
                 syntheticRunStatus: 'running',
               },
-              data: { syntheticRunHeartbeatAt: new Date() },
+              data: { syntheticRunHeartbeatAt: new Date(), participantCount: { increment: 1 } },
             });
             if (owned.count !== 1) throw new SyntheticRunLeaseLostError(experimentId);
-            await tx.researchExperimentUser.upsert({
+            // Previous synthetic rows were deleted when the run started; any
+            // row with this id is foreign (an import) and is never overwritten.
+            const collision = await tx.researchExperimentUser.findUnique({
               where: { experimentId_participantId: { experimentId, participantId } },
-              create: {
+              select: { source: true },
+            });
+            if (collision) {
+              throw new Error(
+                `The synthetic participant id ${participantId} is already used by another participant row (source: ${collision.source}); `
+                + 'rename the persona id.',
+              );
+            }
+            await tx.researchExperimentUser.create({
+              data: {
                 experimentId,
                 participantId,
                 source: 'synthetic',
@@ -1603,33 +1658,13 @@ async function executeSyntheticRun(
                 assignmentSource: algorithms.length <= 1 ? 'single' : 'roundRobin',
                 joinedAt: submittedAt.toISOString(),
               },
-              update: {
-                profile: `${persona.name}: ${persona.description}`,
-                algorithmId,
-                assignmentSource: algorithms.length <= 1 ? 'single' : 'roundRobin',
-                joinedAt: submittedAt.toISOString(),
-              },
+              select: { participantId: true },
             });
             if (interactions.length > 0) {
               await tx.researchExperimentInteraction.createMany({ data: interactions });
             }
-            for (const response of questionnaireRows) {
-              await tx.researchExperimentQuestionnaireResponse.upsert({
-                where: {
-                  experimentId_participantId_questionId: {
-                    experimentId,
-                    participantId,
-                    questionId: response.questionId,
-                  },
-                },
-                create: response,
-                update: {
-                  answerText: response.answerText,
-                  answerValue: response.answerValue,
-                  submissionId: response.submissionId,
-                  submittedAt: response.submittedAt,
-                },
-              });
+            if (questionnaireRows.length > 0) {
+              await tx.researchExperimentQuestionnaireResponse.createMany({ data: questionnaireRows });
             }
             // Same transaction: audit rows can never say `discarded` (after a
             // crash) for results that were in fact committed.

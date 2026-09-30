@@ -119,12 +119,24 @@ class BootAndLifecycleTests(AgentTestCase):
     def test_boot_line(self) -> None:
         self.assertTrue(self.agent.boot["ok"])
         self.assertEqual(self.agent.boot["stage"], "boot")
-        self.assertEqual(self.agent.boot["protocol"], 1)
+        self.assertEqual(self.agent.boot["protocol"], 2)
+        self.assertNotIn("nonce", self.agent.boot)
         self.assertEqual(self.agent.boot["python"], sys.version.split()[0])
 
     def test_ping(self) -> None:
         response = self.agent.call({"op": "ping"})
         self.assertEqual((response["ok"], response["stage"]), (True, "ping"))
+
+    def test_every_reply_echoes_the_request_nonce(self) -> None:
+        # The executor binds each reply to its request with this nonce.
+        response = self.agent.call({"op": "ping", "nonce": "abc123"})
+        self.assertEqual(response["nonce"], "abc123")
+        failed = self.agent.call({"op": "rank", "nonce": "n-2", "request": {"candidates": []}})
+        self.assertEqual((failed["ok"], failed["stage"], failed["nonce"]), (False, "protocol", "n-2"))
+        loaded = self.agent.call({"op": "load", "files": OK_PROJECT, "nonce": "n-3"})
+        self.assertEqual((loaded["ok"], loaded["nonce"]), (True, "n-3"))
+        oversized = self.agent.call({"op": "ping", "nonce": "x" * 65})
+        self.assertNotIn("nonce", oversized)
 
     def test_full_lifecycle(self) -> None:
         loaded = self.load(OK_PROJECT)

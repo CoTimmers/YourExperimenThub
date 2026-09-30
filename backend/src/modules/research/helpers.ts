@@ -1,7 +1,6 @@
 import type { Prisma } from '@prisma/client';
-import { AppError, badRequest, forbidden } from '../../lib/errors.js';
+import { AppError, badRequest } from '../../lib/errors.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
-import { prisma } from '../../lib/prisma.js';
 import { parsePublishedAlgorithmSnapshots, publishedAlgorithmArmId } from './published-algorithms.js';
 import {
   PythonRecommenderClientError,
@@ -33,6 +32,12 @@ export const participantAssignmentLimit = rateLimited(30, '1 minute');
 // generic mutation budget without allowing floods.
 export const participantInteractionLimit = rateLimited(120, '1 minute');
 export const questionnaireLimit = rateLimited(10, '1 minute');
+// Contract C15: paged tables are cheap reads, exports stream whole tables.
+export const tableReadLimit = rateLimited(120, '1 minute');
+export const exportLimit = rateLimited(20, '1 minute');
+// Shared (public) datasets: researcher-only, bounded per researcher.
+export const sharedDatasetReadLimit = rateLimited(60, '1 minute');
+export const sharedDatasetExportLimit = rateLimited(10, '1 minute');
 
 export function pythonServiceUnavailable(error: unknown, action: string): AppError {
   const reason = error instanceof PythonRecommenderClientError ? error.message : 'The Python service failed';
@@ -100,36 +105,6 @@ export function parseDate(value: string): Date {
   return date;
 }
 
-export async function invitedParticipantId(experimentId: string, accountId: string): Promise<string | null> {
-  const invitation = await prisma.researchExperimentInvitation.findFirst({
-    where: { experimentId, acceptedByUserId: accountId, acceptedAt: { not: null } },
-    select: { participantId: true },
-  });
-  return invitation?.participantId ?? null;
-}
-
-export async function assertParticipantAccess(
-  experiment: { id: string; ownerId: string; status: string; participantMode: string },
-  account: { id: string; accountType: 'researcher' | 'participant' },
-  claimedParticipantId?: string,
-): Promise<void> {
-  if (experiment.status !== 'published' && experiment.ownerId !== account.id) {
-    throw forbidden('This experiment is not open to participants');
-  }
-  if (experiment.ownerId !== account.id && account.accountType !== 'participant') {
-    throw forbidden('A participant account is required');
-  }
-  if (experiment.ownerId === account.id) return;
-  if (experiment.participantMode === 'synthetic') {
-    throw forbidden('This study is run with synthetic participants');
-  }
-  if (experiment.participantMode !== 'emailInvites') return;
-  const participantId = await invitedParticipantId(experiment.id, account.id);
-  if (!participantId || (claimedParticipantId && claimedParticipantId !== participantId)) {
-    throw forbidden('Use the unique invitation link sent to your email address');
-  }
-}
-
 export function configuredAlgorithmIds(experiment: {
   algorithms: Prisma.JsonValue;
   customAlgorithmName: string;
@@ -142,25 +117,4 @@ export function configuredAlgorithmIds(experiment: {
     .map((snapshot) => publishedAlgorithmArmId(snapshot.publicationId));
   const custom = experiment.customAlgorithmName.trim();
   return Array.from(new Set([...builtIns, ...published, ...(custom ? [custom] : [])]));
-}
-
-export async function boundParticipant(
-  experiment: { id: string; ownerId: string; status: string; participantMode: string },
-  account: { id: string; accountType: 'researcher' | 'participant' },
-  claimedParticipantId: string,
-) {
-  await assertParticipantAccess(experiment, account, claimedParticipantId);
-  const assignment = await prisma.researchExperimentUser.findUnique({
-    where: {
-      experimentId_accountId: {
-        experimentId: experiment.id,
-        accountId: account.id,
-      },
-    },
-  });
-  if (!assignment) throw forbidden('Request a participant assignment before submitting study data');
-  if (assignment.participantId !== claimedParticipantId) {
-    throw forbidden('The participant identifier does not belong to this account');
-  }
-  return assignment;
 }

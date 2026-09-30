@@ -77,6 +77,8 @@ export const PAGE_CSS = `
 .questionnaire__scale-option input { accent-color: var(--accent); }
 .questionnaire__scale-option span { font-size: 12px; line-height: 1.25; overflow-wrap: anywhere; }
 .questionnaire__actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.questionnaire__scale-option:has(input:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
+.questionnaire__status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); color: var(--text-2); line-height: 1.45; }
 @media (max-width: 980px) {
   .shorts-experiment { grid-template-columns: 1fr; align-items: start; }
   .shorts-study { order: -1; }

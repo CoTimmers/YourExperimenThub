@@ -4,7 +4,8 @@
 // jsonb, video tags are text[]; columns whose values come from researcher
 // imports or free-form client input stay text (ARCHITECTURE.md lists them).
 // Invariants Prisma cannot model (CHECK constraints, the pg_trgm extension,
-// the tag-search expression index) live in the migration SQL.
+// the tag-search expression index, the Video fillfactor, Video.tags NOT NULL)
+// live in the migration SQL (prisma/migrations/*_init/migration.sql, section 3).
 //
 // Changing this file? Run `npm run db:migrate -- --name <change>` and commit
 // the generated prisma/migrations/<timestamp>_<change>/ directory with it
@@ -30,28 +31,27 @@ model User {
   displayName      String
   description      String      @default("")
   avatarColor      String
-  // Legacy accounts predate explicit roles and already had researcher access.
-  // Registration always supplies this field; the default only keeps existing
-  // installations usable when the column is added.
-  accountType      AccountType @default(researcher)
+  // Chosen at registration; no default.
+  accountType      AccountType
   authVersion      Int         @default(0)
   storageUsedBytes BigInt      @default(0)
   subscriberCount  Int         @default(0)
   createdAt        DateTime    @default(now())
 
-  videos               Video[]
-  comments             Comment[]
-  refreshTokens        RefreshToken[]
-  videoReactions       VideoReaction[]
-  commentLikes         CommentLike[]
-  subscriptions        Subscription[]                  @relation("subscriber")
-  subscribers          Subscription[]                  @relation("channel")
-  watchHistory         WatchHistory[]
-  researchExperiments  ResearchExperiment[]            @relation("ResearchExperimentOwner")
-  publishedAlgorithms  PublishedRecommenderAlgorithm[]
-  researchAssignments  ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
-  researchEnvironments ResearchEnvironment[]           @relation("ResearchEnvironmentOwner")
-  researchComputeUsage ResearchComputeUsage[]          @relation("ResearchComputeUsageOwner")
+  videos                  Video[]
+  comments                Comment[]
+  refreshTokens           RefreshToken[]
+  videoReactions          VideoReaction[]
+  commentLikes            CommentLike[]
+  subscriptions           Subscription[]                  @relation("subscriber")
+  subscribers             Subscription[]                  @relation("channel")
+  watchHistory            WatchHistory[]
+  researchExperiments     ResearchExperiment[]            @relation("ResearchExperimentOwner")
+  publishedAlgorithms     PublishedRecommenderAlgorithm[]
+  researchAssignments     ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
+  researchEnvironments    ResearchEnvironment[]           @relation("ResearchEnvironmentOwner")
+  researchComputeUsage    ResearchComputeUsage[]          @relation("ResearchComputeUsageOwner")
+  researchInvitationUsage ResearchInvitationUsage[]       @relation("ResearchInvitationUsageOwner")
 
   // Search matches channel names (ILIKE '%…%').
   @@index([displayName(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_displayName_trgm_idx")
@@ -74,7 +74,9 @@ model PublishedRecommenderAlgorithm {
   updatedAt       DateTime                               @updatedAt
   versions        PublishedRecommenderAlgorithmVersion[]
 
-  @@index([published, updatedAt(sort: Desc), id])
+  // The catalog pages on the immutable (createdAt, id): an update never
+  // moves a publication between pages a client is walking.
+  @@index([published, createdAt(sort: Desc), id])
   @@index([ownerId, updatedAt(sort: Desc)])
 }
 
@@ -238,29 +240,30 @@ model ResearchExperiment {
   trainingVideoSelection       TrainingVideoSelection  @default(random)
   trainingVideoIds             String                  @default("")
   participantInstructions      String                  @default("")
-  // datasetMode and videoFormat are open strings in the API contract (any
-  // 1–40 characters), so text.
-  datasetMode                  String
+  // datasetMode (where the videos come from) and videoFormat (below) are
+  // closed sets: the web app opens no other value (frontend DATASET_MODES /
+  // VIDEO_FORMATS, drift-tested).
+  datasetMode                  DatasetMode
   datasetName                  String
   // videoIds, importedInteractions, metadata and userIds are raw researcher
   // imports (CSV/free text) echoed verbatim.
   videoIds                     String                  @default("")
   importedInteractions         String                  @default("")
   metadata                     String                  @default("")
-  videoFormat                  String
+  videoFormat                  VideoFormat
   userIds                      String                  @default("")
   participantMode              ParticipantMode         @default(openCode)
   // jsonb array of lowercase emails.
   participantEmails            Json                    @default("[]")
-  syntheticUsers               Boolean                 @default(false)
   openRouterModel              String                  @default("")
   // jsonb array of { id, name, description, runCount }.
   syntheticPersonas            Json                    @default("[]")
+  // Prompt templates ({{variable}} placeholders, validated on save); "" uses
+  // the built-in default template.
   syntheticSystemPrompt        String                  @default("")
   syntheticChoicePrompt        String                  @default("")
   syntheticDecisionPrompt      String                  @default("")
   syntheticQuestionnairePrompt String                  @default("")
-  syntheticPromptVersion       Int                     @default(1)
   syntheticRunStatus           SyntheticRunStatus      @default(idle)
   syntheticRunCompleted        Int                     @default(0)
   syntheticRunTotal            Int                     @default(0)
@@ -288,6 +291,8 @@ model ResearchExperiment {
   customAlgorithmMode          CustomAlgorithmMode     @default(function)
   customProjectFiles           Json                    @default("{}")
   customProjectEnvironmentId   String                  @default("")
+  // Language of the participant-facing interface for this study.
+  participantLanguage          ParticipantLanguage     @default(en)
   // jsonb arrays of filter method ids.
   preFilterMethods             Json                    @default("[]")
   postFilterMethods            Json                    @default("[]")
@@ -309,6 +314,14 @@ model ResearchExperiment {
   shareData                    Boolean                 @default(false)
   participantCount             Int                     @default(0)
   syncVersion                  Int                     @default(0)
+  // Incarnation token, generated by the database whenever an experiment row
+  // is created and never taken from a client. Experiment ids are chosen by
+  // the client and syncVersion restarts at 1 when a deleted id is created
+  // again, so every cache keyed by an experiment version (the API replicas'
+  // caches, the recommender's datasetKey, the executor's datasetVersion)
+  // keys by (id, dataEpoch, syncVersion): the new incarnation never matches
+  // an entry of the previous one.
+  dataEpoch                    String                  @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   createdAt                    DateTime
   updatedAt                    DateTime
   syncedAt                     DateTime                @updatedAt
@@ -333,11 +346,10 @@ model ResearchExperimentInvitation {
   email            String
   participantId    String
   tokenHash        String                   @unique
-  // (Re)issue time and link expiry; null on rows that predate expiry support
-  // (their expiry is derived from createdAt).
-  issuedAt         DateTime?
-  expiresAt        DateTime?
-  deliveryStatus   InvitationDeliveryStatus @default(legacy)
+  // (Re)issue time and link expiry of the current token.
+  issuedAt         DateTime
+  expiresAt        DateTime
+  deliveryStatus   InvitationDeliveryStatus
   deliveryError    String                   @default("")
   sentAt           DateTime?
   acceptedAt       DateTime?
@@ -392,6 +404,10 @@ model ResearchExperimentVideo {
 model ResearchExperimentUser {
   experimentId     String
   participantId    String
+  // Identifier from a recruitment platform (e.g. a Prolific PID) supplied by
+  // the participant at join time; the key stays the server-derived
+  // participantId. Not unique: duplicates are for the researcher to resolve.
+  externalId       String             @default("")
   accountId        String?
   // Open strings in the sync contract ("imported", "open", …), so text.
   source           String
@@ -431,7 +447,9 @@ model ResearchExperimentInteraction {
   experiment              ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@id([experimentId, interactionId])
-  @@index([experimentId, participantId])
+  // Ranking reads the newest imported rows and a participant's own history.
+  @@index([experimentId, source, createdAt(sort: Desc), interactionId(sort: Desc)])
+  @@index([experimentId, participantId, createdAt(sort: Desc), interactionId(sort: Desc)])
   @@index([experimentId, videoId])
   @@index([experimentId, eventType])
   @@index([experimentId, algorithmId])
@@ -535,6 +553,9 @@ model ResearchExperimentRankingEvent {
   returnedCount  Int
   latencyMs      Int
   source         RankingEventSource
+  // Returned to the client and recorded as the impressions'
+  // recommendationSetId, so events and impressions can be joined.
+  slateId        String             @default("")
   createdAt      DateTime           @default(now())
   experiment     ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
@@ -591,10 +612,32 @@ model ResearchComputeUsage {
   @@id([ownerId, day])
 }
 
+// Invitation emails handed to the email provider per researcher and UTC day
+// (contract C16: RESEARCH_MAX_INVITATION_EMAILS_PER_DAY). Incremented with a
+// conditional update so concurrent sends from several replicas cannot exceed
+// the cap.
+model ResearchInvitationUsage {
+  ownerId    String
+  // UTC day, YYYY-MM-DD.
+  day        String
+  emailCount Int      @default(0)
+  updatedAt  DateTime @updatedAt
+  owner      User     @relation("ResearchInvitationUsageOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, day])
+}
+
 // ---------------------------------------------------------------------------
-// Enumerations. The API emits the same strings; the two empty-string members
-// (@map("")) are "" on the wire and in the database.
+// Enumerations. The API emits the same strings; RankingReason.none (@map(""))
+// is "" on the wire and in the database.
 // ---------------------------------------------------------------------------
+
+enum ParticipantLanguage {
+  en
+  fr
+  nl
+  de
+}
 
 enum AccountType {
   researcher
@@ -628,6 +671,19 @@ enum TrainingVideoSelection {
   predefined
 }
 
+// `existing`: the platform's own (shared/seeded) videos; `videoIds`: imported
+// video ids or URLs; `interactions`: an imported interaction log.
+enum DatasetMode {
+  existing
+  videoIds
+  interactions
+}
+
+enum VideoFormat {
+  long
+  short
+}
+
 enum ParticipantMode {
   openCode
   emailInvites
@@ -652,10 +708,8 @@ enum CustomAlgorithmMode {
   project
 }
 
-// Delivery outcome of the current invitation token; `legacy` ("") marks rows
-// written before delivery tracking existed.
+// Delivery outcome of the current invitation token.
 enum InvitationDeliveryStatus {
-  legacy         @map("")
   queued
   not_configured
   sent
@@ -702,6 +756,9 @@ enum RankingReason {
   capacity
   stage_errors
   project_error
+  // No eligible candidate remained (everything completed or ineligible); the
+  // participant received an empty slate.
+  no_candidates
 }
 
 enum RankingEventSource {

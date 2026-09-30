@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { isUniqueConstraintError, prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
 import { config, isProd } from '../../config.js';
 import { conflict, forbidden, unauthorized } from '../../lib/errors.js';
@@ -10,18 +11,51 @@ import { authLimit } from '../../lib/rate-limits.js';
 import { avatarColorFor, toOwnUser } from '../../lib/serialize.js';
 import { deleteRefreshToken, issueTokenPair, rotateRefreshToken, toAuthUser } from './tokens.js';
 
-const RegisterSchema = z.object({
-  email: z.string().trim().toLowerCase().email().max(254),
-  password: z.string().min(8).max(128),
-  handle: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(/^[a-z0-9_]{3,30}$/, 'Handle must be 3-30 chars: letters, numbers, underscore'),
-  displayName: z.string().trim().min(1).max(50),
-  accountType: z.enum(['researcher', 'participant']),
-  researcherSignupCode: z.string().max(200).optional(),
-});
+// Participant accounts get a server-generated handle (`participant_` + 10
+// random lowercase base32 characters) and a neutral display name: study ids
+// (Prolific, SONA, …) must never become a public identity, so participants
+// register with their credentials only. The prefix is reserved for them.
+const PARTICIPANT_HANDLE_PREFIX = 'participant_';
+const PARTICIPANT_DISPLAY_NAME = 'Participant';
+const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
+
+function randomParticipantHandle(): string {
+  // 32 divides 256: `byte & 31` is uniform over the alphabet.
+  let suffix = '';
+  for (const byte of randomBytes(10)) suffix += BASE32_ALPHABET[byte & 31];
+  return `${PARTICIPANT_HANDLE_PREFIX}${suffix}`;
+}
+
+const RegisterEmailSchema = z.string().trim().toLowerCase().email().max(254);
+const RegisterPasswordSchema = z.string().min(8).max(128);
+
+// Strict per account type: a participant sending a handle or display name
+// (or a researcher access code) is a 400, never silently ignored.
+const RegisterSchema = z.discriminatedUnion('accountType', [
+  z.object({
+    accountType: z.literal('researcher'),
+    email: RegisterEmailSchema,
+    password: RegisterPasswordSchema,
+    // The researcher's public channel identity.
+    handle: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(/^[a-z0-9_]{3,30}$/, 'Handle must be 3-30 chars: letters, numbers, underscore')
+      .refine((handle) => !handle.startsWith(PARTICIPANT_HANDLE_PREFIX), `Handles starting with "${PARTICIPANT_HANDLE_PREFIX}" are reserved`),
+    displayName: z.string().trim().min(1).max(50),
+    researcherSignupCode: z.string().max(200).optional(),
+  }).strict(),
+  z.object({
+    accountType: z.literal('participant'),
+    email: RegisterEmailSchema,
+    password: RegisterPasswordSchema,
+  }).strict(),
+]);
+
+// Random-handle collisions are astronomically unlikely (32^10); a few
+// retries make them impossible to observe.
+const PARTICIPANT_HANDLE_ATTEMPTS = 5;
 
 const LoginSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
@@ -103,30 +137,44 @@ export default async function authRoutes(app: FastifyInstance) {
 
   app.post('/register', authLimit(10), async (req, reply) => {
     const body = RegisterSchema.parse(req.body);
-    if (body.accountType === 'researcher') assertResearcherSignupAllowed(body.researcherSignupCode);
+    const researcher = body.accountType === 'researcher' ? body : null;
+    if (researcher) assertResearcherSignupAllowed(researcher.researcherSignupCode);
     const existing = await prisma.user.findFirst({
-      where: { OR: [{ email: body.email }, { handle: body.handle }] },
+      where: { OR: [{ email: body.email }, ...(researcher ? [{ handle: researcher.handle }] : [])] },
       select: { id: true },
     });
     if (existing) throw conflict('Email or handle already taken');
-    const user = await prisma.user
-      .create({
-        data: {
-          id: newId(),
-          email: body.email,
-          passwordHash: await bcrypt.hash(body.password, config.BCRYPT_ROUNDS),
-          handle: body.handle,
-          displayName: body.displayName,
-          avatarColor: avatarColorFor(body.handle),
-          accountType: body.accountType,
-        },
-      })
-      .catch((error) => {
-        // Unique-constraint race between the findFirst and the create. Any
-        // other failure must surface as a 500, not a phantom conflict.
-        if (isUniqueConstraintError(error)) throw conflict('Email or handle already taken');
-        throw error;
-      });
+    const passwordHash = await bcrypt.hash(body.password, config.BCRYPT_ROUNDS);
+
+    let user;
+    for (let attempt = 1; ; attempt += 1) {
+      const handle = researcher?.handle ?? randomParticipantHandle();
+      try {
+        user = await prisma.user.create({
+          data: {
+            id: newId(),
+            email: body.email,
+            passwordHash,
+            handle,
+            displayName: researcher?.displayName ?? PARTICIPANT_DISPLAY_NAME,
+            avatarColor: avatarColorFor(handle),
+            accountType: body.accountType,
+          },
+        });
+        break;
+      } catch (error) {
+        // Any failure other than a unique violation must surface as a 500,
+        // not a phantom conflict.
+        if (!isUniqueConstraintError(error)) throw error;
+        // A researcher's chosen handle or anyone's email raced with another
+        // registration between the findFirst and the create; a participant's
+        // generated handle collided: draw another one.
+        const emailTaken = await prisma.user.findUnique({ where: { email: body.email }, select: { id: true } });
+        if (researcher || emailTaken || attempt >= PARTICIPANT_HANDLE_ATTEMPTS) {
+          throw conflict('Email or handle already taken');
+        }
+      }
+    }
     const pair = await issueTokenPair(toAuthUser(user));
     setRefreshCookie(reply, pair.refreshToken);
     return reply.status(201).send({ user: toOwnUser(user), accessToken: pair.accessToken });
@@ -143,8 +191,11 @@ export default async function authRoutes(app: FastifyInstance) {
   });
 
   // Rotates the cookie's refresh token. Any failure clears the cookie so a
-  // browser stops retrying with a dead session.
-  app.post('/refresh', authLimit(30), async (req, reply) => {
+  // browser stops retrying with a dead session. The token is 256 random bits
+  // (nothing to brute-force), so the per-IP budget only bounds load; it is
+  // generous because a classroom or lab behind one NAT refreshes together
+  // and a 429 here logs a tab out (nginx: auth_session_zone).
+  app.post('/refresh', authLimit(300), async (req, reply) => {
     requireSessionHeader(req);
     const raw = req.cookies[REFRESH_COOKIE];
     if (!raw || raw.length < 20 || raw.length > 200) {
@@ -195,7 +246,7 @@ export default async function authRoutes(app: FastifyInstance) {
       const fresh = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
       const pair = await issueTokenPair(toAuthUser(fresh), tx);
       return { user: fresh, pair };
-    });
+    }, SHORT_TRANSACTION);
     if (!changed) throw unauthorized('Password changed concurrently; sign in again');
     setRefreshCookie(reply, changed.pair.refreshToken);
     return { user: toOwnUser(changed.user), accessToken: changed.pair.accessToken };

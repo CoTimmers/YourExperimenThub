@@ -5,6 +5,7 @@ import { deleteComment, editComment, getReplies, likeComment, postComment } from
 import { useAuth } from '../../context/useAuth.ts'
 import Avatar from '../../components/Avatar.tsx'
 import Spinner from '../../components/Spinner.tsx'
+import { isParticipantHandle } from '../../lib/accounts.ts'
 import { formatViews, timeAgo } from '../../lib/format.ts'
 import CommentComposer from './CommentComposer.tsx'
 import { ChevronIcon, KebabIcon, ThumbIcon } from './icons.tsx'
@@ -71,7 +72,8 @@ export default function CommentItem({
 
   const isOwn = !!user && user.handle === comment.author.handle
   const canDelete = isOwn || (!!user && user.handle === videoOwnerHandle)
-  const channelUrl = `/channel/${comment.author.handle}`
+  // Participant accounts have no public channel (the server answers 404): their name is never a link.
+  const channelUrl = isParticipantHandle(comment.author.handle) ? null : `/channel/${comment.author.handle}`
 
   function goLogin() {
     navigate('/login', { state: { from: location.pathname + location.search } })
@@ -177,9 +179,13 @@ export default function CommentItem({
 
   return (
     <div className={isReply ? 'watch-comment watch-comment--reply' : 'watch-comment'}>
-      <Link to={channelUrl} aria-label={comment.author.displayName}>
+      {channelUrl ? (
+        <Link to={channelUrl} aria-label={comment.author.displayName}>
+          <Avatar name={comment.author.displayName} color={comment.author.avatarColor} size={isReply ? 28 : 40} />
+        </Link>
+      ) : (
         <Avatar name={comment.author.displayName} color={comment.author.avatarColor} size={isReply ? 28 : 40} />
-      </Link>
+      )}
       <div className="watch-comment__body">
         {editing ? (
           <CommentComposer
@@ -193,9 +199,13 @@ export default function CommentItem({
         ) : (
           <>
             <div className="watch-comment__head">
-              <Link to={channelUrl} className="watch-comment__author" title={comment.author.displayName}>
-                @{comment.author.handle}
-              </Link>
+              {channelUrl ? (
+                <Link to={channelUrl} className="watch-comment__author" title={comment.author.displayName}>
+                  @{comment.author.handle}
+                </Link>
+              ) : (
+                <span className="watch-comment__author" title={comment.author.displayName}>{comment.author.displayName}</span>
+              )}
               <span className="watch-comment__time">
                 {timeAgo(comment.createdAt)}
                 {comment.edited ? ' (edited)' : ''}

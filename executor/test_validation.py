@@ -94,6 +94,7 @@ class BodyTests(unittest.TestCase):
 
     def test_rank_body_rejects(self) -> None:
         for override in [{"experimentId": "bad id"}, {"baseId": "other"}, {"imageTag": "yeh-env:xyz"},
+                         {"tenantId": None}, {"tenantId": ""}, {"tenantId": "../x"}, {"tenantId": "t" * 161},
                          {"projectHash": ""}, {"datasetVersion": None}, {"files": {"recommender.py": ""}},
                          {"request": rank_request(limit=0)}, {"request": {**rank_request(), "candidates": []}},
                          {"request": rank_request(["a", "a"])}]:
@@ -102,9 +103,20 @@ class BodyTests(unittest.TestCase):
 
     def test_validate_body(self) -> None:
         data = v.validate_validate_body(validate_body())
-        self.assertEqual(set(data), {"imageTag", "baseId", "files", "dataset", "request"})
+        self.assertEqual(set(data), {"tenantId", "imageTag", "baseId", "files", "dataset", "request"})
+        self.assertEqual(data["tenantId"], "tenant-1")
         with self.assertRaises(v.ValidationError):
             v.validate_validate_body(validate_body(dataset={"videos": "no"}))
+        for tenant in (None, "", "bad tenant", 5):
+            with self.assertRaises(v.ValidationError, msg=repr(tenant)):
+                v.validate_validate_body(validate_body(tenantId=tenant))
+
+    def test_environment_body_requires_a_tenant(self) -> None:
+        data = v.validate_environment_body({"tenantId": "0b7a1c9e-3f0d-4a55-9d7e-1f2a3b4c5d6e", "baseId": "scientific-cpu-1",
+                                            "requirements": "six==1.16.0"}, {})
+        self.assertEqual(data["tenantId"], "0b7a1c9e-3f0d-4a55-9d7e-1f2a3b4c5d6e")
+        with self.assertRaises(v.ValidationError):
+            v.validate_environment_body({"baseId": "scientific-cpu-1", "requirements": "six==1.16.0"}, {})
 
     def test_request_bounds(self) -> None:
         request = rank_request()

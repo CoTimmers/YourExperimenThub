@@ -1,5 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import { setResearchLogger } from './shared.js';
 import syncRoutes from './sync.routes.js';
 import participantRoutes from './participant.routes.js';
 import invitationRoutes from './invitation.routes.js';
@@ -22,7 +21,6 @@ export {
 } from './schemas.js';
 
 export default async function researchRoutes(app: FastifyInstance) {
-  setResearchLogger(app.log);
   await app.register(syncRoutes);
   await app.register(participantRoutes);
   await app.register(invitationRoutes);

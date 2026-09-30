@@ -11,7 +11,7 @@ describe('denormalized counters', () => {
 
   beforeAll(async () => {
     app = await buildTestApp();
-    owner = await createTestUser();
+    owner = await createTestUser({ accountType: 'researcher' });
     alice = await createTestUser();
     bob = await createTestUser();
   });
@@ -130,17 +130,30 @@ describe('denormalized counters', () => {
   });
 
   it('counts views once per viewer per bucket and writes history for signed-in viewers', async () => {
+    // View increments are buffered per replica and written by flush()
+    // (view-counts.ts); the dedup rows and history are written immediately.
+    const { viewCounts } = await import('../src/modules/videos/view-counts.js');
     const { id } = await createTestVideo({ ownerId: owner.id });
     const view = (headers: Record<string, string> = {}) =>
       app.inject({ method: 'POST', url: `/api/v1/videos/${id}/view`, headers });
-    expect((await view({ 'user-agent': 'anon-a' })).statusCode).toBe(204);
-    expect((await view({ 'user-agent': 'anon-a' })).statusCode).toBe(204);
-    expect((await video(id)).viewCount).toBe(1);
-    expect((await view({ 'user-agent': 'anon-b' })).statusCode).toBe(204);
-    expect((await video(id)).viewCount).toBe(2);
-    expect((await view(alice.headers)).statusCode).toBe(204);
-    expect((await view(alice.headers)).statusCode).toBe(204);
-    expect((await video(id)).viewCount).toBe(3);
+    const flushedCount = async () => {
+      await viewCounts.flush();
+      return (await video(id)).viewCount;
+    };
+    // `counted` tells the client whether this call counted a new view.
+    const counted = async (headers: Record<string, string> = {}) => {
+      const response = await view(headers);
+      expect(response.statusCode).toBe(200);
+      return (response.json() as { counted: boolean }).counted;
+    };
+    expect(await counted({ 'user-agent': 'anon-a' })).toBe(true);
+    expect(await counted({ 'user-agent': 'anon-a' })).toBe(false);
+    expect(await flushedCount()).toBe(1);
+    expect(await counted({ 'user-agent': 'anon-b' })).toBe(true);
+    expect(await flushedCount()).toBe(2);
+    expect(await counted(alice.headers)).toBe(true);
+    expect(await counted(alice.headers)).toBe(false);
+    expect(await flushedCount()).toBe(3);
     const history = (await app.inject({ method: 'GET', url: '/api/v1/history', headers: alice.headers })).json().items;
     expect(history.map((v: { id: string }) => v.id)).toContain(id);
     expect(history[0]).toHaveProperty('watchedAt');

@@ -24,8 +24,16 @@ const BoolEnv = z.preprocess(
     .optional(),
 );
 
+// Development-only fallback, accepted solely when NODE_ENV is explicitly
+// `development` or `test` (see the boot check below).
+const DEV_JWT_SECRET = 'dev-only-secret-change-me';
+
 const EnvSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  // Unset means production: a server started without NODE_ENV must never fall
+  // back to development behaviour (public dev JWT secret, open researcher
+  // sign-up, error details in 500 responses, non-Secure cookies).
+  // backend/.env.example and scripts/dev.sh set `development` explicitly.
+  NODE_ENV: z.preprocess(emptyAsUndefined, z.enum(['development', 'test', 'production']).default('production')),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   // PostgreSQL in every environment; Prisma reads the variable itself, so it is
   // required rather than defaulted. Development: backend/.env points at the
@@ -33,8 +41,16 @@ const EnvSchema = z.object({
   DATABASE_URL: z
     .string({ required_error: 'is required (see backend/.env.example)' })
     .trim()
-    .regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// URL (SQLite is no longer supported; see backend/.env.example)'),
-  JWT_SECRET: z.string().default('dev-only-secret-change-me'),
+    .regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// URL (see backend/.env.example)')
+    .refine((value) => URL.canParse(value), 'must be a valid URL (percent-encode special characters in the password)'),
+  // Prisma connection pool of THIS process (one API replica): appended to
+  // DATABASE_URL as `connection_limit` / `pool_timeout` unless the URL already
+  // carries them. Size PostgreSQL's max_connections for replicas x pool size
+  // plus the migrate service and maintenance sessions.
+  DATABASE_POOL_SIZE: z.coerce.number().int().min(1).max(200).default(10),
+  // Seconds a query waits for a free pooled connection before failing.
+  DATABASE_POOL_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
+  JWT_SECRET: z.string().default(DEV_JWT_SECRET),
   // jsonwebtoken `expiresIn`: seconds, or a duration such as 15m / 1h / 30d.
   // Validated here so a typo fails at boot instead of at the first login. A
   // bare number becomes a numeric value because jsonwebtoken reads a unitless
@@ -67,6 +83,24 @@ const EnvSchema = z.object({
   // its database row is created.
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(2047).default(500),
   USER_QUOTA_MB: z.coerce.number().int().min(1).default(2048),
+  // Uploads are a researcher feature; participant accounts (open self
+  // registration) may upload only when this is explicitly enabled.
+  ALLOW_PARTICIPANT_UPLOADS: BoolEnv,
+  // Platform-wide cap on accounted media bytes (every user's reserved
+  // uploads), enforced atomically across replicas: 507 STORAGE_FULL beyond it.
+  MEDIA_TOTAL_MAX_GB: z.coerce.number().positive().max(1_000_000).default(50),
+  // Uploads are refused (507 STORAGE_FULL) when they would leave less than
+  // this much free space on the media filesystem (shared with PostgreSQL on a
+  // single-host install). 0 disables the check.
+  MEDIA_MIN_FREE_GB: z.coerce.number().min(0).max(1_000_000).default(5),
+  // Abandoned upload spool files (a crash mid-upload) untouched for this long
+  // are deleted at startup and hourly.
+  UPLOAD_TMP_MAX_AGE_HOURS: z.coerce.number().int().min(1).max(720).default(6),
+  // Statement timeout of one search query (503 SEARCH_TIMEOUT beyond it).
+  SEARCH_TIMEOUT_MS: z.coerce.number().int().min(50).max(60_000).default(2_000),
+  // View counts are buffered per replica and written in one statement per
+  // interval (and on shutdown); counters lag by at most this long.
+  VIEW_FLUSH_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(5_000),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   // Only the ingress proxy may supply forwarded client details: loopback by
   // default (Vite dev proxy); Compose adds nginx's fixed `edge` subnet. Never
@@ -87,6 +121,10 @@ const EnvSchema = z.object({
   EMAIL_FROM: z.string().trim().default('YourExperimentHub <studies@example.com>'),
   // Research
   INVITATION_TTL_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  // Invitation emails one researcher may hand to the email provider per UTC
+  // day (contract C16); a send that would exceed it is 409
+  // INVITATION_QUOTA_EXCEEDED. Links returned without delivery are not counted.
+  RESEARCH_MAX_INVITATION_EMAILS_PER_DAY: z.coerce.number().int().min(0).max(1_000_000).default(500),
   // Concurrent Python ranking calls per experiment per API replica.
   RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT: z.coerce.number().int().min(1).max(64).default(2),
   // Sandbox executor for full Python projects (contract P4/P5). An empty URL
@@ -94,6 +132,12 @@ const EnvSchema = z.object({
   // the project/environment routes answer 400 VALIDATION.
   EXECUTOR_URL: z.string().trim().default(''),
   EXECUTOR_TOKEN: z.string().trim().default(''),
+  // In production the API refuses to run researcher projects on an executor
+  // whose /readyz reports insecureRuntime (runc: no kernel isolation, or a
+  // runtime that failed the gVisor canary): capabilities report
+  // pythonProjects=false and the project/environment routes answer 400.
+  // Set true only for a deliberately insecure staging deployment.
+  ALLOW_INSECURE_EXECUTOR: BoolEnv,
   // Warm ranking calls and control-plane calls (bases, builds, images).
   EXECUTOR_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(8_000),
   // A ranking call that resends files + dataset starts a sandbox (load, init
@@ -123,18 +167,50 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+/**
+ * `url` with Prisma's pool parameters appended (`connection_limit`,
+ * `pool_timeout`). Parameters the URL already carries win, so an operator (or
+ * TEST_DATABASE_URL) can still set them explicitly; the rest of the URL is
+ * kept byte for byte.
+ */
+export function withPoolParameters(url: string, poolSize: number, poolTimeoutSeconds: number): string {
+  const present = new URL(url).searchParams;
+  const extra: string[] = [];
+  if (!present.has('connection_limit')) extra.push(`connection_limit=${poolSize}`);
+  if (!present.has('pool_timeout')) extra.push(`pool_timeout=${poolTimeoutSeconds}`);
+  if (extra.length === 0) return url;
+  const separator = !url.includes('?') ? '?' : /[?&]$/.test(url) ? '' : '&';
+  return `${url}${separator}${extra.join('&')}`;
+}
+
 export const config = {
   ...parsed.data,
+  // What PrismaClient connects with (src/lib/prisma.ts): the configured URL
+  // plus this replica's pool size.
+  DATABASE_URL: withPoolParameters(
+    parsed.data.DATABASE_URL,
+    parsed.data.DATABASE_POOL_SIZE,
+    parsed.data.DATABASE_POOL_TIMEOUT_SECONDS,
+  ),
   // Local development runs over plain HTTP; production must not send the
   // refresh cookie in clear.
   COOKIE_SECURE: parsed.data.COOKIE_SECURE ?? parsed.data.NODE_ENV === 'production',
   ALLOW_OPEN_RESEARCHER_SIGNUP: parsed.data.ALLOW_OPEN_RESEARCHER_SIGNUP ?? false,
+  ALLOW_PARTICIPANT_UPLOADS: parsed.data.ALLOW_PARTICIPANT_UPLOADS ?? false,
+  ALLOW_INSECURE_EXECUTOR: parsed.data.ALLOW_INSECURE_EXECUTOR ?? false,
 };
 
-// Fail fast rather than boot a production server with development secrets.
-if (config.NODE_ENV === 'production') {
-  if (config.JWT_SECRET === 'dev-only-secret-change-me' || config.JWT_SECRET.length < 32) {
-    console.error('FATAL: JWT_SECRET must be set to a strong value (>= 32 chars) in production.');
+// Fail closed: the public development secret (or any short one) is accepted
+// only when NODE_ENV is explicitly `development` or `test`. An unset NODE_ENV
+// is production (schema default above), so a forgotten variable refuses to
+// boot instead of signing tokens with a secret anyone can read on GitHub.
+if (config.NODE_ENV !== 'development' && config.NODE_ENV !== 'test') {
+  if (config.JWT_SECRET === DEV_JWT_SECRET || config.JWT_SECRET.length < 32) {
+    console.error(
+      'FATAL: JWT_SECRET must be set to a strong value (>= 32 chars; openssl rand -hex 48). ' +
+        `NODE_ENV is "${config.NODE_ENV}"${process.env.NODE_ENV?.trim() ? '' : ' (the default when unset)'}; ` +
+        'the development secret is only accepted with NODE_ENV=development or NODE_ENV=test.',
+    );
     process.exit(1);
   }
 }

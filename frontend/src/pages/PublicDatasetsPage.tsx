@@ -1,20 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getSharedResearchDatasetDatabase, getSharedResearchDatasets } from '../api/endpoints.ts'
+import { downloadSharedResearchDatasetExport, listAllSharedResearchDatasets } from '../api/endpoints.ts'
 import type { SharedResearchDatasetSummary } from '../api/types.ts'
-import DatabaseViewer from '../components/DatabaseViewer.tsx'
-import { DATABASE_PAGE_SIZE, paginateDatabaseRows } from '../lib/databasePagination.ts'
-import { DATABASE_TABLES, DATABASE_TABLE_COLUMNS, databaseTableCounts, scrollDatabaseTableIntoView } from '../lib/databaseTables.ts'
-import { downloadText } from '../lib/download.ts'
-import {
-  experimentDatabaseJson,
-  experimentTableRows,
-  isExperimentDatabase,
-  normalizeExperimentDatabase,
-  recordsToCsv,
-  type ExperimentDatabase,
-  type ExperimentTableName,
-} from '../lib/experiments.ts'
+import SharedDatasetViewer from '../components/SharedDatasetViewer.tsx'
+import { downloadBlob } from '../lib/download.ts'
+import TruncatedListNotice from '../components/TruncatedListNotice.tsx'
 
 const PAGE_CSS = `
 .datasets-page { max-width: 1180px; margin: 0 auto; padding: 28px 0 56px; }
@@ -43,45 +33,35 @@ const PAGE_CSS = `
 }
 `
 
-// Synthetic LLM audit rows and ranking events are intentionally owner-only
-// and therefore do not appear in the public table selector.
-const PUBLIC_TABLES = DATABASE_TABLES.filter((table) => table.id !== 'syntheticLlmCalls' && table.id !== 'rankingEvents')
-
 function formatDate(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-async function loadPublicDatabase(id: string): Promise<ExperimentDatabase> {
-  const payload = await getSharedResearchDatasetDatabase(id)
-  if (!isExperimentDatabase(payload.database)) throw new Error('The public dataset response is invalid.')
-  return normalizeExperimentDatabase(payload.database)
-}
-
+/**
+ * Anonymized datasets researchers shared (contract C15). Researcher accounts
+ * only (the route is gated); tables are paged and exports streamed by the
+ * server. Study codes are never listed: they are participant credentials.
+ */
 export default function PublicDatasetsPage() {
   const [datasets, setDatasets] = useState<SharedResearchDatasetSummary[]>([])
-  const [selectedDatabase, setSelectedDatabase] = useState<ExperimentDatabase | null>(null)
-  const [selectedTable, setSelectedTable] = useState<ExperimentTableName>('videos')
-  const [selectedPage, setSelectedPage] = useState(1)
-  const [selectedPageSize, setSelectedPageSize] = useState(DATABASE_PAGE_SIZE)
+  const [selected, setSelected] = useState<SharedResearchDatasetSummary | null>(null)
   const [loading, setLoading] = useState(true)
-  const [databaseLoading, setDatabaseLoading] = useState(false)
   const [downloadingDatasetId, setDownloadingDatasetId] = useState<string | null>(null)
   const [downloadError, setDownloadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const tableRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError(null)
-    getSharedResearchDatasets()
-      .then((page) => {
-        if (!cancelled) setDatasets(page.items)
+    listAllSharedResearchDatasets()
+      .then((items) => {
+        if (!cancelled) setDatasets(items)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load public datasets.')
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load the shared datasets.')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -91,69 +71,17 @@ export default function PublicDatasetsPage() {
     }
   }, [])
 
-  function openDataset(dataset: SharedResearchDatasetSummary) {
-    setSelectedTable('videos')
-    setSelectedPage(1)
-    setSelectedDatabase(null)
-    setDatabaseLoading(true)
-    setError(null)
-    loadPublicDatabase(dataset.id)
-      .then(setSelectedDatabase)
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Could not load this public dataset.')
-      })
-      .finally(() => setDatabaseLoading(false))
-  }
-
   async function downloadDataset(dataset: SharedResearchDatasetSummary) {
     setDownloadingDatasetId(dataset.id)
     setDownloadError(null)
     try {
-      const database = selectedDatabase?.experiment.id === dataset.id
-        ? selectedDatabase
-        : await loadPublicDatabase(dataset.id)
-      downloadText(
-        `${dataset.code.toLowerCase()}-dataset.json`,
-        experimentDatabaseJson(database),
-        'application/json;charset=utf-8',
-      )
+      const file = await downloadSharedResearchDatasetExport(dataset.id, { format: 'json' })
+      downloadBlob(file.filename, file.blob)
     } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : 'Could not download this public dataset.')
+      setDownloadError(err instanceof Error ? err.message : 'Could not download this dataset.')
     } finally {
       setDownloadingDatasetId(null)
     }
-  }
-
-  function downloadSelectedDatabase() {
-    if (!selectedDatabase) return
-    downloadText(
-      `${selectedDatabase.experiment.code.toLowerCase()}-dataset.json`,
-      experimentDatabaseJson(selectedDatabase),
-      'application/json;charset=utf-8',
-    )
-  }
-
-  function downloadSelectedTable() {
-    if (!selectedDatabase) return
-    downloadText(
-      `${selectedDatabase.experiment.code.toLowerCase()}-${selectedTable}.csv`,
-      recordsToCsv(rows, DATABASE_TABLE_COLUMNS[selectedTable]),
-      'text/csv;charset=utf-8',
-    )
-  }
-
-  const rows = selectedDatabase ? experimentTableRows(selectedDatabase, selectedTable) : []
-  const pagination = paginateDatabaseRows(rows, selectedPage, selectedPageSize)
-  const tableCounts = useMemo(() => databaseTableCounts(selectedDatabase), [selectedDatabase])
-
-  function moveToPage(page: number) {
-    setSelectedPage(page)
-    scrollDatabaseTableIntoView(tableRef.current)
-  }
-
-  function changePageSize(pageSize: number) {
-    setSelectedPageSize(pageSize)
-    moveToPage(1)
   }
 
   return (
@@ -161,21 +89,22 @@ export default function PublicDatasetsPage() {
       <style>{PAGE_CSS}</style>
       <div className="datasets-head">
         <div>
-          <h1>Public available datasets</h1>
+          <h1>Shared research datasets</h1>
           <p>Browse anonymized experiment datasets shared by researchers for reuse and comparison.</p>
         </div>
-        <Link to="/" className="btn">Home</Link>
+        <Link to="/researcher" className="btn">Dashboard</Link>
       </div>
 
       {loading ? (
-        <div className="datasets-empty">Loading public datasets...</div>
+        <div className="datasets-empty">Loading shared datasets...</div>
       ) : error ? (
         <div className="form-error" role="alert">{error}</div>
       ) : datasets.length === 0 ? (
-        <div className="datasets-empty">No public datasets are available yet.</div>
+        <div className="datasets-empty">No shared datasets are available yet.</div>
       ) : (
         <>
           {downloadError && <div className="form-error" role="alert" style={{ marginBottom: 12 }}>{downloadError}</div>}
+          <TruncatedListNotice list={datasets} what="shared datasets" />
           <div className="datasets-list">
             {datasets.map((dataset) => (
               <div key={dataset.id} className="datasets-row">
@@ -191,7 +120,7 @@ export default function PublicDatasetsPage() {
                   </div>
                 </div>
                 <div className="datasets-actions">
-                  <button type="button" className="btn btn-primary" onClick={() => openDataset(dataset)}>
+                  <button type="button" className="btn btn-primary" onClick={() => setSelected(dataset)}>
                     View dataset
                   </button>
                   <button
@@ -209,46 +138,15 @@ export default function PublicDatasetsPage() {
         </>
       )}
 
-      {databaseLoading && <div className="datasets-empty" style={{ marginTop: 16 }}>Loading dataset preview...</div>}
-      {selectedDatabase && (
-        <section className="datasets-preview" aria-label="Public dataset preview">
-          <div className="datasets-toolbar">
-            <div>
-              <h2>{selectedDatabase.experiment.name}</h2>
-              <p>Anonymized read-only database preview.</p>
-            </div>
-            <div className="datasets-toolbar__actions">
-              <button type="button" className="btn btn-primary" onClick={downloadSelectedDatabase}>Download JSON</button>
-              <button type="button" className="btn" onClick={downloadSelectedTable}>Download table CSV</button>
-              <button type="button" className="btn btn-ghost" onClick={() => setSelectedDatabase(null)}>Close</button>
-            </div>
-          </div>
-          <div className="datasets-grid">
-            <div className="datasets-count"><span>videos</span><strong>{selectedDatabase.videos.length}</strong></div>
-            <div className="datasets-count"><span>users</span><strong>{selectedDatabase.users.length}</strong></div>
-            <div className="datasets-count"><span>interactions</span><strong>{selectedDatabase.interactions.length}</strong></div>
-            <div className="datasets-count"><span>algorithms</span><strong>{selectedDatabase.algorithms.length}</strong></div>
-            <div className="datasets-count"><span>feedback questions</span><strong>{selectedDatabase.feedbackQuestions.length}</strong></div>
-            <div className="datasets-count"><span>questionnaire responses</span><strong>{selectedDatabase.questionnaireResponses.length}</strong></div>
-          </div>
-          <DatabaseViewer
-            tables={PUBLIC_TABLES}
-            counts={tableCounts}
-            selectedTable={selectedTable}
-            onSelectTable={(table) => {
-              setSelectedTable(table)
-              setSelectedPage(1)
-            }}
-            tabsLabel="Dataset tables"
-            rows={rows}
-            pagination={pagination}
-            onPageChange={moveToPage}
-            onPageSizeChange={changePageSize}
-            paginationLabel={`${selectedTable} public dataset`}
-            emptyState={<div className="datasets-empty">No rows in <code>{selectedTable}</code> for this dataset.</div>}
-            sectionRef={tableRef}
+      {selected && (
+        <div className="datasets-preview">
+          <SharedDatasetViewer
+            key={selected.id}
+            datasetId={selected.id}
+            datasetName={selected.datasetName || selected.name}
+            onClose={() => setSelected(null)}
           />
-        </section>
+        </div>
       )}
     </div>
   )

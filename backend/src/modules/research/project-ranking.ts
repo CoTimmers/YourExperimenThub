@@ -2,8 +2,11 @@ import type { FastifyBaseLogger } from 'fastify';
 import { config } from '../../config.js';
 import { prisma } from '../../lib/prisma.js';
 import { recordComputeUsage } from './compute-usage.js';
+import { dataVersionTag } from './data-version.js';
 import {
   ENVIRONMENT_IMAGE_MISSING_MESSAGE,
+  INSECURE_EXECUTOR_MESSAGE,
+  executorRuntimeBlocked,
   markEnvironmentImageMissing,
   markEnvironmentUsed,
 } from './environments.js';
@@ -48,8 +51,14 @@ export function resetFailedProjectStarts(): void {
   failedProjectStarts.clear();
 }
 
-export function projectDatasetVersion(experimentId: string, syncVersion: number): string {
-  return `${experimentId}:${syncVersion}`;
+/**
+ * The executor's `datasetVersion` of a project arm: the experiment's data
+ * version tag (`<dataEpoch>:<syncVersion>`, see data-version.ts). Its sandbox
+ * key also holds the tenant and the experiment id, so a recreated experiment
+ * id never reuses a sandbox fitted on the previous incarnation's data.
+ */
+export function projectDatasetVersion(target: Pick<ProjectRankTarget, 'dataEpoch' | 'syncVersion'>): string {
+  return dataVersionTag(target);
 }
 
 export type ProjectRankFailureReason = 'unavailable' | 'capacity' | 'project_error';
@@ -80,6 +89,7 @@ export type ProjectRankOutcome =
 export interface ProjectRankTarget {
   experimentId: string;
   ownerId: string;
+  dataEpoch: string;
   syncVersion: number;
   files: Record<string, string>;
   environmentId: string;
@@ -194,15 +204,19 @@ export async function rankProjectArm(
   if (!executorConfigured()) {
     return { kind: 'failed', reason: 'unavailable', detail: 'Python projects are not enabled on this server', busy: false };
   }
+  if (await executorRuntimeBlocked()) {
+    return { kind: 'failed', reason: 'unavailable', detail: INSECURE_EXECUTOR_MESSAGE, busy: false };
+  }
   const environment = await resolveProjectEnvironment(target.environmentId, target.ownerId);
   if (!environment.ok) return { kind: 'failed', reason: 'unavailable', detail: environment.detail, busy: false };
 
   const base = {
+    tenantId: target.ownerId,
     experimentId: target.experimentId,
     projectHash: projectHash(target.files),
     imageTag: environment.imageTag,
     baseId: environment.baseId,
-    datasetVersion: projectDatasetVersion(target.experimentId, target.syncVersion),
+    datasetVersion: projectDatasetVersion(target),
     request,
   };
   const startKey = `${base.experimentId}:${base.projectHash}:${base.imageTag ?? 'base'}:${base.datasetVersion}`;

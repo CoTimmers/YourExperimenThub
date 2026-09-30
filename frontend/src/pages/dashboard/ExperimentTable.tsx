@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import type { ExperimentStatus } from '../../lib/experimentContract.ts'
+import { STRUCTURE_LOCKED_PARTS, knownCollectionStarted, syntheticRunActive } from '../../lib/structureLock.ts'
 import {
   FEEDBACK_OPTIONS,
   effectiveAlgorithmAssignmentMode,
@@ -84,6 +85,9 @@ interface ExperimentTableProps {
   openEnrichmentDialog: (experiment: ExperimentDraft) => void
   toggleDataSharing: (experiment: ExperimentDraft) => void
   removeExperiment: (experiment: ExperimentDraft) => Promise<void>
+  /** Explicit lifecycle actions (PATCH): unpublish, archive, restore. Saving in the builder never changes the status. */
+  changeStatus: (experiment: ExperimentDraft, status: ExperimentStatus) => void
+  statusChangingExperimentId: string | null
 }
 
 /** The researcher's experiments with status, participants, setup summary and per-row actions. */
@@ -100,6 +104,8 @@ export default function ExperimentTable({
   openEnrichmentDialog,
   toggleDataSharing,
   removeExperiment,
+  changeStatus,
+  statusChangingExperimentId,
 }: ExperimentTableProps) {
   return (
     <table className="dash-table">
@@ -125,7 +131,22 @@ export default function ExperimentTable({
                 : 'Recommender-system evaluation'}
             </div>
           </td>
-          <td><StatusBadge status={experiment.status} /></td>
+          <td>
+            <StatusBadge status={experiment.status} />
+            {syntheticRunActive(experiment) ? (
+              <div className="muted" style={{ fontSize: 12, marginTop: 4 }} title="Saves are refused until the synthetic run has finished.">
+                Locked while the run is active
+              </div>
+            ) : knownCollectionStarted(experiment, null) && (
+              <div
+                className="muted"
+                style={{ fontSize: 12, marginTop: 4 }}
+                title={`Data collection has started: ${STRUCTURE_LOCKED_PARTS.join(', ')} can no longer change.`}
+              >
+                Structure locked (data collected)
+              </div>
+            )}
+          </td>
           <td>
             {experiment.participantMode === 'synthetic' ? (
               <SyntheticRunProgress experiment={experiment} />
@@ -161,7 +182,7 @@ export default function ExperimentTable({
                 {experiment.publishedAlgorithms.length > 0 && (
                   <div className="muted" style={{ fontSize: 12 }}>
                     Pinned: {experiment.publishedAlgorithms.map((snapshot) => (
-                      <span key={`${snapshot.id}:${snapshot.version}`} title={snapshot.checksum ? `Checksum ${snapshot.checksum}` : undefined}>
+                      <span key={`${snapshot.publicationId}:${snapshot.version}`} title={snapshot.checksum ? `Checksum ${snapshot.checksum}` : undefined}>
                         {snapshot.name} v{snapshot.version}{' '}
                       </span>
                     ))}
@@ -213,6 +234,35 @@ export default function ExperimentTable({
               <Link to={`/researcher/experiments/${encodeURIComponent(experiment.id)}/edit`} className="btn btn-primary">
                 {experiment.status === 'draft' ? 'Continue setup' : 'Edit'}
               </Link>
+              {experiment.status === 'published' && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={statusChangingExperimentId === experiment.id}
+                  onClick={() => changeStatus(experiment, 'draft')}
+                >
+                  {statusChangingExperimentId === experiment.id ? 'Updating...' : 'Unpublish'}
+                </button>
+              )}
+              {experiment.status !== 'archived' ? (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={statusChangingExperimentId === experiment.id}
+                  onClick={() => changeStatus(experiment, 'archived')}
+                >
+                  Archive
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={statusChangingExperimentId === experiment.id}
+                  onClick={() => changeStatus(experiment, 'draft')}
+                >
+                  {statusChangingExperimentId === experiment.id ? 'Updating...' : 'Restore as draft'}
+                </button>
+              )}
               <button type="button" className="btn" onClick={() => viewDatabase(experiment)}>View database</button>
               <button
                 type="button"
@@ -222,16 +272,20 @@ export default function ExperimentTable({
               >
                 {enrichingExperimentId === experiment.id ? 'Enriching...' : 'Enrich videos'}
               </button>
-              <button
-                type="button"
-                className={experiment.shareData ? 'btn btn-ghost' : 'btn'}
-                onClick={() => toggleDataSharing(experiment)}
-                disabled={sharingExperimentId === experiment.id}
-              >
-                {sharingExperimentId === experiment.id
-                  ? (experiment.shareData ? 'Unsharing...' : 'Sharing...')
-                  : (experiment.shareData ? 'Unshare data' : 'Share data')}
-              </button>
+              {/* Only a published study can share its dataset (the server refuses the rest); a draft's
+                  choice is made in the builder and applied when it is published. */}
+              {(experiment.status === 'published' || experiment.shareData) && (
+                <button
+                  type="button"
+                  className={experiment.shareData ? 'btn btn-ghost' : 'btn'}
+                  onClick={() => toggleDataSharing(experiment)}
+                  disabled={sharingExperimentId === experiment.id}
+                >
+                  {sharingExperimentId === experiment.id
+                    ? (experiment.shareData ? 'Unsharing...' : 'Sharing...')
+                    : (experiment.shareData ? 'Unshare data' : 'Share data')}
+                </button>
+              )}
               <Link to="/researcher/experiments/new" className="btn btn-ghost">New setup</Link>
               <button
                 type="button"

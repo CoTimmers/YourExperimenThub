@@ -1,7 +1,15 @@
 import type { Dispatch, SetStateAction } from 'react'
-import { EXPERIMENT_LIMITS } from '../../lib/experimentContract.ts'
+import { EXPERIMENT_LIMITS, PARTICIPANT_LANGUAGES, isParticipantLanguage, type ParticipantLanguage } from '../../lib/experimentContract.ts'
 import type { ExperimentPurpose, VideoFormat } from '../../lib/experiments.ts'
 import { FORMAT_OPTIONS, PURPOSE_OPTIONS } from './options.ts'
+
+/** Endonyms of the participant interface languages (contract C20). */
+const LANGUAGE_LABELS: Record<ParticipantLanguage, string> = {
+  en: 'English',
+  fr: 'Français',
+  nl: 'Nederlands',
+  de: 'Deutsch',
+}
 
 interface StudyStepProps {
   name: string
@@ -13,6 +21,10 @@ interface StudyStepProps {
   setVideoFormat: Dispatch<SetStateAction<VideoFormat>>
   participantInstructions: string
   setParticipantInstructions: Dispatch<SetStateAction<string>>
+  participantLanguage: ParticipantLanguage
+  setParticipantLanguage: Dispatch<SetStateAction<ParticipantLanguage>>
+  /** Data collection started: the study purpose can no longer change (contract C14). */
+  structureLocked: boolean
 }
 
 export default function StudyStep({
@@ -25,6 +37,9 @@ export default function StudyStep({
   setVideoFormat,
   participantInstructions,
   setParticipantInstructions,
+  participantLanguage,
+  setParticipantLanguage,
+  structureLocked,
 }: StudyStepProps) {
   return (
     <section className="builder-section">
@@ -42,7 +57,7 @@ export default function StudyStep({
         </div>
       </div>
       <div className="builder-section__label" style={{ marginTop: 16 }}>Study purpose</div>
-      <div className="builder-options">
+      <fieldset className="builder-lock builder-options" disabled={structureLocked}>
         {PURPOSE_OPTIONS.map((option) => (
           <label className="builder-option" key={option.value}>
             <input
@@ -57,7 +72,7 @@ export default function StudyStep({
             </span>
           </label>
         ))}
-      </div>
+      </fieldset>
       <div className="builder-section__label" style={{ marginTop: 16 }}>Video interface</div>
       <div className="builder-options">
         {FORMAT_OPTIONS.map((option) => (
@@ -74,6 +89,25 @@ export default function StudyStep({
             </span>
           </label>
         ))}
+      </div>
+      <div className="field" style={{ marginTop: 16 }}>
+        <label htmlFor="participant-language">Participant interface language</label>
+        <select
+          id="participant-language"
+          className="input"
+          value={participantLanguage}
+          onChange={(event) => {
+            const value = event.currentTarget.value
+            if (isParticipantLanguage(value)) setParticipantLanguage(value)
+          }}
+        >
+          {PARTICIPANT_LANGUAGES.map((language) => (
+            <option key={language} value={language}>{LANGUAGE_LABELS[language]}</option>
+          ))}
+        </select>
+        <span className="muted">
+          The language of the buttons, prompts and messages participants see. Write your instructions and questions in the same language.
+        </span>
       </div>
       <div className="field" style={{ marginTop: 16 }}>
         <label htmlFor="participant-instructions">Participant instructions (optional)</label>

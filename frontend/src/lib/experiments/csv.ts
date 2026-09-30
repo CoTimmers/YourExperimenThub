@@ -1,4 +1,5 @@
 import type { ExperimentDraft, ExperimentInteractionRow } from './types.ts'
+import { isPrefixedYouTubeId, studyVideoId, studyVideoIdList } from './videoSources.ts'
 
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = []
@@ -36,6 +37,9 @@ export function parseCsv(text: string): string[][] {
 function normalizeHeader(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
 }
+
+/** Header names of the recommended-videos column (`|`-separated video ids). */
+const RECOMMENDED_ID_COLUMNS = ['recommended_video_ids', 'recommendedvideoids', 'recommended_ids', 'recommendations', 'recommended_videos']
 
 export const INTERACTION_IMPORT_TEMPLATE = [
   'interaction_id,user_id,video_id,event_type,rating,liked,watch_time_ms,clicked,feedback_value,text_feedback,algorithm_id,rank,recommendation_set_id,recommended_video_ids,recommendation_latency_ms,created_at,metadata',
@@ -93,6 +97,7 @@ export function validateInteractionImport(text: string): InteractionImportValida
   const videoIndex = normalizedHeaders.indexOf('videoid')
   const eventIndex = normalizedHeaders.indexOf('eventtype')
   const interactionIdIndex = normalizedHeaders.indexOf('interactionid')
+  const recommendedIndex = findColumn(headers, RECOMMENDED_ID_COLUMNS, -1)
   const errors: string[] = []
   const interactionIds = new Set<string>()
   const userIds = new Set<string>()
@@ -119,6 +124,18 @@ export function validateInteractionImport(text: string): InteractionImportValida
       return
     }
 
+    // Video ids are the study's ids (a bare YouTube id, or a URL); the
+    // `youtube:<id>` form names no video and the API refuses it.
+    const videoReferences = [
+      row[videoIndex]!,
+      ...(recommendedIndex >= 0 ? (row[recommendedIndex] ?? '').split('|') : []),
+    ]
+    const prefixed = videoReferences.find(isPrefixedYouTubeId)
+    if (prefixed) {
+      errors.push(`Row ${rowNumber} names a video as "${prefixed.trim()}"; use the bare 11-character YouTube id or the video URL.`)
+      return
+    }
+
     const interactionId = interactionIdIndex >= 0 ? row[interactionIdIndex]?.trim() ?? '' : ''
     if (interactionId && interactionIds.has(interactionId)) {
       errors.push(`Row ${rowNumber} repeats interaction_id "${interactionId}".`)
@@ -126,7 +143,7 @@ export function validateInteractionImport(text: string): InteractionImportValida
     }
     if (interactionId) interactionIds.add(interactionId)
     userIds.add(row[userIndex]!.trim())
-    videoIds.add(row[videoIndex]!.trim())
+    videoIds.add(studyVideoId(row[videoIndex]!))
     rowCount += 1
   })
 
@@ -149,19 +166,6 @@ export function findColumn(headers: string[], names: string[], fallback: number)
 export function hasAnyHeader(row: string[], names: string[]): boolean {
   const normalizedNames = new Set(names.map(normalizeHeader))
   return row.some((cell) => normalizedNames.has(normalizeHeader(cell)))
-}
-
-function csvCell(value: string | number | boolean | null | undefined): string {
-  const text = value === null || value === undefined ? '' : String(value)
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
-
-export function recordsToCsv<T extends Record<string, unknown>>(rows: T[], fallbackColumns: Array<keyof T & string>): string {
-  const columns = rows.length > 0 ? (Object.keys(rows[0]!) as Array<keyof T & string>) : fallbackColumns
-  return [
-    columns.join(','),
-    ...rows.map((row) => columns.map((column) => csvCell(row[column] as string | number | boolean | null | undefined)).join(',')),
-  ].join('\n')
 }
 
 export function countNonEmptyLines(value: string): number {
@@ -242,7 +246,7 @@ export function parseInteractionRows(interactions: string, experiment: Experimen
   const algorithmColumns = ['algorithm_id', 'algorithmid', 'algorithm', 'ranker']
   const rankColumns = ['rank', 'position']
   const recommendationSetColumns = ['recommendation_set_id', 'recommendationsetid', 'recommendation_set', 'recs_set_id']
-  const recommendedIdColumns = ['recommended_video_ids', 'recommendedvideoids', 'recommended_ids', 'recommendations', 'recommended_videos']
+  const recommendedIdColumns = RECOMMENDED_ID_COLUMNS
   const latencyColumns = ['recommendation_latency_ms', 'recommendationlatencyms', 'latency_ms', 'latency']
   const textColumns = ['text_feedback', 'textfeedback', 'feedback_text', 'feedback', 'comment']
   const metadataColumns = ['metadata', 'context', 'extra']
@@ -315,7 +319,8 @@ export function parseInteractionRows(interactions: string, experiment: Experimen
   return dataRows
     .map((row, index): ExperimentInteractionRow | null => {
       const userId = row[userIndex]?.trim() ?? ''
-      const videoId = row[videoIndex]?.trim() ?? ''
+      // The id of the study video row the value names (URLs resolve to ids).
+      const videoId = studyVideoId(row[videoIndex] ?? '')
       if (!userId || !videoId) return null
       const explicitEventType = eventIndex >= 0 ? row[eventIndex]?.trim() ?? '' : ''
       const genericValue = genericValueIndex >= 0 ? row[genericValueIndex]?.trim() ?? '' : ''
@@ -365,7 +370,7 @@ export function parseInteractionRows(interactions: string, experiment: Experimen
         algorithmId: algorithmIndex >= 0 ? row[algorithmIndex]?.trim() ?? '' : '',
         rank: rankIndex >= 0 ? row[rankIndex]?.trim() ?? '' : '',
         recommendationSetId: recommendationSetIndex >= 0 ? row[recommendationSetIndex]?.trim() ?? '' : '',
-        recommendedVideoIds: normalizeRecommendedVideoIds(recommendedIdIndex >= 0 ? row[recommendedIdIndex]?.trim() ?? '' : ''),
+        recommendedVideoIds: studyVideoIdList(recommendedIdIndex >= 0 ? row[recommendedIdIndex] ?? '' : ''),
         recommendationLatencyMs: latencyIndex >= 0 ? row[latencyIndex]?.trim() ?? '' : '',
         textFeedback: directText || (normalizedEventType === 'text' || normalizedEventType === 'textfeedback' ? genericValue : ''),
         createdAt: timeIndex >= 0 ? row[timeIndex]?.trim() ?? '' : '',
@@ -376,10 +381,3 @@ export function parseInteractionRows(interactions: string, experiment: Experimen
     .filter((row): row is ExperimentInteractionRow => row !== null)
 }
 
-export function normalizeRecommendedVideoId(videoId: string): string {
-  return videoId.trim().replace(/^youtube:/i, '')
-}
-
-export function normalizeRecommendedVideoIds(videoIds: string): string {
-  return videoIds.split('|').map(normalizeRecommendedVideoId).filter(Boolean).join('|')
-}

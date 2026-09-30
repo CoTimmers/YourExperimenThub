@@ -4,7 +4,8 @@
 // Exercises the REAL stack over HTTP through the nginx ingress:
 //   registration-options -> register -> login -> upload mp4 -> fetch video
 //   -> Range-stream (206) -> comment -> like -> subscribe (from a 2nd user)
-//   -> search -> refresh (HttpOnly cookie + CSRF header) -> logout.
+//   -> view counting ({ counted }) -> search -> refresh (HttpOnly cookie +
+//   CSRF header) -> logout.
 //
 // Usage:
 //   docker compose up -d --build          # or any running deployment
@@ -275,12 +276,29 @@ async function main() {
     assert(json?.subscriberCount >= 1, `expected subscriberCount >= 1, got ${json?.subscriberCount}`);
   });
 
+  await step('view counting answers { counted } (true once per viewer and 6 h window)', async () => {
+    const first = await api('POST', `/api/v1/videos/${video.id}/view`, { token: bob.token });
+    expectStatus(first.res, first.json, 200, 'first view');
+    assert(first.json?.counted === true, `first view: expected counted true, got ${JSON.stringify(first.json)}`);
+    const repeat = await api('POST', `/api/v1/videos/${video.id}/view`, { token: bob.token });
+    expectStatus(repeat.res, repeat.json, 200, 'repeated view');
+    assert(repeat.json?.counted === false, `repeated view: expected counted false, got ${JSON.stringify(repeat.json)}`);
+  });
+
   await step('search finds the uploaded title', async () => {
     const { res, json } = await api('GET', `/api/v1/videos/search?q=${encodeURIComponent(uniq)}`);
     expectStatus(res, json, 200, 'search');
     assert(Array.isArray(json?.items), 'search: missing items array');
     assert(json.items.some((v) => v.id === video.id),
       `search: uploaded video ${video.id} not in ${json.items.length} result(s)`);
+  });
+
+  await step('search refuses terms without a word of 3 letters or digits (400 SEARCH_TERMS_TOO_SHORT)', async () => {
+    for (const terms of ['ab', 'a b', 'a-b']) {
+      const { res, json } = await api('GET', `/api/v1/videos/search?q=${encodeURIComponent(terms)}`);
+      expectStatus(res, json, 400, `search "${terms}"`);
+      assert(json?.error?.code === 'SEARCH_TERMS_TOO_SHORT', `search "${terms}": expected SEARCH_TERMS_TOO_SHORT, got ${json?.error?.code}`);
+    }
   });
 
   // --- Session lifecycle (contract C1) -------------------------------------

@@ -1,6 +1,11 @@
 import { Prisma, PrismaClient } from '@prisma/client';
+import { config } from '../config.js';
 
-export const prisma = new PrismaClient();
+// One pool per API replica, sized explicitly (DATABASE_POOL_SIZE is appended
+// to the URL as `connection_limit` in config.ts) instead of Prisma's
+// CPU-count default, so replicas x pool size can be planned against
+// PostgreSQL's max_connections.
+export const prisma = new PrismaClient({ datasourceUrl: config.DATABASE_URL });
 
 // Prisma error code P2002 = unique-constraint violation.
 export function isUniqueConstraintError(error: unknown): boolean {

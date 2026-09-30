@@ -1,4 +1,3 @@
-import type { FastifyBaseLogger } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { containsNul, NUL_MESSAGE } from '../../plugins/nul-guard.js';
@@ -27,47 +26,9 @@ export const PYTHON_POST_FILTER_METHODS = [
 export type PythonPreFilterMethod = typeof PYTHON_PRE_FILTER_METHODS[number];
 export type PythonPostFilterMethod = typeof PYTHON_POST_FILTER_METHODS[number];
 
-let researchLogger: FastifyBaseLogger | null = null;
-
-/** Registers the application logger used by pure helpers (serializers). */
-export function setResearchLogger(logger: FastifyBaseLogger | null): void {
-  researchLogger = logger;
-}
-
-export interface StoredJsonContext {
-  experimentId?: string;
-  field?: string;
-}
-
-/**
- * Parses JSON-array text from a client payload (e.g. imported ranking-event
- * `warnings`). Corrupt or non-array content falls back to an empty array, but
- * never silently: the experiment id and field are logged.
- */
-export function parseJsonArray(value: string, context: StoredJsonContext = {}): unknown[] {
-  if (typeof value !== 'string' || !value.trim()) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch (error) {
-    researchLogger?.warn(
-      { experimentId: context.experimentId, field: context.field, err: error },
-      'research JSON text is not valid JSON; using an empty array',
-    );
-    return [];
-  }
-  if (Array.isArray(parsed)) return parsed;
-  researchLogger?.warn(
-    { experimentId: context.experimentId, field: context.field, type: typeof parsed },
-    'research JSON text is not an array; using an empty array',
-  );
-  return [];
-}
-
 /**
  * A jsonb column the schema constrains to an array (CHECK jsonb_typeof(…) =
- * 'array', migration native_types). Anything else is a broken invariant, not
- * data to paper over.
+ * 'array'). Anything else is a broken invariant, not data to paper over.
  */
 export function jsonArray(value: Prisma.JsonValue): Prisma.JsonArray {
   if (!Array.isArray(value)) throw new Error(`Expected a jsonb array, got ${value === null ? 'null' : typeof value}`);

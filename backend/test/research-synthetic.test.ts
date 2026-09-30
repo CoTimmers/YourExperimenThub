@@ -1,7 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
-import { createExperiment, jsonResponse, videoRow, waitFor, type ExperimentDraft } from './helpers/research.js';
+import {
+  createExperiment,
+  interactionRow,
+  jsonResponse,
+  participantUserRow,
+  videoRow,
+  waitFor,
+  type ExperimentDraft,
+} from './helpers/research.js';
 
 const PERSONA = { id: 'persona-1', name: 'Sam', description: 'Science fan', runCount: 1 };
 
@@ -72,6 +80,12 @@ describe('synthetic run routes and lease', () => {
     });
   }
 
+  async function rankingEvents(id: string): Promise<Array<Record<string, unknown>>> {
+    const response = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${id}/tables/rankingEvents?limit=500`, headers: owner.headers });
+    expect(response.statusCode).toBe(200);
+    return response.json().items as Array<Record<string, unknown>>;
+  }
+
   function openRouterOk() {
     const fetchMock = vi.fn(async () => jsonResponse({
       choices: [{ message: { content: JSON.stringify({ rating: 4, rationale: 'Good fit.' }) } }],
@@ -103,21 +117,11 @@ describe('synthetic run routes and lease', () => {
     const noModel = await syntheticExperiment({ openRouterModel: '' });
     expect((await start(noModel.id)).json().error.message).toMatch(/OpenRouter model/);
 
-    // Legacy rows can exceed the save-time limits; the start route still refuses them.
-    const tooManyRuns = await syntheticExperiment();
-    await prisma.researchExperiment.update({
-      where: { id: tooManyRuns.id },
-      data: {
-        syntheticPersonas: Array.from({ length: 6 }, (_, index) => ({ ...PERSONA, id: `p-${index}`, runCount: 100 })),
-      },
-    });
-    expect((await start(tooManyRuns.id)).json().error.message).toMatch(/at most 500 total persona runs/);
-
-    const tooDeep = await syntheticExperiment();
-    await prisma.researchExperiment.update({ where: { id: tooDeep.id }, data: { interactionDepth: 101 } });
+    // Any study may save a deeper session; a synthetic run refuses it at start.
+    const tooDeep = await syntheticExperiment({ interactionDepth: 101 });
     expect((await start(tooDeep.id)).json().error.message).toMatch(/at most 100 interactions per participant/);
 
-    for (const id of [noKey.id, noPersonas.id, noVideos.id, noFeedback.id, noModel.id, tooManyRuns.id, tooDeep.id]) {
+    for (const id of [noKey.id, noPersonas.id, noVideos.id, noFeedback.id, noModel.id, tooDeep.id]) {
       expect((await runState(id)).syntheticRunStatus).toBe('idle');
     }
   });
@@ -366,8 +370,7 @@ describe('synthetic run routes and lease', () => {
     await waitFor(async () => ['completed', 'failed'].includes((await runState(draft.id)).syntheticRunStatus));
     expect((await runState(draft.id)).syntheticRunStatus).toBe('completed');
 
-    const ownerView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/database`, headers: owner.headers });
-    const events = ownerView.json().database.rankingEvents as Array<Record<string, unknown>>;
+    const events = await rankingEvents(draft.id);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       participantId: 'synthetic-persona-1-run-1',
@@ -385,8 +388,7 @@ describe('synthetic run routes and lease', () => {
     expect((await start(draft.id, { openRouterApiKey: 'sk-test', replaceExistingResults: true })).statusCode).toBe(202);
     await waitFor(async () => (await runState(draft.id)).syntheticRunStatus === 'failed');
     expect((await runState(draft.id)).syntheticRunError).toMatch(/algorithm and filters were not bypassed/);
-    const failedView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/database`, headers: owner.headers });
-    const failedEvents = failedView.json().database.rankingEvents as Array<Record<string, unknown>>;
+    const failedEvents = await rankingEvents(draft.id);
     expect(failedEvents[0]).toMatchObject({ outcome: 'fallback', reason: 'unavailable', source: 'synthetic', returnedCount: 0 });
     expect(JSON.parse(String(failedEvents[0]!.warnings))[0]).toMatch(/HTTP 503/);
     expect(await prisma.researchExperimentInteraction.count({ where: { experimentId: draft.id } })).toBe(0);
@@ -417,8 +419,7 @@ describe('synthetic run routes and lease', () => {
     await waitFor(async () => ['completed', 'failed'].includes((await runState(draft.id)).syntheticRunStatus), { timeoutMs: 15_000 });
     expect(await runState(draft.id)).toMatchObject({ syntheticRunStatus: 'completed', syntheticRunError: '' });
     expect(recommenderCalls).toBe(2);
-    const ownerView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/database`, headers: owner.headers });
-    const events = ownerView.json().database.rankingEvents as Array<Record<string, unknown>>;
+    const events = await rankingEvents(draft.id);
     expect(events.map((event) => [event.outcome, event.reason])).toEqual([['python', '']]);
   });
 
@@ -449,5 +450,175 @@ describe('synthetic run routes and lease', () => {
       headers: stranger.headers,
     });
     expect(hidden.statusCode).toBe(404);
+  });
+
+  it('refuses duplicate persona ids and too many persona runs at save time (C17)', async () => {
+    const { experimentDraft, putExperiment } = await import('./helpers/research.js');
+    const duplicate = [PERSONA, { ...PERSONA, name: 'Other' }];
+    const saved = await putExperiment(app, owner, experimentDraft({ participantMode: 'synthetic', syntheticPersonas: duplicate }));
+    expect(saved.statusCode).toBe(400);
+    expect(saved.json().error.message).toMatch(/persona ids must be unique/);
+
+    const tooManyRuns = Array.from({ length: 6 }, (_, index) => ({ ...PERSONA, id: `p-${index}`, runCount: 100 }));
+    const refused = await putExperiment(app, owner, experimentDraft({ participantMode: 'synthetic', syntheticPersonas: tooManyRuns }));
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error.message).toMatch(/at most 500 total persona runs/);
+  });
+
+  it('validates non-empty prompt templates at save time; an empty prompt uses the default template', async () => {
+    const { experimentDraft, putExperiment } = await import('./helpers/research.js');
+    const synthetic = (prompts: Record<string, string>) => experimentDraft({
+      participantMode: 'synthetic',
+      experimentPurpose: 'training',
+      syntheticPersonas: [PERSONA],
+      ...prompts,
+    });
+    expect((await putExperiment(app, owner, synthetic({}))).statusCode).toBe(200);
+
+    const plainText = await putExperiment(app, owner, synthetic({ syntheticSystemPrompt: 'Be a curious viewer.' }));
+    expect(plainText.statusCode).toBe(400);
+    expect(plainText.json().error.message).toMatch(/^experiment\.syntheticSystemPrompt: The system prompt must keep the Task: section/);
+
+    const template = [
+      'System role:', 'You are {{persona_name}}: {{persona_description}}.',
+      'Task:', 'Watch.', 'Input:', 'Videos.', 'Instructions:', 'Stay in character.', 'Output:', 'JSON.',
+    ].join('\n');
+    expect((await putExperiment(app, owner, synthetic({ syntheticSystemPrompt: template }))).statusCode).toBe(200);
+  });
+
+  it('replaces only synthetic rows on a rerun and keeps imported rows named synthetic-… (C17)', async () => {
+    openRouterOk();
+    const { draft } = await createExperiment(app, owner, {
+      participantMode: 'synthetic',
+      experimentPurpose: 'training',
+      openRouterModel: 'test/model',
+      syntheticPersonas: [{ ...PERSONA, runCount: 2 }],
+      feedbackTypes: ['rating'],
+      interactionDepth: 1,
+    }, {
+      videos: [videoRow('placeholder', 'video-1')],
+      users: [participantUserRow('placeholder', 'synthetic-imported-user', { source: 'imported' })],
+      interactions: [interactionRow('placeholder', 'synthetic-imported-user', { interactionId: 'synthetic-imported-1', source: 'imported', videoId: 'video-1' })],
+    });
+    expect((await start(draft.id)).statusCode).toBe(202);
+    await waitFor(async () => (await runState(draft.id)).syntheticRunStatus === 'completed');
+    expect(await prisma.researchExperimentUser.count({ where: { experimentId: draft.id, source: 'synthetic' } })).toBe(2);
+    expect((await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } })).participantCount).toBe(2);
+
+    // The rerun has one persona run: the stale second user must go.
+    await prisma.researchExperiment.update({ where: { id: draft.id }, data: { syntheticPersonas: [PERSONA] } });
+    expect((await start(draft.id, { openRouterApiKey: 'sk-test', replaceExistingResults: true })).statusCode).toBe(202);
+    await waitFor(async () => (await runState(draft.id)).syntheticRunStatus === 'completed');
+    expect((await prisma.researchExperimentUser.findMany({ where: { experimentId: draft.id }, orderBy: { participantId: 'asc' } }))
+      .map((row) => [row.participantId, row.source])).toEqual([
+      ['synthetic-imported-user', 'imported'],
+      ['synthetic-persona-1-run-1', 'synthetic'],
+    ]);
+    expect(await prisma.researchExperimentInteraction.count({ where: { experimentId: draft.id, interactionId: 'synthetic-imported-1' } })).toBe(1);
+    expect((await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } })).participantCount).toBe(1);
+  });
+
+  it('keeps the participant count of the persona runs a failed run committed (C17)', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse({ choices: [{ message: { content: JSON.stringify({ rating: 4, rationale: 'Good fit.' }) } }] })
+        : jsonResponse({ choices: [{ message: { content: 'not json at all' } }] });
+    }));
+    const draft = await syntheticExperiment({ syntheticPersonas: [{ ...PERSONA, runCount: 2 }] });
+    expect((await start(draft.id)).statusCode).toBe(202);
+    await waitFor(async () => (await runState(draft.id)).syntheticRunStatus === 'failed');
+    const row = await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(row).toMatchObject({ syntheticRunCompleted: 1, participantCount: 1 });
+    expect(await prisma.researchExperimentUser.count({ where: { experimentId: draft.id, source: 'synthetic' } })).toBe(1);
+  });
+
+  it('refuses a run whose participant ids collide with imported participants', async () => {
+    openRouterOk();
+    const { draft } = await createExperiment(app, owner, {
+      participantMode: 'synthetic',
+      experimentPurpose: 'training',
+      openRouterModel: 'test/model',
+      syntheticPersonas: [PERSONA],
+      feedbackTypes: ['rating'],
+      interactionDepth: 1,
+    }, {
+      videos: [videoRow('placeholder', 'video-1')],
+      users: [participantUserRow('placeholder', 'synthetic-persona-1-run-1', { source: 'imported' })],
+    });
+    const refused = await start(draft.id);
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error.message).toMatch(/collide with imported participants \(synthetic-persona-1-run-1\)/);
+  });
+
+  it('clears synthetic results so the structure can change again, never while a run is live (REVIEW-1 L3)', async () => {
+    openRouterOk();
+    const videos = [videoRow('placeholder', 'video-1'), videoRow('placeholder', 'video-2', { position: 1 })];
+    const { draft } = await createExperiment(app, owner, {
+      participantMode: 'synthetic',
+      experimentPurpose: 'training',
+      openRouterModel: 'test/model',
+      syntheticPersonas: [{ ...PERSONA, runCount: 2 }],
+      feedbackTypes: ['rating'],
+      interactionDepth: 1,
+    }, {
+      videos,
+      users: [participantUserRow('placeholder', 'imported-kept-row')],
+      interactions: [interactionRow('placeholder', 'imported-kept-row', { interactionId: 'imported-kept-1', source: 'imported', videoId: 'video-1' })],
+    });
+    expect((await start(draft.id)).statusCode).toBe(202);
+    await waitFor(async () => (await runState(draft.id)).syntheticRunStatus === 'completed');
+    await prisma.researchExperimentRankingEvent.create({
+      data: {
+        id: `rank-synthetic-${draft.id}`, experimentId: draft.id, participantId: 'synthetic-persona-1-run-1', algorithmId: 'data-collection',
+        outcome: 'python', candidateCount: 1, returnedCount: 1, latencyMs: 1, source: 'synthetic',
+      },
+    });
+    const { syncVersion } = await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } });
+    const { putExperiment, experimentDatabase } = await import('./helpers/research.js');
+    const structural = () => putExperiment(app, owner, { ...draft, syncVersion }, experimentDatabase(draft, {
+      videos: [videos[0]],
+      users: [participantUserRow('placeholder', 'imported-kept-row')],
+      interactions: [interactionRow('placeholder', 'imported-kept-row', { interactionId: 'imported-kept-1', source: 'imported', videoId: 'video-1' })],
+    }));
+    // The run's results lock the structure.
+    const locked = await structural();
+    expect(locked.statusCode).toBe(409);
+    expect(locked.json().error.code).toBe('EXPERIMENT_LOCKED');
+
+    const clear = (user: TestUser = owner) => app.inject({
+      method: 'DELETE', url: `/api/v1/research/experiments/${draft.id}/synthetic-results`, headers: user.headers,
+    });
+    // Never while a run owns the results.
+    await prisma.researchExperiment.update({ where: { id: draft.id }, data: { syntheticRunStatus: 'queued' } });
+    const active = await clear();
+    expect(active.statusCode).toBe(409);
+    expect(active.json().error.code).toBe('SYNTHETIC_RUN_ACTIVE');
+    await prisma.researchExperiment.update({ where: { id: draft.id }, data: { syntheticRunStatus: 'completed' } });
+    // Owner only.
+    expect((await clear(await createTestUser({ accountType: 'researcher' }))).statusCode).toBe(404);
+    expect((await clear(await createTestUser({ accountType: 'participant' }))).statusCode).toBe(403);
+
+    const llmCalls = await prisma.researchExperimentSyntheticLlmCall.count({ where: { experimentId: draft.id } });
+    expect(llmCalls).toBeGreaterThan(0);
+    const cleared = await clear();
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    expect(cleared.json()).toEqual({
+      deleted: { users: 2, interactions: expect.any(Number), questionnaireResponses: 0, syntheticLlmCalls: llmCalls, rankingEvents: 1 },
+      locked: false,
+    });
+    expect(cleared.json().deleted.interactions).toBeGreaterThan(0);
+    // Imports stay; run state and counts are reset.
+    expect((await prisma.researchExperimentUser.findMany({ where: { experimentId: draft.id } })).map((row) => row.participantId))
+      .toEqual(['imported-kept-row']);
+    expect((await prisma.researchExperimentInteraction.findMany({ where: { experimentId: draft.id } })).map((row) => row.interactionId))
+      .toEqual(['imported-kept-1']);
+    expect(await prisma.researchExperimentRankingEvent.count({ where: { experimentId: draft.id } })).toBe(0);
+    expect(await runState(draft.id)).toMatchObject({ syntheticRunStatus: 'idle', syntheticRunCompleted: 0, syntheticRunTotal: 0, syntheticRunError: '' });
+    expect((await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } })).participantCount).toBe(0);
+    // The structure can change again.
+    const saved = await structural();
+    expect(saved.statusCode, saved.body).toBe(200);
   });
 });

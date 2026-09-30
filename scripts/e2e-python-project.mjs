@@ -17,6 +17,10 @@
 //   E2E_ENVIRONMENT_TIMEOUT_S=600                        # environment build wait
 //
 // Requires the executor overlay (docker-compose.executor.yml) to be running.
+// Without gVisor (runc only, development): SANDBOX_RUNTIME=runc
+// EXECUTOR_ALLOW_INSECURE_RUNTIME=true for the executor and
+// ALLOW_INSECURE_EXECUTOR=true for the API, which otherwise reports
+// pythonProjects=false for an executor with insecureRuntime.
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
@@ -88,9 +92,9 @@ async function registerUser(label, accountType) {
   const body = {
     email: `e2e-${label}-${uniq}@example.com`,
     password: 'e2e-password-123',
-    handle: `e2e${label}${uniq}`.slice(0, 30),
-    displayName: `E2E ${label}`,
     accountType,
+    // Participants register with credentials only; the server names them.
+    ...(accountType === 'researcher' ? { handle: `e2e${label}${uniq}`.slice(0, 30), displayName: `E2E ${label}` } : {}),
   };
   if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
   const { res, json } = await patientApi('POST', '/api/v1/auth/register', { body });
@@ -173,9 +177,9 @@ function expectedOrder() {
     .sort((a, b) => b.score - a.score);
 }
 
+// Save row shapes (API-CONTRACT.md "Saving a study"): no experimentId, and no source on imported interactions.
 function videoRow(v, index) {
   return {
-    experimentId: EXPERIMENT_ID,
     videoId: v.videoId,
     source: 'imported',
     sourceId: v.videoId,
@@ -195,7 +199,6 @@ function videoRow(v, index) {
 
 function likeRow(v, rater, index) {
   return {
-    experimentId: EXPERIMENT_ID,
     interactionId: `imported-${v.videoId}-${index}`,
     userId: rater,
     videoId: v.videoId,
@@ -210,7 +213,6 @@ function likeRow(v, rater, index) {
     recommendationLatencyMs: '',
     textFeedback: '',
     createdAt: now,
-    source: 'imported',
     metadata: '',
   };
 }
@@ -223,7 +225,7 @@ function syncBody(environmentId) {
       name: 'E2E Python project',
       status: 'published',
       experimentPurpose: 'recommender',
-      datasetMode: 'imported',
+      datasetMode: 'interactions',
       datasetName: 'e2e-dataset',
       videoFormat: 'long',
       participantMode: 'openCode',
@@ -233,25 +235,12 @@ function syncBody(environmentId) {
       customProjectFiles: PROJECT_FILES,
       customProjectEnvironmentId: environmentId,
       syncVersion: 0,
-      createdAt: now,
-      updatedAt: now,
     },
+    // The researcher imports only: arm and questionnaire rows are derived by the server.
     database: {
-      experiment: {
-        id: EXPERIMENT_ID,
-        code: CODE,
-        name: 'E2E Python project',
-        status: 'published',
-        datasetMode: 'imported',
-        videoFormat: 'long',
-        createdAt: now,
-        updatedAt: now,
-      },
       videos: VIDEOS.map(videoRow),
       users: [],
       interactions: VIDEOS.flatMap((v) => v.likes.map((rater, index) => likeRow(v, rater, index))),
-      algorithms: [],
-      feedbackQuestions: [],
     },
   };
 }
@@ -264,7 +253,7 @@ async function main() {
     const { res, json } = await api('GET', '/api/v1/research/capabilities', { token: researcher.token });
     expectStatus(res, json, 200, 'capabilities');
     assert(json?.pythonProjects === true,
-      `capabilities: pythonProjects is ${json?.pythonProjects}; start the executor overlay (docker-compose.executor.yml)`);
+      `capabilities: pythonProjects is ${json?.pythonProjects}; start the executor overlay (docker-compose.executor.yml; with runc also ALLOW_INSECURE_EXECUTOR=true)`);
   });
 
   await step('the base environment lists the scientific stack', async () => {
@@ -340,18 +329,20 @@ async function main() {
 
   const participant = await step('register participant', () => registerUser('projpart', 'participant'));
 
-  await step('participant is assigned to the project arm', async () => {
+  const participantId = await step('participant is assigned to the project arm', async () => {
     const { res, json } = await api('POST', `/api/v1/research/experiments/${EXPERIMENT_ID}/assignment`, {
       token: participant.token,
-      body: { participantId: 'PROLIFIC-PROJ-1' },
+      // The participant id is assigned by the server; the recruitment id is metadata.
+      body: { externalId: 'PROLIFIC-PROJ-1' },
     });
     expectStatus(res, json, 200, 'assignment');
     assert(json.algorithmId === ARM, `assignment: expected ${ARM}, got ${json.algorithmId}`);
+    return json.participantId;
   });
 
   const rank = () => api('POST', `/api/v1/research/experiments/code/${CODE}/rank`, {
     token: participant.token,
-    body: { participantId: 'PROLIFIC-PROJ-1', algorithmId: ARM, candidateIds: VIDEOS.map((v) => v.videoId), limit: VIDEOS.length },
+    body: { participantId, algorithmId: ARM, candidateIds: VIDEOS.map((v) => v.videoId), limit: VIDEOS.length },
   });
 
   await step('ranked recommendations follow the project exactly (cold start, then warm)', async () => {
@@ -372,10 +363,10 @@ async function main() {
   });
 
   await step('the owner sees a "python" ranking event', async () => {
-    const { res, json } = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/database`, { token: researcher.token });
-    expectStatus(res, json, 200, 'owner database');
-    const event = json.database.rankingEvents.find((row) => row.outcome === 'python' && row.algorithmId === ARM);
-    assert(event, `ranking events: no python event (${JSON.stringify(json.database.rankingEvents.slice(0, 3))})`);
+    const { res, json } = await api('GET', `/api/v1/research/experiments/${EXPERIMENT_ID}/tables/rankingEvents?limit=100`, { token: researcher.token });
+    expectStatus(res, json, 200, 'owner ranking events');
+    const event = json.items.find((row) => row.outcome === 'python' && row.algorithmId === ARM);
+    assert(event, `ranking events: no python event (${JSON.stringify(json.items.slice(0, 3))})`);
   });
 
   await step('participants never receive the project files', async () => {

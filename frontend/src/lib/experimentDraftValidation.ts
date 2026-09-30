@@ -46,6 +46,9 @@ export function parseParticipantEmails(value: string): string[] {
 /** Everything the experiment builder form holds that the save/publish rules look at. */
 export interface ExperimentDraftInput {
   name: string
+  participantInstructions: string
+  datasetName: string
+  metadata: string
   experimentPurpose: ExperimentPurpose
   trainingVideoSelection: TrainingVideoSelection
   trainingVideoIds: string
@@ -67,7 +70,7 @@ export interface ExperimentDraftInput {
   syntheticDecisionPrompt: string
   syntheticQuestionnairePrompt: string
   algorithms: string[]
-  publishedAlgorithms: Array<{ id: string }>
+  publishedAlgorithms: Array<{ publicationId: string }>
   algorithmAssignmentMode: AlgorithmAssignmentMode
   customAlgorithmEnabled: boolean
   customAlgorithmName: string
@@ -117,6 +120,60 @@ export interface ExperimentDraftIssue {
  * returned so the form can jump to the right step. Numeric bounds come from
  * the shared contract so the client never rejects what the server accepts.
  */
+/** The first text field (as the builder saves it) longer than the server accepts, drafts included. */
+export function fieldLengthIssue(input: ExperimentDraftInput): ExperimentDraftIssue | null {
+  const recommender = input.experimentPurpose === 'recommender'
+  const customAlgorithm = recommender && input.customAlgorithmEnabled
+  const customPre = recommender && input.preFilteringEnabled && input.customPreFilterEnabled
+  const customPost = recommender && input.postFilteringEnabled && input.customPostFilterEnabled
+  const checks: Array<{ value: string; max: number; label: string; step: number; openPromptEditor?: boolean }> = [
+    { value: input.participantInstructions.trim(), max: EXPERIMENT_LIMITS.participantInstructionsMaxLength, label: 'The participant instructions', step: 0 },
+    { value: input.datasetName, max: EXPERIMENT_LIMITS.datasetNameMaxLength, label: 'The dataset name', step: 1 },
+    { value: input.videoIds, max: EXPERIMENT_LIMITS.videoIdsMaxLength, label: 'The video list', step: 1 },
+    { value: input.interactions, max: EXPERIMENT_LIMITS.importedInteractionsMaxLength, label: 'The imported interactions', step: 1 },
+    { value: input.metadata, max: EXPERIMENT_LIMITS.importedMetadataMaxLength, label: 'The metadata notes', step: 1 },
+    {
+      value: input.experimentPurpose === 'training' && input.trainingVideoSelection === 'predefined' ? input.trainingVideoIds.trim() : '',
+      max: EXPERIMENT_LIMITS.trainingVideoIdsMaxLength,
+      label: 'The training video list',
+      step: 2,
+    },
+    { value: customAlgorithm ? input.customAlgorithmName.trim() : '', max: EXPERIMENT_LIMITS.customAlgorithmNameMaxLength, label: 'The researcher-defined algorithm name', step: 2 },
+    { value: customAlgorithm ? input.customAlgorithmCode : '', max: EXPERIMENT_LIMITS.pythonCodeMaxLength, label: 'The researcher-defined algorithm code', step: 2 },
+    { value: customPre ? input.customPreFilterName.trim() : '', max: EXPERIMENT_LIMITS.customFilterNameMaxLength, label: 'The custom pre-filter name', step: 2 },
+    { value: customPre ? input.customPreFilterCode : '', max: EXPERIMENT_LIMITS.pythonCodeMaxLength, label: 'The custom pre-filter code', step: 2 },
+    { value: customPost ? input.customPostFilterName.trim() : '', max: EXPERIMENT_LIMITS.customFilterNameMaxLength, label: 'The custom post-filter name', step: 2 },
+    { value: customPost ? input.customPostFilterCode : '', max: EXPERIMENT_LIMITS.pythonCodeMaxLength, label: 'The custom post-filter code', step: 2 },
+    { value: input.participantMode === 'openCode' ? input.userIds : '', max: EXPERIMENT_LIMITS.userIdsMaxLength, label: 'The participant list', step: 3 },
+    { value: input.openRouterModel, max: EXPERIMENT_LIMITS.openRouterModelMaxLength, label: 'The model ID', step: 3 },
+    { value: input.syntheticSystemPrompt.trim(), max: EXPERIMENT_LIMITS.syntheticPromptMaxLength, label: 'The system prompt', step: 3, openPromptEditor: true },
+    { value: input.syntheticChoicePrompt.trim(), max: EXPERIMENT_LIMITS.syntheticPromptMaxLength, label: 'The choice prompt', step: 3, openPromptEditor: true },
+    { value: input.syntheticDecisionPrompt.trim(), max: EXPERIMENT_LIMITS.syntheticPromptMaxLength, label: 'The feedback prompt', step: 3, openPromptEditor: true },
+    { value: input.syntheticQuestionnairePrompt.trim(), max: EXPERIMENT_LIMITS.syntheticPromptMaxLength, label: 'The questionnaire prompt', step: 3, openPromptEditor: true },
+    { value: recommender && input.warmupEnabled ? input.warmupVideoIds.trim() : '', max: EXPERIMENT_LIMITS.warmupVideoIdsMaxLength, label: 'The warm-up video list', step: 4 },
+  ]
+  if (input.participantMode === 'synthetic') {
+    for (const persona of input.syntheticPersonas) {
+      checks.push(
+        { value: persona.name.trim(), max: EXPERIMENT_LIMITS.syntheticPersonaNameMaxLength, label: 'A persona name', step: 3 },
+        { value: persona.description.trim(), max: EXPERIMENT_LIMITS.syntheticPersonaDescriptionMaxLength, label: 'A persona description', step: 3 },
+      )
+    }
+  }
+  if (input.endFormEnabled) {
+    for (const question of input.questions) {
+      checks.push({ value: question.text.trim(), max: EXPERIMENT_LIMITS.questionTextMaxLength, label: 'A questionnaire question', step: 4 })
+    }
+  }
+  const failed = checks.find((check) => check.value.length > check.max)
+  if (!failed) return null
+  return {
+    message: `${failed.label} must contain at most ${failed.max.toLocaleString('en-US')} characters (it has ${failed.value.length.toLocaleString('en-US')}).`,
+    step: failed.step,
+    ...(failed.openPromptEditor ? { openPromptEditor: true } : {}),
+  }
+}
+
 export function validateExperimentDraft(
   input: ExperimentDraftInput,
   options: { publish: boolean },
@@ -126,6 +183,9 @@ export function validateExperimentDraft(
   if (cleanName.length > EXPERIMENT_LIMITS.nameMaxLength) {
     return { message: `The experiment name must contain at most ${EXPERIMENT_LIMITS.nameMaxLength} characters.`, step: 0 }
   }
+  // Server string limits gate every save (drafts included): the server would refuse it otherwise.
+  const tooLong = fieldLengthIssue(input)
+  if (tooLong) return tooLong
   // Project files are part of the saved draft, so the P1 limits (paths, sizes,
   // count) and the entry module gate drafts too: the server would refuse the
   // save otherwise. The entry class and the environment only gate publishing.
@@ -192,7 +252,7 @@ export function validateExperimentDraft(
   ) {
     const validation = validateManualAlgorithmAssignments(input.userIds, [
       ...algorithms,
-      ...publishedAlgorithms.map((algorithm) => publishedAlgorithmArmId(algorithm.id)),
+      ...publishedAlgorithms.map((algorithm) => publishedAlgorithmArmId(algorithm.publicationId)),
       ...(customAlgorithmEnabled && customAlgorithmName.trim() ? [customAlgorithmName.trim()] : []),
     ])
     if (!validation.valid) return { message: validation.errors.slice(0, 3).join(' '), step: 3 }

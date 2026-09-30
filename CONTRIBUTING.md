@@ -19,9 +19,10 @@ videos, thumbnails, and duration probing.
 ```
 
 Omit `--seed` for an empty database. The setup script is idempotent with
-respect to configuration and data: it never overwrites `backend/.env` (it only
-replaces a pre-PostgreSQL `DATABASE_URL="file:…"` line), and it applies
-migrations with `prisma migrate deploy`, which never resets data.
+respect to configuration and data: it never overwrites `backend/.env`, and it
+applies migrations with `prisma migrate deploy`, which never resets data. A
+database created before the migration history was reset on 2026-09-29 stops
+it with the command that recreates it ([History reset](#history-reset-2026-09-29)).
 
 The development database is the `postgres` service of
 [docker-compose.dev.yml](docker-compose.dev.yml) (its own Compose project
@@ -48,6 +49,11 @@ cd frontend && npm run dev
 
 The ports are 7010 (recommender), 3001 (API), 5173 (web app), and 55432
 (development PostgreSQL).
+
+Keep `NODE_ENV=development` in `backend/.env` (the template sets it;
+`scripts/dev.sh` also passes it): an unset `NODE_ENV` means production, and the
+API then refuses to start with the development `JWT_SECRET`. The backend tests
+run with `NODE_ENV=test`.
 
 ## Repository map
 
@@ -84,12 +90,26 @@ read earlier) must either make the write conditional on the state it read
 every competing writer also locks (`lockRowForUpdate()` in
 `backend/src/lib/prisma.ts`). Give every `orderBy` a unique tie-breaker (usually
 the id): rows with equal keys, and rows read without `orderBy`, come back in no
-particular order.
+particular order. Give every interactive transaction explicit `maxWait` and
+`timeout` options.
+
+Research studies can be large (thousands of videos, hundreds of thousands of
+interactions, a multi-megabyte experiment row). On request paths, read only the
+columns you need (`select`, or `omit: omitRawImports` for the experiment's raw
+import blobs), serve result tables through the paged `tables` helpers or the
+streamed exports (`backend/src/modules/research/tables.ts`), and never load a
+whole table into a payload. In-process caches (`lru-cache.ts`) are for derived
+read-only data only and must be keyed by what makes the data stale (for
+example the study's `syncVersion`), so replicas never have to invalidate each
+other. Participant identities are derived on the server
+(`participant-access.ts`): never accept a participant id from a client as
+proof of who the caller is.
 
 Frontend pages should call typed functions from `frontend/src/api/endpoints.ts`.
 Keep wire types in `frontend/src/api/types.ts`, reusable UI in `components/`,
 and experiment-domain behavior in `lib/`. Published experiments must never
-trust browser storage as their source of truth. Research enums and limits the
+trust browser storage as their source of truth (participant progress comes
+from `GET /research/experiments/:id/progress` and the assignment answer). Research enums and limits the
 UI enforces live in `frontend/src/lib/experimentContract.ts`; a backend test
 compares them with the backend Zod schemas, so change both sides together.
 
@@ -123,25 +143,68 @@ changes, update `ARCHITECTURE.md`.
 `backend/prisma/schema.prisma` is the single schema, and
 `backend/prisma/migrations/` is the committed history every environment
 applies with `prisma migrate deploy` (development via `scripts/setup-dev.sh`
-and `scripts/dev.sh`, tests via the test harness, production via the
-one-shot Compose `migrate` service). Never edit an applied migration; add one:
+and `scripts/dev.sh`, which call `scripts/db-deploy.sh`; tests via the test
+harness, which builds its template database from the migrations on every run;
+production via the one-shot Compose `migrate` service).
+
+### History reset (2026-09-29)
+
+Before the first deployment the history was squashed into one migration,
+`20260929000000_init`: the SQL `prisma migrate diff --from-empty
+--to-schema-datamodel prisma/schema.prisma --script` generates, framed by the
+hand-written objects Prisma does not model (the `pg_trgm` extension first;
+CHECK constraints, `Video.tags NOT NULL`, the tag-search function and index,
+and the `"Video"` fillfactor last). Its schema was compared with the old
+chain's (`pg_dump --schema-only`): identical apart from the simplifications made
+with the reset. Schema changes from now on are ordinary migrations on top of
+it (steps below).
+
+A database created before the reset still carries the old history, which no
+migration upgrades: `prisma migrate deploy` fails with P3005, or with P3018 and
+then P3009 on `20260929000000_init` (`scripts/dev.sh` and
+`scripts/setup-dev.sh` stop with the command to run instead). Recreate it; this
+deletes its data. From the repository root:
+
+```bash
+# Development database (docker-compose.dev.yml), then set it up again
+docker compose --project-name yourexperimenthub-dev -f docker-compose.dev.yml down -v
+./scripts/setup-dev.sh --seed      # --seed is optional
+
+# Production-style Compose stack (docker-compose.yml): database AND media volume
+docker compose down -v
+
+# Backend tests: nothing to recreate (every run builds a fresh template database
+# from the migrations and drops it); remove the container anyway with
+docker rm -f yeh-test-postgres
+```
+
+### Adding a migration
+
+Never edit an applied migration; add one:
 
 1. Edit `backend/prisma/schema.prisma`.
 2. With the development database running, from `backend/`:
    `npm run db:migrate -- --name add_video_captions`
    (`prisma migrate dev`: writes `prisma/migrations/<timestamp>_add_video_captions/migration.sql`,
    applies it to the development database, and regenerates the client).
-3. Review the SQL. Prisma renders a column or table rename as DROP + ADD, and
-   a required column added to a populated table needs a default or a backfill.
-   When the SQL must be edited, generate it without applying
+3. Review the SQL. Prisma renders a column or table rename as DROP + ADD.
+   When the SQL must be edited (a rename, an object Prisma does not model),
+   generate it without applying
    (`npm run db:migrate -- --name <change> --create-only`), edit
-   `migration.sql` (e.g. `ALTER … RENAME` so data survives), then apply it
-   with `npm run db:migrate`. Never edit a migration that is already
-   committed or applied elsewhere; add a new one.
+   `migration.sql`, then apply it with `npm run db:migrate`. Never edit a
+   migration that is already committed or applied elsewhere; add a new one.
 4. `npm run db:check` must pass (it replays the history on a throwaway shadow
    database — `SHADOW_DATABASE_URL`, or a temporary Docker container — and
    fails when the schema has changes no migration covers). CI runs it.
 5. Commit the schema change and the migration directory together.
+
+No deployment holds data yet, so migrations contain schema changes only — no
+backfills or data conversions — and the code keeps no fallback for rows,
+clients or formats of an earlier schema: when a change leaves your development
+database behind, recreate it (above). Once a deployment holds data, a change
+that affects existing rows needs a data-preserving migration (`ALTER … TYPE …
+USING`, an `UPDATE` before a new constraint), proven on a scratch database
+filled through the previous migrations.
 
 Native types need a few extra steps (ARCHITECTURE.md "Database: PostgreSQL
 everywhere" explains which columns are enums, `jsonb` or `text[]`):
@@ -160,16 +223,15 @@ everywhere" explains which columns are enums, `jsonb` or `text[]`):
   VALUE 'old' TO 'new'` — hand-edit it in, and remember the API emits the new
   string.
 - **Changing a column's type** (text → enum, text → `jsonb`, …) is `ALTER
-  COLUMN … TYPE … USING …`, never DROP + ADD: normalize legacy values first
-  (`UPDATE`), drop the default before the type change and set it again after.
-  Prove it the way `test/native-types-migration.test.ts` does: migrate a
-  scratch database to the previous migration only, insert legacy rows, apply
-  the new migration, assert the converted data.
+  COLUMN … TYPE … USING …`: drop the default before the type change and set
+  it again after.
 - **Constraints Prisma cannot express** (CHECK constraints, extensions,
-  expression or partial indexes, SQL functions) are written in the migration
-  SQL; `db:check` ignores them, so the migration file is their only
-  definition. Keep a test that relies on them (the native-types tests
-  exercise the CHECK constraints and EXPLAIN the search query).
+  expression or partial indexes, SQL functions, storage parameters such as the
+  `"Video"` fillfactor, `NOT NULL` on a scalar list, which Prisma creates
+  nullable) are written in the migration SQL; `db:check` ignores them, so the
+  migration file is their only definition. Keep a test that relies on them
+  (`test/native-types.test.ts` lists and exercises them;
+  `test/search.test.ts` EXPLAINs the search query).
 - **Values that are `""` on the wire** use a named Prisma member mapped to the
   empty label (`none @map("")`) and are translated where rows become payloads.
 

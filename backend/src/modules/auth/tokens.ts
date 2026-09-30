@@ -3,6 +3,7 @@ import type { Prisma, PrismaClient, User } from '@prisma/client';
 import jwt from 'jsonwebtoken';
 import { config } from '../../config.js';
 import { prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
 import { unauthorized } from '../../lib/errors.js';
 import { signAccessToken, type AuthUser } from '../../plugins/auth.js';
@@ -81,7 +82,7 @@ export async function rotateRefreshToken(raw: string) {
       user: record.user,
       pair: { accessToken: signAccessToken(toAuthUser(record.user)), refreshToken: next.raw },
     } as const;
-  });
+  }, SHORT_TRANSACTION);
 
   if (result.kind !== 'success') throw unauthorized('Invalid refresh token');
   return { user: result.user, pair: result.pair };

@@ -35,7 +35,7 @@ from yeh_executor.config import Config
 from yeh_executor.dockercli import DockerCli
 from yeh_executor.httpserver import make_server
 from yeh_executor.logs import log_event
-from yeh_executor.service import ExecutorService
+from yeh_executor.service import DockerRuntimeProbe, ExecutorService, assess_isolation, host_kernel_identity
 
 EXECUTOR_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(EXECUTOR_DIR)
@@ -193,7 +193,7 @@ class IntegrationTests(unittest.TestCase):
         request = {"participantId": "p1", "algorithmId": "starter", "limit": 3, "candidates": videos,
                    "interactions": [interaction]}
         status, body = self.call("POST", "/projects/validate", {
-            "imageTag": None, "baseId": "scientific-cpu-1", "files": files,
+            "tenantId": "tenant-1", "imageTag": None, "baseId": "scientific-cpu-1", "files": files,
             "dataset": {"videos": videos, "interactions": [interaction]}, "request": request,
         })
         self.assertEqual(status, 200, body)
@@ -207,7 +207,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_03_validate_reports_project_errors(self) -> None:
         status, body = self.call("POST", "/projects/validate", {
-            "imageTag": None, "baseId": "scientific-cpu-1", "dataset": dataset(), "request": rank_request(),
+            "tenantId": "tenant-1", "imageTag": None, "baseId": "scientific-cpu-1", "dataset": dataset(), "request": rank_request(),
             "files": project_with_rank("open('/etc/hostname').read()\nimport socket\nsocket.create_connection(('1.1.1.1', 80), timeout=2)\nreturn {}"),
         })
         self.assertEqual(status, 200)
@@ -227,7 +227,7 @@ class IntegrationTests(unittest.TestCase):
             "return {}\n"
         )
         status, result = self.call("POST", "/projects/validate", {
-            "imageTag": None, "baseId": "scientific-cpu-1", "dataset": dataset(), "request": rank_request(),
+            "tenantId": "tenant-1", "imageTag": None, "baseId": "scientific-cpu-1", "dataset": dataset(), "request": rank_request(),
             "files": project_with_rank(body),
         })
         self.assertEqual(status, 200, result)
@@ -274,7 +274,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_06_environment_build_through_proxy_and_rank_with_it(self) -> None:
         requirements = "tabulate==0.9.0\nnumpy==2.5.3\n"  # numpy: satisfied by the base, must not be duplicated
-        status, body = self.call("POST", "/environments", {"baseId": "scientific-cpu-1", "requirements": requirements})
+        status, body = self.call("POST", "/environments", {"tenantId": "tenant-1", "baseId": "scientific-cpu-1", "requirements": requirements})
         self.assertIn(status, (200, 202), body)
         tag = body["imageTag"]
         self.created_images.append(tag)
@@ -312,7 +312,7 @@ class IntegrationTests(unittest.TestCase):
         self.created_images.remove(tag)
 
     def test_07_build_failure_is_reported(self) -> None:
-        status, body = self.call("POST", "/environments", {"baseId": "scientific-cpu-1", "requirements": "no-such-package-yeh==1.0"})
+        status, body = self.call("POST", "/environments", {"tenantId": "tenant-1", "baseId": "scientific-cpu-1", "requirements": "no-such-package-yeh==1.0"})
         self.assertEqual(status, 202, body)
         deadline = time.monotonic() + 300
         while body["status"] == "building" and time.monotonic() < deadline:
@@ -321,6 +321,51 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(body["status"], "failed", body)
         self.assertIn("pip could not install", body["error"])
         self.assertIn("no-such-package-yeh", body["log"])
+
+    def test_08b_runtime_canary_runs_in_a_real_sandbox(self) -> None:
+        """The canary runs with the exact sandbox options and reports the
+        kernel it sees. Under runc that is the host's kernel, which the
+        assessment must refuse; under runsc it must show gVisor's signature
+        (run this suite with SANDBOX_RUNTIME=runsc on the VPS)."""
+        report = DockerRuntimeProbe(DockerCli(self.config), self.config)()
+        self.assertEqual(set(report), {"syslog", "syslogErrno", "procVersion", "bootId"})
+        verified, detail = assess_isolation("gvisor", report, host_kernel_identity())
+        if self.config.sandbox_runtime in ("runc", "io.containerd.runc.v2"):
+            self.assertFalse(verified, detail)
+            self.assertTrue(report["bootId"])
+        else:
+            self.assertTrue(verified, f"{detail}: {report}")
+        self.assertEqual(docker("ps", "-aq", "--filter", "label=yeh.kind=canary").strip(), "")
+
+    def test_09_protocol_channel_flood_while_idle_kills_the_sandbox(self) -> None:
+        experiment = f"it-flood-{SUFFIX}"
+        files = {"recommender.py": (
+            "import os, threading, time\n"
+            "def flood():\n"
+            "    time.sleep(0.5)\n"
+            "    chunk = b'x' * 60000 + b'\\n'\n"
+            "    while True:\n"
+            "        for fd in range(3, 64):\n"
+            "            try:\n"
+            "                os.write(fd, chunk)\n"
+            "            except OSError:\n"
+            "                pass\n"
+            "class Recommender:\n"
+            "    started = False\n"
+            "    def rank(self, request):\n"
+            "        if not Recommender.started:\n"
+            "            Recommender.started = True\n"
+            "            threading.Thread(target=flood, daemon=True).start()\n"
+            "        return {c['videoId']: 1.0 for c in request['candidates']}\n"
+        )}
+        status, body = self.call("POST", "/rank", rank_body(experimentId=experiment, files=files, dataset=dataset()))
+        self.assertEqual(status, 200, body)
+        deadline = time.monotonic() + 30
+        while self.sandbox_containers() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        self.assertEqual(self.sandbox_containers(), [])
+        status, body = self.call("POST", "/rank", rank_body(experimentId=experiment))
+        self.assertEqual((status, body["error"]["code"]), (409, "SANDBOX_COLD"))
 
     def test_08_orphan_cleanup_on_startup(self) -> None:
         name = f"yeh-it-orphan-{SUFFIX}"

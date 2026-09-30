@@ -1,25 +1,27 @@
+import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import type { z } from 'zod';
-import { requireParticipantOrOwner } from '../../lib/authz.js';
-import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
-import { isUniqueConstraintError, lockRowForUpdate, prisma } from '../../lib/prisma.js';
-import {
-  fallbackExperimentRanking,
-  intersectExperimentCandidateIds,
-  sanitizePythonRanking,
-} from './experiment-ranking.js';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
+import { isUniqueConstraintError, prisma } from '../../lib/prisma.js';
 import { invitationTokenHash, isInvitationExpired } from './invitations.js';
-import { parsePublishedAlgorithmSnapshots, publishedAlgorithmArmId } from './published-algorithms.js';
-import { PARTICIPANT_PYTHON_SLOT_WAIT_MS, acquirePythonRankingSlot } from './python-capacity.js';
-import { parseStoredProjectFiles } from './project-files.js';
-import { rankProjectArm, type ProjectRankFailureReason } from './project-ranking.js';
 import {
-  MAX_EXPERIMENT_RANK_INTERACTIONS,
-  isRecommenderBusyError,
-  rankExperimentWithPython,
-} from './python-filter-client.js';
-import { pythonOutcomeReason, recordRankingEvent, type RankingEventInput } from './ranking-events.js';
+  EMPTY_PROGRESS,
+  STUDY_NOT_FOUND_MESSAGE,
+  boundParticipant,
+  boundParticipantRow,
+  derivedParticipantId,
+  participantProgress,
+  participantUserSelect,
+  progressExperimentSelect,
+  resolveStudyAccess,
+  studyAccessSelect,
+  type ParticipantUser,
+} from './participant-access.js';
+import { completionExperimentSelect, videoProgress } from './completion.js';
+import { rankExperimentSelect, rankParticipantSlate } from './participant-ranking.js';
+import { encodeQuestionnaireAnswer, isScaleQuestion } from './questionnaire.js';
+import { guardParticipantRanking } from './rank-guard.js';
 import {
   AcceptInvitationSchema,
   CodeParam,
@@ -28,23 +30,13 @@ import {
   ParticipantExperimentRankSchema,
   ParticipantInteractionSchema,
   QuestionnaireSubmissionSchema,
+  RESEARCH_ERROR_CODES,
+  type ParticipantSource,
 } from './schemas.js';
+import { questionnaireResponsePayload } from './serializers.js';
+import { etagMatches, participantStudyPayload } from './study-payload.js';
+import { normalizeVideoIdList } from './video-ids.js';
 import {
-  includeDatabase,
-  normalizeRecommendedVideoIds,
-  toParticipantDatabase,
-  toParticipantDraft,
-  toPythonExperimentInteraction,
-} from './serializers.js';
-import {
-  PYTHON_POST_FILTER_METHODS,
-  PYTHON_PRE_FILTER_METHODS,
-  parseStoredMethods,
-  toPythonCandidate,
-} from './shared.js';
-import {
-  assertParticipantAccess,
-  boundParticipant,
   configuredAlgorithmIds,
   invitationAcceptLimit,
   participantAssignmentLimit,
@@ -53,440 +45,387 @@ import {
   questionnaireLimit,
 } from './helpers.js';
 
-// Participant-facing study access, assignment, ranking, interaction and
-// questionnaire submission, plus invitation acceptance.
+// Participant-facing study access, assignment, progress, ranking, interaction
+// and questionnaire submission, plus invitation acceptance.
 
-// Participant warnings stay generic: researcher error text is owner-only.
-const PROJECT_FALLBACK_WARNINGS: Record<ProjectRankFailureReason, string> = {
-  unavailable: 'Python ranking was unavailable; the dataset order was used.',
-  capacity: 'Python ranking is busy; the dataset order was used.',
-  project_error: 'Python ranking failed; the dataset order was used.',
-};
+const JOIN_TRANSACTION = { maxWait: 5_000, timeout: 15_000 } as const;
+
+/** `profile` sent for an imported participant row (manual claim or re-join): 400, the import is kept. */
+const IMPORTED_PROFILE_MESSAGE = 'The profile of an imported participant is set by the research team and cannot be sent';
+
+/** Experiment columns the join reads before its transaction (no raw imports). */
+const assignmentSelect = {
+  ...studyAccessSelect,
+  ...progressExperimentSelect,
+  algorithms: true,
+  publishedAlgorithms: true,
+  customAlgorithmName: true,
+  algorithmAssignmentMode: true,
+} satisfies Prisma.ResearchExperimentSelect;
+
+/** Arm configuration re-read under the experiment row lock taken by the join. */
+interface LockedJoinConfig {
+  nextAssignmentIndex: number;
+  status: string;
+  participantMode: string;
+  algorithmAssignmentMode: string;
+  experimentPurpose: string;
+  algorithms: Prisma.JsonValue;
+  publishedAlgorithms: Prisma.JsonValue;
+  customAlgorithmName: string;
+}
+
+function armIds(config: {
+  experimentPurpose: string;
+  algorithms: Prisma.JsonValue;
+  publishedAlgorithms: Prisma.JsonValue;
+  customAlgorithmName: string;
+}): string[] {
+  return config.experimentPurpose === 'training' ? ['data-collection'] : configuredAlgorithmIds(config);
+}
+
+/**
+ * The atomic part of a join (contract C15): one `UPDATE … RETURNING` bumps the
+ * round-robin index and the participant count and returns the arm
+ * configuration under the row lock, so a concurrent structural save (which
+ * locks the same row) either precedes the join entirely or sees it.
+ */
+/**
+ * How long a join waits for the experiment row lock (REVIEW-1B nit): a save
+ * of a large import holds it for up to its transaction timeout, so a join
+ * gives up early with 503 STUDY_BUSY + Retry-After instead of failing on its
+ * own transaction timeout. Tests shorten it.
+ */
+export const joinLockTiming = { lockTimeoutMs: 5_000 };
+const JOIN_RETRY_AFTER_SECONDS = 2;
+
+/** Postgres `lock_not_available` (SET LOCAL lock_timeout expired), however Prisma wraps it. */
+function isLockTimeout(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const meta = (error as { meta?: { code?: unknown } }).meta;
+  if (meta?.code === '55P03') return true;
+  const message = String((error as { message?: unknown }).message ?? '');
+  return message.includes('55P03') || /lock timeout/i.test(message);
+}
+
+async function lockJoinConfig(
+  tx: Prisma.TransactionClient,
+  experimentId: string,
+  increments: { assignmentIndex: number; participantCount: number },
+): Promise<LockedJoinConfig> {
+  await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${Math.max(1, Math.floor(joinLockTiming.lockTimeoutMs))}ms'`);
+  const [config] = await tx.$queryRaw<LockedJoinConfig[]>`
+    UPDATE "ResearchExperiment"
+    SET "nextAssignmentIndex" = "nextAssignmentIndex" + ${increments.assignmentIndex},
+        "participantCount" = "participantCount" + ${increments.participantCount}
+    WHERE "id" = ${experimentId}
+    RETURNING "nextAssignmentIndex", "status"::text AS "status", "participantMode"::text AS "participantMode",
+      "algorithmAssignmentMode"::text AS "algorithmAssignmentMode", "experimentPurpose"::text AS "experimentPurpose",
+      "algorithms", "publishedAlgorithms", "customAlgorithmName"`;
+  if (!config) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+  return config;
+}
+
+class JoinRaceError extends Error {}
+/** The imported row was claimed between the pre-check and the claim (by this account or another one). */
+class ClaimRaceError extends Error {}
+
+/**
+ * The join re-checks, under the experiment row lock, what the access check
+ * read before it: a non-owner may only join a published, non-synthetic study
+ * (a concurrent PATCH may have unpublished it) and, for an invitation study,
+ * only with an invitation that still exists (a concurrent save may have
+ * removed the email). Refusals are the same 404 as an unknown study.
+ */
+async function recheckAccessUnderLock(
+  tx: Prisma.TransactionClient,
+  config: LockedJoinConfig,
+  experimentId: string,
+  accountId: string,
+  owner: boolean,
+): Promise<void> {
+  if (owner) return;
+  if (config.status !== 'published' || config.participantMode === 'synthetic') throw notFound(STUDY_NOT_FOUND_MESSAGE);
+  if (config.participantMode === 'emailInvites') {
+    const invitation = await tx.researchExperimentInvitation.findFirst({
+      where: { experimentId, acceptedByUserId: accountId, acceptedAt: { not: null } },
+      select: { id: true },
+    });
+    if (!invitation) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+  }
+}
 
 export default async function participantRoutes(app: FastifyInstance) {
-  app.get('/research/experiments/code/:code', { preHandler: [app.optionalAuth] }, async (req) => {
+  app.get('/research/experiments/code/:code', { preHandler: [app.optionalAuth] }, async (req, reply) => {
     const { code } = CodeParam.parse(req.params);
-    const row = await prisma.researchExperiment.findFirst({
-      where: { code: code.toUpperCase(), status: 'published' },
-      include: includeDatabase,
+    const experiment = await prisma.researchExperiment.findFirst({
+      where: { code, status: 'published' },
+      select: { ...studyAccessSelect, dataEpoch: true, syncVersion: true, updatedAt: true },
     });
-    if (!row) throw notFound('Experiment not found');
-    if (row.participantMode !== 'openCode') {
-      if (!req.user) throw forbidden('This study requires a unique invitation link');
-      await assertParticipantAccess(row, req.user);
-    }
-    return { experiment: toParticipantDraft(row), database: toParticipantDatabase(row) };
+    if (!experiment) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+    // Invite-only and synthetic studies answer exactly like an unknown code.
+    await resolveStudyAccess(experiment, req.user, { participantAccount: false });
+    const payload = await participantStudyPayload(experiment);
+    reply.header('etag', payload.etag);
+    // Access depends on the caller: never shared by caches, always revalidated.
+    reply.header('cache-control', 'private, no-cache');
+    reply.header('vary', 'Authorization');
+    if (etagMatches(req.headers['if-none-match'], payload.etag)) return reply.status(304).send();
+    return reply.type('application/json; charset=utf-8').send(payload.body);
   });
+
   app.post(
     '/research/experiments/:id/assignment',
     { ...participantAssignmentLimit, preHandler: [app.authenticate], bodyLimit: 64 * 1024 },
     async (req) => {
       const { id } = IdParam.parse(req.params);
-      const body = ParticipantAssignmentSchema.parse(req.body);
-      const experiment = await prisma.researchExperiment.findUnique({
-        where: { id },
-        select: {
-          id: true,
-          ownerId: true,
-          status: true,
-          participantMode: true,
-          experimentPurpose: true,
-          algorithms: true,
-          publishedAlgorithms: true,
-          customAlgorithmName: true,
-          algorithmAssignmentMode: true,
-        },
+      const body = ParticipantAssignmentSchema.parse(req.body ?? {});
+      const account = req.user!;
+      const experiment = await prisma.researchExperiment.findUnique({ where: { id }, select: assignmentSelect });
+      if (!experiment) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+      const access = await resolveStudyAccess(experiment, account, { participantAccount: true });
+      const manual = experiment.algorithmAssignmentMode === 'manual';
+      if (armIds(experiment).length === 0) throw badRequest('This experiment has no configured algorithm arms');
+
+      const respond = async (row: ParticipantUser) => ({
+        participantId: row.participantId,
+        externalId: row.externalId,
+        algorithmId: row.algorithmId,
+        assignmentSource: row.assignmentSource,
+        progress: await participantProgress(experiment, row.participantId),
+        // The owner's own rows are real study data; the UI warns about them.
+        ownerParticipant: access.owner,
       });
-      if (!experiment) throw notFound('Experiment not found');
-      requireParticipantOrOwner(req, experiment.ownerId);
-      await assertParticipantAccess(experiment, req.user!, body.participantId);
 
-      const algorithmIds = experiment.experimentPurpose === 'training'
-        ? ['data-collection']
-        : configuredAlgorithmIds(experiment);
-      if (algorithmIds.length === 0) throw badRequest('This experiment has no configured algorithm arms');
+      // An imported participant's profile is research data the team imported
+      // (contract C12): neither the claim nor a re-join may replace it.
+      const refuseImportedProfile = (row: Pick<ParticipantUser, 'source'>) => {
+        if (body.profile !== undefined && row.source === 'imported') throw badRequest(IMPORTED_PROFILE_MESSAGE);
+      };
 
-      const assign = async () => prisma.$transaction(async (tx) => {
-        // Joins of one experiment serialize on its row: participantCount below
-        // is recounted from the bound rows, and under READ COMMITTED two
-        // concurrent joins would otherwise each miss the other's new row.
-        await lockRowForUpdate(tx, 'ResearchExperiment', id);
-        const alreadyBound = await tx.researchExperimentUser.findUnique({
-          where: {
-            experimentId_accountId: {
-              experimentId: id,
-              accountId: req.user!.id,
-            },
-          },
-        });
-        if (alreadyBound) {
-          if (alreadyBound.participantId !== body.participantId) {
-            throw forbidden('This account is already bound to a different participant identifier');
+      const rejoin = async (existing: ParticipantUser) => {
+        refuseImportedProfile(existing);
+        if (body.externalId !== undefined && body.externalId !== existing.externalId) {
+          if (manual || existing.source === 'imported') {
+            throw conflict('This account already joined the study with another participant identifier');
           }
-          const updated = await tx.researchExperimentUser.update({
-            where: {
-              experimentId_participantId: {
-                experimentId: id,
-                participantId: alreadyBound.participantId,
-              },
-            },
-            data: { profile: body.profile, contactAgain: body.contactAgain },
+          // The recruitment id may be corrected until the participant produced data.
+          const started = await prisma.researchExperimentInteraction.findFirst({
+            where: { experimentId: id, participantId: existing.participantId, source: { not: 'imported' } },
+            select: { interactionId: true },
           });
-          return updated;
+          if (started) throw conflict('The participant identifier cannot change after the study started');
         }
-
-        const claimed = await tx.researchExperimentUser.findUnique({
-          where: {
-            experimentId_participantId: {
-              experimentId: id,
-              participantId: body.participantId,
-            },
-          },
+        const data = {
+          ...(body.profile !== undefined ? { profile: body.profile } : {}),
+          ...(body.contactAgain !== undefined ? { contactAgain: body.contactAgain } : {}),
+          ...(body.externalId !== undefined && !manual && existing.source !== 'imported' ? { externalId: body.externalId } : {}),
+        };
+        if (Object.keys(data).length === 0) return existing;
+        return prisma.researchExperimentUser.update({
+          where: { experimentId_participantId: { experimentId: id, participantId: existing.participantId } },
+          data,
+          select: participantUserSelect,
         });
-        if (claimed?.accountId && claimed.accountId !== req.user!.id) {
-          throw conflict('That participant identifier is already bound to another account');
-        }
+      };
 
-        let algorithmId: string;
-        let assignmentSource: string;
-        if (experiment.algorithmAssignmentMode === 'manual') {
-          if (!claimed?.algorithmId || !algorithmIds.includes(claimed.algorithmId)) {
-            throw badRequest('No valid manual algorithm assignment exists for this participant');
-          }
-          algorithmId = claimed.algorithmId;
-          assignmentSource = 'manual';
-        } else if (algorithmIds.length === 1) {
-          algorithmId = algorithmIds[0]!;
-          assignmentSource = 'single';
-        } else {
-          const counter = await tx.researchExperiment.update({
-            where: { id },
-            data: { nextAssignmentIndex: { increment: 1 } },
-            select: { nextAssignmentIndex: true },
+      const existing = await boundParticipantRow(id, account.id);
+      if (existing) return respond(await rejoin(existing));
+
+      // The owner's own session is study data but not a participant: it
+      // neither counts as one nor consumes a round-robin slot.
+      const participantIncrement = access.owner ? 0 : 1;
+      const joinedAt = new Date().toISOString();
+      let row: ParticipantUser;
+      try {
+        if (manual) {
+          // Manual assignment (C12): claim an imported participant row by its id.
+          const externalId = body.externalId;
+          if (!externalId) throw badRequest('Enter the participant identifier the research team gave you');
+          const imported = await prisma.researchExperimentUser.findUnique({
+            where: { experimentId_participantId: { experimentId: id, participantId: externalId } },
+            select: participantUserSelect,
           });
-          algorithmId = algorithmIds[(counter.nextAssignmentIndex - 1) % algorithmIds.length]!;
-          assignmentSource = 'roundRobin';
-        }
-
-        const joinedAt = new Date().toISOString();
-        const assignment = claimed
-          ? await tx.researchExperimentUser.update({
-              where: {
-                experimentId_participantId: {
-                  experimentId: id,
-                  participantId: body.participantId,
-                },
-              },
+          if (!imported || imported.source !== 'imported') throw notFound('Unknown participant identifier');
+          if (imported.accountId && imported.accountId !== account.id) {
+            throw conflict('That participant identifier is already bound to another account');
+          }
+          refuseImportedProfile(imported);
+          row = await prisma.$transaction(async (tx) => {
+            const config = await lockJoinConfig(tx, id, { assignmentIndex: 0, participantCount: participantIncrement });
+            await recheckAccessUnderLock(tx, config, id, account.id, access.owner);
+            if (config.algorithmAssignmentMode !== 'manual') throw new JoinRaceError();
+            if (!armIds(config).includes(imported.algorithmId)) {
+              throw badRequest('No valid manual algorithm assignment exists for this participant');
+            }
+            // The imported row keeps its algorithmId and source; only the
+            // binding and the participant's own fields are written.
+            const claimed = await tx.researchExperimentUser.updateMany({
+              where: { experimentId: id, participantId: imported.participantId, accountId: null, source: 'imported' },
               data: {
-                accountId: req.user!.id,
-                profile: body.profile,
-                contactAgain: body.contactAgain,
-                algorithmId,
-                assignmentSource,
-                joinedAt: claimed.joinedAt || joinedAt,
-              },
-            })
-          : await tx.researchExperimentUser.create({
-              data: {
-                experimentId: id,
-                participantId: body.participantId,
-                accountId: req.user!.id,
-                source: 'open',
-                profile: body.profile,
-                contactAgain: body.contactAgain,
-                algorithmId,
-                assignmentSource,
-                joinedAt,
+                accountId: account.id,
+                externalId,
+                assignmentSource: 'manual',
+                ...(body.contactAgain !== undefined ? { contactAgain: body.contactAgain } : {}),
               },
             });
-        const participantCount = await tx.researchExperimentUser.count({
-          where: {
-            experimentId: id,
-            accountId: { not: null },
-            NOT: { accountId: experiment.ownerId },
-          },
-        });
-        await tx.researchExperiment.update({ where: { id }, data: { participantCount } });
-        return assignment;
-      });
-
-      let assignment;
-      try {
-        assignment = await assign();
-      } catch (error) {
-        if (!isUniqueConstraintError(error)) throw error;
-        assignment = await prisma.researchExperimentUser.findUnique({
-          where: {
-            experimentId_accountId: {
-              experimentId: id,
-              accountId: req.user!.id,
-            },
-          },
-        });
-        if (!assignment || assignment.participantId !== body.participantId) {
-          throw conflict('Participant assignment was claimed concurrently; retry with a fresh study session');
+            // Claimed meanwhile: roll back (the participant count included) and
+            // decide below whether it was this account (idempotent) or another.
+            if (claimed.count !== 1) throw new ClaimRaceError();
+            // An import without a join time gets the claim time.
+            await tx.researchExperimentUser.updateMany({
+              where: { experimentId: id, participantId: imported.participantId, joinedAt: '' },
+              data: { joinedAt },
+            });
+            return tx.researchExperimentUser.findUniqueOrThrow({
+              where: { experimentId_participantId: { experimentId: id, participantId: imported.participantId } },
+              select: participantUserSelect,
+            });
+          }, JOIN_TRANSACTION);
+        } else {
+          const participantId = access.invitation?.participantId ?? derivedParticipantId(id, account.id);
+          const source: ParticipantSource = access.owner ? 'owner' : access.invitation ? 'invited' : 'open';
+          row = await prisma.$transaction(async (tx) => {
+            const config = await lockJoinConfig(tx, id, {
+              assignmentIndex: access.owner ? 0 : 1,
+              participantCount: participantIncrement,
+            });
+            await recheckAccessUnderLock(tx, config, id, account.id, access.owner);
+            if (config.algorithmAssignmentMode === 'manual' || config.participantMode !== experiment.participantMode) {
+              throw new JoinRaceError();
+            }
+            const arms = armIds(config);
+            if (arms.length === 0) throw badRequest('This experiment has no configured algorithm arms');
+            // A participant takes the slot the increment reserved; the owner
+            // previews the arm of the next slot without taking it.
+            const slot = access.owner ? config.nextAssignmentIndex : config.nextAssignmentIndex - 1;
+            const algorithmId = arms.length === 1 ? arms[0]! : arms[slot % arms.length]!;
+            return tx.researchExperimentUser.create({
+              data: {
+                experimentId: id,
+                participantId,
+                externalId: body.externalId ?? '',
+                accountId: account.id,
+                source,
+                profile: body.profile ?? '',
+                contactAgain: body.contactAgain ?? false,
+                algorithmId,
+                assignmentSource: arms.length === 1 ? 'single' : 'roundRobin',
+                joinedAt,
+              },
+              select: participantUserSelect,
+            });
+          }, JOIN_TRANSACTION);
         }
+      } catch (error) {
+        if (error instanceof JoinRaceError) throw conflict('The study settings changed while joining; retry.');
+        if (isLockTimeout(error)) {
+          throw new AppError(
+            503,
+            RESEARCH_ERROR_CODES.studyBusy,
+            'The study is being updated right now; retry in a few seconds.',
+            { 'retry-after': String(JOIN_RETRY_AFTER_SECONDS) },
+          );
+        }
+        if (error instanceof ClaimRaceError) {
+          // A concurrent claim of the same account (double submit, retry) is
+          // the same join: answer it like a re-join (contract C12).
+          const raced = await boundParticipantRow(id, account.id);
+          if (raced) return respond(await rejoin(raced));
+          throw conflict('That participant identifier is already bound to another account');
+        }
+        if (!isUniqueConstraintError(error)) throw error;
+        // Another request of the same account joined first: that binding wins.
+        const raced = await boundParticipantRow(id, account.id);
+        if (raced) return respond(await rejoin(raced));
+        throw conflict('That participant identifier is already in use in this study');
       }
-      return {
-        participantId: assignment.participantId,
-        algorithmId: assignment.algorithmId,
-        assignmentSource: assignment.assignmentSource,
-      };
+      return respond(row);
     },
   );
+
+  app.get('/research/experiments/:id/progress', { preHandler: [app.authenticate] }, async (req) => {
+    const { id } = IdParam.parse(req.params);
+    const experiment = await prisma.researchExperiment.findUnique({
+      where: { id },
+      select: { ...studyAccessSelect, ...progressExperimentSelect },
+    });
+    if (!experiment) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+    const access = await resolveStudyAccess(experiment, req.user!, { participantAccount: true });
+    const assignment = await boundParticipantRow(id, req.user!.id);
+    if (!assignment) {
+      // Owner preview: nothing is stored for a preview.
+      if (access.owner) return { participantId: '', progress: EMPTY_PROGRESS, preview: true };
+      throw forbidden('Request a participant assignment before reading study progress');
+    }
+    return {
+      participantId: assignment.participantId,
+      progress: await participantProgress(experiment, assignment.participantId),
+      preview: false,
+    };
+  });
+
   app.post(
     '/research/experiments/code/:code/rank',
-    { ...participantRankingLimit, preHandler: [app.authenticate], bodyLimit: 512 * 1024 },
+    { ...participantRankingLimit, preHandler: [app.authenticate], bodyLimit: 3 * 1024 * 1024 },
     async (req) => {
       const { code } = CodeParam.parse(req.params);
       const body = ParticipantExperimentRankSchema.parse(req.body);
-      const experiment = await prisma.researchExperiment.findFirst({
-        where: {
-          code: code.toUpperCase(),
-          OR: [{ status: 'published' }, { ownerId: req.user!.id }],
-        },
-        select: {
-          id: true,
-          ownerId: true,
-          status: true,
-          participantMode: true,
-          experimentPurpose: true,
-          algorithms: true,
-          publishedAlgorithms: true,
-          customAlgorithmName: true,
-          customAlgorithmCode: true,
-          customAlgorithmMode: true,
-          customProjectFiles: true,
-          customProjectEnvironmentId: true,
-          syncVersion: true,
-          preFilterMethods: true,
-          postFilterMethods: true,
-          customPreFilterName: true,
-          customPreFilterCode: true,
-          customPostFilterName: true,
-          customPostFilterCode: true,
-        },
-      });
-      if (!experiment) throw notFound('Experiment not found');
-      requireParticipantOrOwner(req, experiment.ownerId);
-      const assignment = await boundParticipant(experiment, req.user!, body.participantId);
-      if (experiment.experimentPurpose !== 'recommender') {
-        throw badRequest('This experiment does not use recommendation ranking');
-      }
+      const account = req.user!;
+      const experiment = await prisma.researchExperiment.findUnique({ where: { code }, select: rankExperimentSelect });
+      if (!experiment) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+      const configuredArms = new Set(configuredAlgorithmIds(experiment));
 
-      const algorithmIds = configuredAlgorithmIds(experiment);
-      if (!new Set(algorithmIds).has(body.algorithmId)) {
-        throw badRequest('The selected algorithm is not configured for this experiment');
-      }
-      if (assignment.algorithmId !== body.algorithmId) {
-        throw forbidden('The selected algorithm does not match this participant assignment');
-      }
-
-      const requestedLookupIds = Array.from(new Set([
-        ...body.candidateIds.map((videoId) => videoId.trim()),
-        ...(body.sourceVideoId ? [body.sourceVideoId] : []),
-      ]));
-      const [videoRows, interactionRows] = await Promise.all([
-        prisma.researchExperimentVideo.findMany({
-          where: { experimentId: experiment.id, videoId: { in: requestedLookupIds } },
-        }),
-        prisma.researchExperimentInteraction.findMany({
-          where: {
-            experimentId: experiment.id,
-            OR: [
-              { source: 'imported' },
-              { participantId: assignment.participantId },
-            ],
-          },
-          orderBy: [{ createdAt: 'desc' }, { interactionId: 'desc' }],
-          take: MAX_EXPERIMENT_RANK_INTERACTIONS,
-        }),
-      ]);
-      const videoById = new Map(videoRows.map((video) => [video.videoId, video]));
-      const unavailableId = requestedLookupIds.find((videoId) => {
-        const video = videoById.get(videoId);
-        return !video || !video.playable;
-      });
-      if (unavailableId) {
-        throw badRequest('Every requested video must be a playable member of this experiment');
-      }
-      if (body.sourceVideoId && !videoById.has(body.sourceVideoId)) {
-        throw badRequest('The source video is not available to this experiment');
-      }
-      const availableCandidateIds = new Set(requestedLookupIds);
-      const candidateIds = intersectExperimentCandidateIds(
-        body.candidateIds.filter((videoId) => videoId !== body.sourceVideoId),
-        availableCandidateIds,
-      );
-      if (candidateIds.length === 0) {
-        throw badRequest('No requested candidates are available in this experiment');
-      }
-      const candidates = candidateIds.map((videoId, index) => {
-        const video = videoById.get(videoId)!;
-        return toPythonCandidate(video, index + 1, video.channelTitle || video.source);
-      });
-      const limit = Math.min(body.limit, candidates.length);
-      const fallbackItems = fallbackExperimentRanking(candidateIds, limit);
-      const publishedSnapshot = parsePublishedAlgorithmSnapshots(experiment.publishedAlgorithms)
-        .find((snapshot) => publishedAlgorithmArmId(snapshot.publicationId) === body.algorithmId);
-
-      // Every attempt is recorded for the owner (contract C9); the participant
-      // response stays generic.
-      const rankingStartedAt = Date.now();
-      const recordOutcome = (event: Pick<RankingEventInput, 'outcome' | 'reason' | 'warnings' | 'returnedCount'>) =>
-        recordRankingEvent({
-          experimentId: experiment.id,
-          participantId: assignment.participantId,
-          algorithmId: body.algorithmId,
-          candidateCount: candidates.length,
-          latencyMs: Date.now() - rankingStartedAt,
-          source: 'participant',
-          ...event,
-        }, app.log);
-
-      const release = await acquirePythonRankingSlot(experiment.id, { waitMs: PARTICIPANT_PYTHON_SLOT_WAIT_MS });
-      if (!release) {
-        app.log.warn({ experimentId: experiment.id }, 'Python ranking capacity exhausted; dataset order used');
-        await recordOutcome({ outcome: 'fallback', reason: 'capacity', returnedCount: fallbackItems.length });
-        return {
-          items: fallbackItems,
-          fallback: true,
-          warnings: ['Python ranking is busy; the dataset order was used.'],
-        };
-      }
-
-      const interactions = interactionRows.reverse().map(toPythonExperimentInteraction);
-      // Project arms (contract P5) run in the sandbox executor: the project
-      // owns the whole pipeline, so the configured filters are not applied.
-      if (experiment.customAlgorithmMode === 'project' && body.algorithmId === experiment.customAlgorithmName.trim()) {
-        let outcome: Awaited<ReturnType<typeof rankProjectArm>>;
-        try {
-          outcome = await rankProjectArm({
-            experimentId: experiment.id,
-            ownerId: experiment.ownerId,
-            syncVersion: experiment.syncVersion,
-            files: parseStoredProjectFiles(experiment.customProjectFiles),
-            environmentId: experiment.customProjectEnvironmentId,
-          }, {
-            participantId: body.participantId,
-            algorithmId: body.algorithmId,
-            ...(body.sourceVideoId ? { sourceVideoId: body.sourceVideoId } : {}),
-            limit,
-            candidates,
-            interactions,
-          }, { logger: app.log });
-        } finally {
-          release();
+      let participantId: string;
+      let algorithmId: string;
+      if (body.preview) {
+        // Owner preview (C13): any configured arm, drafts included, nothing recorded.
+        const access = await resolveStudyAccess(experiment, account, { participantAccount: false });
+        if (!access.owner) throw forbidden('Only the experiment owner can preview rankings');
+        if (experiment.experimentPurpose !== 'recommender') {
+          throw badRequest('This experiment does not use recommendation ranking');
         }
-        if (outcome.kind === 'failed') {
-          await recordOutcome({
-            outcome: 'fallback',
-            reason: outcome.reason,
-            warnings: [outcome.detail],
-            returnedCount: fallbackItems.length,
-          });
-          return { items: fallbackItems, fallback: true, warnings: [PROJECT_FALLBACK_WARNINGS[outcome.reason]] };
+        algorithmId = body.algorithmId!;
+        if (!configuredArms.has(algorithmId)) throw badRequest('The selected algorithm is not configured for this experiment');
+        participantId = body.participantId ?? 'preview';
+      } else {
+        const { assignment } = await boundParticipant(experiment, account, body.participantId!);
+        if (experiment.experimentPurpose !== 'recommender') {
+          throw badRequest('This experiment does not use recommendation ranking');
         }
-        if (outcome.returnedByProject > 0 && outcome.items.length === 0) {
-          app.log.warn({ experimentId: experiment.id }, 'project ranking returned no eligible candidate IDs');
-          await recordOutcome({ outcome: 'fallback', reason: 'unusable_result', returnedCount: fallbackItems.length });
-          return {
-            items: fallbackItems,
-            fallback: true,
-            warnings: ['Python ranking returned an unusable result; the dataset order was used.'],
-          };
+        if (body.algorithmId !== undefined && !configuredArms.has(body.algorithmId)) {
+          throw badRequest('The selected algorithm is not configured for this experiment');
         }
-        await recordOutcome({ outcome: 'python', reason: '', returnedCount: outcome.items.length });
-        return {
-          items: outcome.items,
-          fallback: false,
-          warnings: outcome.returnedByProject > outcome.items.length
-            ? ['Unrecognized or duplicate recommendation IDs were removed.']
-            : [],
-        };
+        if (body.algorithmId !== undefined && body.algorithmId !== assignment.algorithmId) {
+          throw forbidden('The selected algorithm does not match this participant assignment');
+        }
+        algorithmId = assignment.algorithmId;
+        participantId = assignment.participantId;
       }
 
-      let ranked: Awaited<ReturnType<typeof rankExperimentWithPython>>;
-      try {
-        ranked = await rankExperimentWithPython({
-          experimentId: experiment.id,
-          participantId: body.participantId,
-          algorithmId: body.algorithmId,
-          ...(body.sourceVideoId ? { sourceVideoId: body.sourceVideoId } : {}),
-          limit,
-          preFilterMethods: parseStoredMethods(experiment.preFilterMethods, PYTHON_PRE_FILTER_METHODS),
-          postFilterMethods: parseStoredMethods(experiment.postFilterMethods, PYTHON_POST_FILTER_METHODS),
-          customAlgorithm: publishedSnapshot
-            ? { name: body.algorithmId, source: publishedSnapshot.source }
-            : body.algorithmId === experiment.customAlgorithmName.trim()
-              && experiment.customAlgorithmCode.trim()
-              ? { name: experiment.customAlgorithmName.trim(), source: experiment.customAlgorithmCode }
-              : null,
-          customPreFilter: experiment.customPreFilterName.trim() && experiment.customPreFilterCode.trim()
-            ? { name: experiment.customPreFilterName.trim(), source: experiment.customPreFilterCode }
-            : null,
-          customPostFilter: experiment.customPostFilterName.trim() && experiment.customPostFilterCode.trim()
-            ? { name: experiment.customPostFilterName.trim(), source: experiment.customPostFilterCode }
-            : null,
-          candidates,
-          interactions,
-        });
-      } catch (error) {
-        // The recommender's own global concurrency guard (503 RECOMMENDER_BUSY)
-        // is a capacity condition, not an outage.
-        const busy = isRecommenderBusyError(error);
-        app.log.warn({ err: error, experimentId: experiment.id }, busy
-          ? 'Python recommender busy; dataset order used'
-          : 'Python experiment ranking failed');
-        await recordOutcome({
-          outcome: 'fallback',
-          reason: busy ? 'capacity' : 'unavailable',
-          warnings: [error instanceof Error ? error.message : 'Python ranking failed'],
-          returnedCount: fallbackItems.length,
-        });
-        return {
-          items: fallbackItems,
-          fallback: true,
-          warnings: [busy
-            ? 'Python ranking is busy; the dataset order was used.'
-            : 'Python ranking was unavailable; the dataset order was used.'],
-        };
-      } finally {
-        release();
-      }
-
-      const items = sanitizePythonRanking(ranked.items, new Set(candidateIds), limit);
-      if (ranked.items.length > 0 && items.length === 0) {
-        app.log.warn({ experimentId: experiment.id }, 'Python ranking returned no eligible candidate IDs');
-        await recordOutcome({
-          outcome: 'fallback',
-          reason: 'unusable_result',
-          warnings: ranked.warnings,
-          returnedCount: fallbackItems.length,
-        });
-        return {
-          items: fallbackItems,
-          fallback: true,
-          warnings: ['Python ranking returned an unusable result; the dataset order was used.'],
-        };
-      }
-      const removedCount = ranked.items.length - items.length;
-      await recordOutcome({
-        outcome: 'python',
-        reason: pythonOutcomeReason(ranked.warnings),
-        warnings: ranked.warnings,
-        returnedCount: items.length,
-      });
-      return {
-        items,
-        fallback: false,
-        warnings: [
-          ...(ranked.warnings?.length ? ['One or more Python ranking steps used a safe fallback.'] : []),
-          ...(removedCount > 0 ? ['Unrecognized or duplicate recommendation IDs were removed.'] : []),
-        ].slice(0, 20),
-      };
+      const guardKey = body.preview
+        ? `${experiment.id}\u0000preview\u0000${account.id}`
+        : `${experiment.id}\u0000${participantId}`;
+      const fingerprint = createHash('sha256').update(JSON.stringify([
+        algorithmId,
+        body.candidateIds ?? null,
+        body.sourceVideoId ?? null,
+        body.limit,
+        body.preview,
+      ])).digest('hex');
+      return guardParticipantRanking(guardKey, fingerprint, () => rankParticipantSlate({
+        experiment,
+        participantId,
+        algorithmId,
+        ...(body.candidateIds ? { candidateIds: body.candidateIds } : {}),
+        ...(body.sourceVideoId ? { sourceVideoId: body.sourceVideoId } : {}),
+        limit: body.limit,
+        preview: body.preview,
+        logger: app.log,
+      }));
     },
   );
+
   app.post(
     '/research/invitations/accept',
     { ...invitationAcceptLimit, preHandler: [app.authenticate], bodyLimit: 4 * 1024 },
@@ -497,9 +436,19 @@ export default async function participantRoutes(app: FastifyInstance) {
       const { token } = AcceptInvitationSchema.parse(req.body ?? {});
       const invitation = await prisma.researchExperimentInvitation.findUnique({
         where: { tokenHash: invitationTokenHash(token) },
-        include: { experiment: true },
+        include: {
+          experiment: {
+            select: { id: true, code: true, name: true, status: true, participantMode: true, participantLanguage: true },
+          },
+        },
       });
-      if (!invitation || invitation.experiment.status !== 'published') {
+      // An invitation whose email was removed from the study no longer exists
+      // (deleted when the list is saved, contract C16).
+      if (
+        !invitation
+        || invitation.experiment.status !== 'published'
+        || invitation.experiment.participantMode !== 'emailInvites'
+      ) {
         throw notFound('Invitation not found or no longer active');
       }
       const alreadyAcceptedByCaller = invitation.acceptedAt !== null && invitation.acceptedByUserId === req.user!.id;
@@ -520,6 +469,7 @@ export default async function participantRoutes(app: FastifyInstance) {
             acceptedAt: invitation.acceptedAt ?? new Date(),
             acceptedByUserId: req.user!.id,
           },
+          select: { id: true },
         });
       }
       return {
@@ -527,9 +477,12 @@ export default async function participantRoutes(app: FastifyInstance) {
         participantId: invitation.participantId,
         code: invitation.experiment.code,
         studyName: invitation.experiment.name,
+        // The invitation and study pages speak the study's language.
+        participantLanguage: invitation.experiment.participantLanguage,
       };
     },
   );
+
   app.post(
     '/research/experiments/:id/interactions',
     { ...participantInteractionLimit, preHandler: [app.authenticate], bodyLimit: 512 * 1024 },
@@ -540,30 +493,24 @@ export default async function participantRoutes(app: FastifyInstance) {
         throw badRequest('Experiment id mismatch');
       }
       if (body.user.userId !== body.interaction.userId) {
-        throw badRequest('The interaction participant must match the submitted participant profile');
+        throw badRequest('The interaction participant must match the submitted participant reference');
       }
       const experiment = await prisma.researchExperiment.findUnique({
         where: { id },
-        select: {
-          id: true,
-          ownerId: true,
-          status: true,
-          participantMode: true,
-          interactionDepth: true,
-        },
+        select: { ...studyAccessSelect, ...completionExperimentSelect, interactionDepth: true },
       });
-      if (!experiment) throw notFound('Experiment not found');
-      requireParticipantOrOwner(req, experiment.ownerId);
-      const assignment = await boundParticipant(experiment, req.user!, body.user.userId);
+      if (!experiment) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+      const { assignment } = await boundParticipant(experiment, req.user!, body.user.userId);
 
-      const user = body.user;
       const interaction = body.interaction;
       if (interaction.algorithmId.trim() && interaction.algorithmId.trim() !== assignment.algorithmId) {
         throw forbidden('The interaction algorithm does not match this participant assignment');
       }
-      const recommendedVideoIds = normalizeRecommendedVideoIds(interaction.recommendedVideoIds);
+      // Ids are the study's video ids as they are (the schema refused other forms).
+      const videoId = interaction.videoId.trim();
+      const recommendedVideoIds = normalizeVideoIdList(interaction.recommendedVideoIds);
       const referencedVideoIds = Array.from(new Set([
-        ...(interaction.videoId.trim() ? [interaction.videoId.trim().replace(/^youtube:/i, '')] : []),
+        ...(videoId ? [videoId] : []),
         ...recommendedVideoIds.split('|').filter(Boolean),
       ]));
       if (referencedVideoIds.length > 0) {
@@ -572,84 +519,75 @@ export default async function participantRoutes(app: FastifyInstance) {
           select: { videoId: true },
         });
         const members = new Set(memberRows.map((row) => row.videoId));
-        if (referencedVideoIds.some((videoId) => !members.has(videoId))) {
+        if (referencedVideoIds.some((referenced) => !members.has(referenced))) {
           throw badRequest('Interactions may only reference videos that belong to this experiment');
         }
       }
 
       // Server time is authoritative: a client-supplied createdAt would let a
-      // participant reorder the ranking history the recommender sees.
-      const createdAt = new Date().toISOString();
-      try {
-        await prisma.$transaction(async (tx) => {
-        await tx.researchExperimentUser.update({
-          where: { experimentId_participantId: { experimentId: id, participantId: assignment.participantId } },
-          data: { profile: user.profile, contactAgain: user.contactAgain },
-        });
-        const existingInteraction = await tx.researchExperimentInteraction.findUnique({
-          where: { experimentId_interactionId: { experimentId: id, interactionId: interaction.interactionId } },
-          select: { participantId: true },
-        });
-        if (existingInteraction && existingInteraction.participantId !== assignment.participantId) {
-          throw conflict('That interaction identifier belongs to another participant');
-        }
-        if (!existingInteraction) {
-          await tx.researchExperimentInteraction.create({
+      // participant reorder the ranking history the recommender sees. Only the
+      // interaction is written: the participant row (profile, contactAgain,
+      // arm) belongs to the assignment (contract C12).
+      //
+      // A re-post of a stored interactionId (API-CONTRACT.md "Participant
+      // events"): the same content is an idempotent retry (200, stored
+      // createdAt); a `watch_time` of the same viewing (same participant,
+      // video) merges into the stored row, keeping the larger watch time and
+      // that report's metadata (one row per viewing, never decreasing); any
+      // other difference is 409 INTERACTION_CONFLICT.
+      const content: StoredInteractionContent = {
+        participantId: assignment.participantId,
+        videoId,
+        eventType: interaction.eventType,
+        rating: interaction.rating,
+        liked: interaction.liked,
+        watchTimeMs: interaction.watchTimeMs,
+        rank: interaction.rank,
+        recommendationSetId: interaction.recommendationSetId,
+        recommendedVideoIds,
+        recommendationLatencyMs: interaction.recommendationLatencyMs,
+        textFeedback: interaction.textFeedback,
+        metadata: interaction.metadata,
+      };
+      let createdAt = new Date().toISOString();
+      const existing = await storedInteraction(id, interaction.interactionId);
+      if (existing) {
+        createdAt = await applyRepost(id, interaction.interactionId, existing, content);
+      } else {
+        try {
+          await prisma.researchExperimentInteraction.create({
             data: {
-            experimentId: id,
-            interactionId: interaction.interactionId,
-            participantId: assignment.participantId,
-            videoId: interaction.videoId.trim().replace(/^youtube:/i, ''),
-            eventType: interaction.eventType,
-            rating: interaction.rating,
-            liked: interaction.liked,
-            watchTimeMs: interaction.watchTimeMs,
-            algorithmId: assignment.algorithmId,
-            rank: interaction.rank,
-            recommendationSetId: interaction.recommendationSetId,
-            recommendedVideoIds,
-            recommendationLatencyMs: interaction.recommendationLatencyMs,
-            textFeedback: interaction.textFeedback,
-            createdAt,
-            source: 'runtime',
-            metadata: interaction.metadata,
+              experimentId: id,
+              interactionId: interaction.interactionId,
+              ...content,
+              algorithmId: assignment.algorithmId,
+              createdAt,
+              source: 'runtime',
             },
+            select: { interactionId: true },
           });
+        } catch (error) {
+          if (!isUniqueConstraintError(error)) throw error;
+          const raced = await storedInteraction(id, interaction.interactionId);
+          if (!raced) throw error;
+          createdAt = await applyRepost(id, interaction.interactionId, raced, content);
         }
-        });
-      } catch (error) {
-        if (!isUniqueConstraintError(error)) throw error;
-        const raced = await prisma.researchExperimentInteraction.findUnique({
-          where: { experimentId_interactionId: { experimentId: id, interactionId: interaction.interactionId } },
-          select: { participantId: true },
-        });
-        if (!raced || raced.participantId !== assignment.participantId) {
-          throw conflict('That interaction identifier belongs to another participant');
-        }
-        // Same participant + same id is an idempotent retry. The first append
-        // remains authoritative and is never overwritten.
       }
 
-      const completedVideos = await prisma.researchExperimentInteraction.findMany({
-        where: {
-          experimentId: id,
-          participantId: assignment.participantId,
-          videoId: { not: '' },
-          eventType: { notIn: ['impression', 'video_unavailable'] },
-        },
-        distinct: ['videoId'],
-        select: { videoId: true },
-      });
-      const completedVideoCount = completedVideos.length;
+      // A video counts once its required step is recorded; a reported
+      // unavailable video is skipped (completion.ts).
+      const progress = await videoProgress(experiment, assignment.participantId);
       return {
         saved: true,
         interactionId: interaction.interactionId,
         createdAt,
-        completedVideoCount,
-        videoPhaseComplete: completedVideoCount >= Math.max(1, experiment.interactionDepth),
+        completedVideoCount: progress.completedVideoIds.length,
+        skippedVideoCount: progress.skippedVideoIds.length,
+        videoPhaseComplete: progress.videoPhaseComplete,
       };
     },
   );
+
   app.post(
     '/research/experiments/:id/questionnaire-responses',
     { ...questionnaireLimit, preHandler: [app.authenticate], bodyLimit: 512 * 1024 },
@@ -660,84 +598,94 @@ export default async function participantRoutes(app: FastifyInstance) {
 
       const experiment = await prisma.researchExperiment.findUnique({
         where: { id },
-        include: { feedbackQuestions: { orderBy: { position: 'asc' } } },
+        select: { ...studyAccessSelect, endFormEnabled: true },
       });
-      if (!experiment) throw notFound('Experiment not found');
-      requireParticipantOrOwner(req, experiment.ownerId);
-      const assignment = await boundParticipant(experiment, req.user!, body.user.userId);
-      if (!experiment.endFormEnabled || experiment.feedbackQuestions.length === 0) {
-        throw badRequest('This experiment does not have a final questionnaire');
-      }
+      if (!experiment) throw notFound(STUDY_NOT_FOUND_MESSAGE);
+      const { assignment } = await boundParticipant(experiment, req.user!, body.user.userId);
+      const questions = await prisma.researchExperimentFeedbackQuestion.findMany({
+        where: { experimentId: id },
+        orderBy: [{ position: 'asc' }, { questionId: 'asc' }],
+      });
+      // The questionnaire the client answered is not the study's current one
+      // (409 QUESTIONNAIRE_CHANGED: reload the study and answer again). The
+      // structural lock (C14) keeps the question ids and types fixed once
+      // collection started, so only a client holding an outdated copy of the
+      // study gets here.
+      const questionnaireChanged = () => new AppError(
+        409,
+        RESEARCH_ERROR_CODES.questionnaireChanged,
+        'The questionnaire of this study changed. Reload the study to answer the current questions.',
+      );
+      if (!experiment.endFormEnabled || questions.length === 0) throw questionnaireChanged();
+
+      // Once per participant (C12): a stored submission is never overwritten;
+      // re-posting the same submissionId is an idempotent success.
+      const storedSubmission = async () => {
+        const stored = await prisma.researchExperimentQuestionnaireResponse.findMany({
+          where: { experimentId: id, participantId: assignment.participantId },
+          orderBy: { questionId: 'asc' },
+        });
+        if (stored.length === 0) return null;
+        if (body.submissionId && stored.every((row) => row.submissionId === body.submissionId)) {
+          return { responses: stored.map(questionnaireResponsePayload) };
+        }
+        throw new AppError(
+          409,
+          RESEARCH_ERROR_CODES.questionnaireAlreadySubmitted,
+          'This questionnaire has already been submitted for this participant.',
+        );
+      };
+      const already = await storedSubmission();
+      if (already) return already;
 
       const answersByQuestion = new Map<string, z.infer<typeof QuestionnaireSubmissionSchema>['responses'][number]>();
       for (const response of body.responses) {
         if (answersByQuestion.has(response.questionId)) throw badRequest('Each questionnaire question can only be answered once');
         answersByQuestion.set(response.questionId, response);
       }
+      // Answers must cover exactly the study's questions. Clients submit only
+      // complete forms, so another set of question ids means the client holds
+      // another version of the questionnaire.
       if (
-        answersByQuestion.size !== experiment.feedbackQuestions.length
-        || experiment.feedbackQuestions.some((question) => !answersByQuestion.has(question.questionId))
+        answersByQuestion.size !== questions.length
+        || questions.some((question) => !answersByQuestion.has(question.questionId))
       ) {
-        throw badRequest('Answer every questionnaire question before submitting');
+        throw questionnaireChanged();
       }
 
-      const submissionId = `questionnaire-${randomUUID()}`;
+      const submissionId = body.submissionId ?? `questionnaire-${randomUUID()}`;
       const submittedAt = new Date();
-      const responseRows = experiment.feedbackQuestions.map((question) => {
+      const responseRows = questions.map((question) => {
         const answer = answersByQuestion.get(question.questionId)!;
-        const isScale = question.type === 'agreement' || question.type === 'likert';
+        const isScale = isScaleQuestion(question.type);
         if (isScale && answer.answerValue == null) {
           throw badRequest(`Choose a scale value for "${question.text}"`);
         }
         if (!isScale && !answer.answerText.trim()) {
           throw badRequest(`Enter an answer for "${question.text}"`);
         }
-        const numericAnswer = answer.answerValue ?? 0;
-        const answerValue = isScale ? numericAnswer : null;
-        const agreementLabels = ['', 'Strongly disagree', 'Disagree', 'Neither agree nor disagree', 'Agree', 'Strongly agree'];
-        const answerText = isScale
-          ? question.type === 'agreement' ? agreementLabels[numericAnswer]! : String(numericAnswer)
-          : answer.answerText.trim();
         return {
           experimentId: id,
           participantId: assignment.participantId,
           questionId: question.questionId,
           questionText: question.text,
           questionType: question.type,
-          answerText,
-          answerValue,
+          ...encodeQuestionnaireAnswer(question.type, answer),
           submissionId,
           submittedAt,
         };
       });
 
-      await prisma.$transaction(async (tx) => {
-        const user = body.user;
-        await tx.researchExperimentUser.update({
-          where: { experimentId_participantId: { experimentId: id, participantId: assignment.participantId } },
-          data: { profile: user.profile, contactAgain: user.contactAgain },
-        });
-        for (const response of responseRows) {
-          await tx.researchExperimentQuestionnaireResponse.upsert({
-            where: {
-              experimentId_participantId_questionId: {
-                experimentId: id,
-                participantId: response.participantId,
-                questionId: response.questionId,
-              },
-            },
-            create: response,
-            update: {
-              questionText: response.questionText,
-              questionType: response.questionType,
-              answerText: response.answerText,
-              answerValue: response.answerValue,
-              submissionId: response.submissionId,
-              submittedAt: response.submittedAt,
-            },
-          });
-        }
-      }, { timeout: 30_000, maxWait: 10_000 });
+      // One statement: every answer or none. The participant row is not
+      // touched (its fields belong to the assignment, contract C12).
+      try {
+        await prisma.researchExperimentQuestionnaireResponse.createMany({ data: responseRows });
+      } catch (error) {
+        if (!isUniqueConstraintError(error)) throw error;
+        const raced = await storedSubmission();
+        if (raced) return raced;
+        throw error;
+      }
 
       return {
         responses: responseRows.map((response) => ({
@@ -748,3 +696,101 @@ export default async function participantRoutes(app: FastifyInstance) {
     },
   );
 }
+
+/** The client-sent content of a participant event (what a re-post is compared on). */
+interface StoredInteractionContent {
+  participantId: string;
+  videoId: string;
+  eventType: string;
+  rating: string;
+  liked: string;
+  watchTimeMs: string;
+  rank: string;
+  recommendationSetId: string;
+  recommendedVideoIds: string;
+  recommendationLatencyMs: string;
+  textFeedback: string;
+  metadata: string;
+}
+
+const storedInteractionSelect = {
+  participantId: true,
+  videoId: true,
+  eventType: true,
+  rating: true,
+  liked: true,
+  watchTimeMs: true,
+  rank: true,
+  recommendationSetId: true,
+  recommendedVideoIds: true,
+  recommendationLatencyMs: true,
+  textFeedback: true,
+  metadata: true,
+  source: true,
+  createdAt: true,
+} satisfies Prisma.ResearchExperimentInteractionSelect;
+
+function storedInteraction(experimentId: string, interactionId: string) {
+  return prisma.researchExperimentInteraction.findUnique({
+    where: { experimentId_interactionId: { experimentId, interactionId } },
+    select: storedInteractionSelect,
+  });
+}
+
+const CONTENT_FIELDS = [
+  'videoId', 'eventType', 'rating', 'liked', 'watchTimeMs', 'rank', 'recommendationSetId', 'recommendedVideoIds',
+  'recommendationLatencyMs', 'textFeedback', 'metadata',
+] as const satisfies ReadonlyArray<keyof StoredInteractionContent>;
+
+/** A plain decimal watch time (same rule as completion.ts), else null. */
+function watchMs(value: string): number | null {
+  return /^\s*[0-9]{1,12}(\.[0-9]{1,6})?\s*$/.test(value) ? Number(value) : null;
+}
+
+function interactionConflict(message: string): AppError {
+  return new AppError(409, RESEARCH_ERROR_CODES.interactionConflict, message);
+}
+
+/**
+ * Applies a re-post of a stored interaction id and returns the stored
+ * `createdAt` (see the route): idempotent when identical, a monotonic merge
+ * for a `watch_time` of the same viewing, else 409.
+ */
+async function applyRepost(
+  experimentId: string,
+  interactionId: string,
+  stored: Prisma.ResearchExperimentInteractionGetPayload<{ select: typeof storedInteractionSelect }>,
+  content: StoredInteractionContent,
+): Promise<string> {
+  if (stored.participantId !== content.participantId) {
+    throw conflict('That interaction identifier belongs to another participant');
+  }
+  if (stored.source !== 'runtime' || stored.videoId !== content.videoId || stored.eventType !== content.eventType) {
+    throw interactionConflict('That interaction identifier was already used for another event');
+  }
+  if (content.eventType === 'watch_time') {
+    const next = watchMs(content.watchTimeMs);
+    if (next !== null) {
+      // Atomic "keep the max": a concurrent smaller report never wins.
+      await prisma.$executeRaw`
+        UPDATE "ResearchExperimentInteraction"
+        SET "watchTimeMs" = ${content.watchTimeMs}, "metadata" = ${content.metadata}
+        WHERE "experimentId" = ${experimentId}
+          AND "interactionId" = ${interactionId}
+          AND "participantId" = ${content.participantId}
+          AND "eventType" = 'watch_time'
+          AND (
+            NOT ("watchTimeMs" ~ ${WATCH_MS_TEXT_PATTERN})
+            OR btrim("watchTimeMs")::numeric < ${next}::numeric
+          )`;
+    }
+    return stored.createdAt;
+  }
+  if (CONTENT_FIELDS.some((field) => stored[field] !== content[field])) {
+    throw interactionConflict('That interaction identifier was already used with different content');
+  }
+  return stored.createdAt;
+}
+
+/** SQL twin of `watchMs` (bound as a parameter: no backslash escaping in SQL text). */
+const WATCH_MS_TEXT_PATTERN = '^\\s*[0-9]{1,12}(\\.[0-9]{1,6})?\\s*$';

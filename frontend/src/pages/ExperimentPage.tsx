@@ -1,195 +1,188 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, Navigate, useLocation, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import EmptyState from '../components/EmptyState.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { useAuth } from '../context/useAuth.ts'
-import { isResearchPreviewMode } from '../lib/researchPreview.ts'
+import { DEFAULT_PARTICIPANT_LANGUAGE, type ParticipantLanguage } from '../lib/experimentContract.ts'
 import {
+  StudyParticipantContext,
+  assignedParticipantState,
+  previewParticipantState,
+  useStudySession,
+} from '../lib/experimentParticipant.ts'
+import {
+  configuredArmIds,
   existingDatasetVideoItems,
   experimentQuestionnaireSessionKey,
   experimentVideoPhaseSessionKey,
   experimentWarmupVideoIds,
-  findExperimentByCode,
-  hydrateExternalVideoItemsFromDatabase,
-  invitedParticipantId,
-  loadOwnedExperimentByCodeFromBackend,
-  loadPublishedExperimentByCodeFromBackend,
-  parseExternalVideoIds,
-  type ExperimentDisplayVideoItem,
-  type ExperimentDraft,
+  loadPublishedStudyByCode,
+  readSessionFlag,
+  studySessionPrefix,
+  writeSessionFlag,
 } from '../lib/experiments.ts'
+import {
+  ParticipantLanguageContext,
+  languageFromSearch,
+  participantStrings,
+  rememberStudyLanguage,
+  rememberedStudyLanguage,
+  useStudyLanguage,
+  withLanguageParam,
+} from '../lib/i18n/participant.ts'
+import { searchWithPreview, usePreviewArm } from '../lib/researchPreview.ts'
+import {
+  EMPTY_STUDY_PROGRESS,
+  resolvedStudyVideoIds,
+  lookupStudyByCode,
+  readExternalIdFromSearch,
+  rememberExternalId,
+  rememberedExternalId,
+  resumeStage,
+  type StudyLookup,
+} from '../lib/studySession.ts'
 import HomePage from './HomePage.tsx'
+import ExternalIdForm from './experiment/ExternalIdForm.tsx'
 import ExternalSequenceView from './experiment/ExternalSequenceView.tsx'
 import FinalQuestionnaire from './experiment/FinalQuestionnaire.tsx'
 import ShortExperimentView from './experiment/ShortExperimentView.tsx'
+import NoPlayableVideosLeft from './experiment/NoPlayableVideosLeft.tsx'
+import StudyCompletion from './experiment/StudyCompletion.tsx'
 import StudyInstructions from './experiment/StudyInstructions.tsx'
+import StudyPreviewBar from './experiment/StudyPreviewBar.tsx'
+import StudySaveNotice from './experiment/StudySaveNotice.tsx'
 import TrainingExperimentPhase from './experiment/TrainingPhase.tsx'
 import MandatoryWarmupPhase from './experiment/WarmupPhase.tsx'
 
-export default function ExperimentPage() {
-  const { code } = useParams()
-  const { user, accountProfile, ready } = useAuth()
-  const location = useLocation()
-  const isResearcher = accountProfile?.accountType === 'researcher'
-  const isPreview = isResearchPreviewMode(location.search, accountProfile?.accountType)
-  const userId = user?.id
-  // Local copies are an offline fallback only; the server copy is authoritative
-  // for participants and for researcher previews alike.
-  const localExperiment = useMemo(
-    () => findExperimentByCode(code, isResearcher ? userId : undefined),
-    [code, isResearcher, userId],
-  )
-  const [backendExperiment, setBackendExperiment] = useState<ExperimentDraft | null>(null)
-  const [backendLookupLoading, setBackendLookupLoading] = useState(false)
-  const [backendLookupSettled, setBackendLookupSettled] = useState(false)
-  const [databaseRevision, setDatabaseRevision] = useState(0)
-  const [warmupComplete, setWarmupComplete] = useState(false)
-  const [instructionsAccepted, setInstructionsAccepted] = useState(false)
-  const [videoPhaseComplete, setVideoPhaseComplete] = useState(false)
-  const [questionnaireComplete, setQuestionnaireComplete] = useState(false)
-  const experiment = backendExperiment ?? (backendLookupSettled ? localExperiment : null)
-  const sessionParticipantId = experiment && user
-    ? invitedParticipantId(experiment.id, accountProfile?.participantId?.trim() || user.id)
-    : ''
-  const warmupSessionKey = experiment && user
-    ? `yeh.warmup.complete.${experiment.id}.${sessionParticipantId}${isPreview ? '.preview' : ''}`
-    : ''
-  const instructionsSessionKey = experiment && user
-    ? `yeh.instructions.complete.${experiment.id}.${sessionParticipantId}${isPreview ? '.preview' : ''}`
-    : ''
-  const videoPhaseSessionKey = experiment && sessionParticipantId
-    ? `${experimentVideoPhaseSessionKey(experiment.id, sessionParticipantId)}${isPreview ? '.preview' : ''}`
-    : ''
-  const legacyTrainingSessionKey = experiment && sessionParticipantId
-    ? `yeh.collection.complete.${experiment.id}.${sessionParticipantId}${isPreview ? '.preview' : ''}`
-    : ''
-  const questionnaireSessionKey = experiment && sessionParticipantId
-    ? `${experimentQuestionnaireSessionKey(experiment.id, sessionParticipantId)}${isPreview ? '.preview' : ''}`
-    : ''
-  const requestedVideoId = useMemo(() => new URLSearchParams(location.search).get('video') ?? '', [location.search])
-  const warmupIds = useMemo(() => (experiment ? experimentWarmupVideoIds(experiment) : []), [experiment])
-  const warmupIdSet = useMemo(() => new Set(warmupIds), [warmupIds])
-  const databaseVideos = useMemo(() => {
-    void databaseRevision
-    return experiment ? existingDatasetVideoItems(experiment) : []
-  }, [databaseRevision, experiment])
-  const selectedExistingVideos = useMemo(
-    () => experiment?.datasetMode === 'existing' ? databaseVideos : [],
-    [databaseVideos, experiment?.datasetMode],
-  )
-  const selectedExistingExternalVideos = useMemo(
-    () => selectedExistingVideos.filter(
-      (item) => item.source !== 'platform' && item.source !== 'unsupported' && !warmupIdSet.has(item.id),
-    ),
-    [selectedExistingVideos, warmupIdSet],
-  )
-  const selectedExistingPlatformVideos = useMemo(
-    () => selectedExistingVideos.filter((item) => item.source === 'platform' && !warmupIdSet.has(item.id)),
-    [selectedExistingVideos, warmupIdSet],
-  )
-  const parsedExternalVideos = useMemo(
-    () => (experiment ? parseExternalVideoIds(experiment.videoIds).filter((video) => !warmupIdSet.has(video.id)) : []),
-    [experiment, warmupIdSet],
-  )
-  const parsedExternalWarmupVideos = useMemo(
-    () => (experiment && experiment.datasetMode !== 'existing' ? parseExternalVideoIds(experiment.warmupVideoIds) : []),
-    [experiment],
-  )
-  const parsedTrainingVideos = useMemo(
-    () => (
-      experiment?.experimentPurpose === 'training'
-      && experiment.trainingVideoSelection === 'predefined'
-        ? parseExternalVideoIds(experiment.trainingVideoIds)
-        : []
-    ),
-    [experiment],
-  )
-  const externalVideos = useMemo(
-    () => {
-      void databaseRevision
-      if (!experiment) return []
-      if (experiment.datasetMode === 'existing') return selectedExistingExternalVideos
-      return hydrateExternalVideoItemsFromDatabase(experiment, parsedExternalVideos)
-    },
-    [databaseRevision, experiment, parsedExternalVideos, selectedExistingExternalVideos],
-  )
-  const existingMixedVideos = useMemo(
-    () => selectedExistingVideos.filter((item) => item.playable && item.source !== 'unsupported' && !warmupIdSet.has(item.id)),
-    [selectedExistingVideos, warmupIdSet],
-  )
-  const externalWarmupVideos = useMemo(
-    () => {
-      void databaseRevision
-      if (!experiment) return []
-      if (experiment.datasetMode === 'existing') {
-        return selectedExistingVideos.filter(
-          (item) => item.source !== 'platform' && item.source !== 'unsupported' && warmupIdSet.has(item.id),
-        )
-      }
-      return hydrateExternalVideoItemsFromDatabase(experiment, parsedExternalWarmupVideos)
-    },
-    [databaseRevision, experiment, parsedExternalWarmupVideos, selectedExistingVideos, warmupIdSet],
-  )
-  const configuredTrainingVideos = useMemo(
-    () => {
-      void databaseRevision
-      return experiment ? hydrateExternalVideoItemsFromDatabase(experiment, parsedTrainingVideos) : []
-    },
-    [databaseRevision, experiment, parsedTrainingVideos],
-  )
-  const trainingExternalVideos = useMemo(() => {
-    const videos = new Map<string, ExperimentDisplayVideoItem>()
-    for (const item of databaseVideos) {
-      if (item.source !== 'platform' && item.source !== 'unsupported') videos.set(item.id, item)
-    }
-    for (const item of externalVideos) videos.set(item.id, item)
-    for (const item of configuredTrainingVideos) videos.set(item.id, item)
-    return Array.from(videos.values())
-  }, [configuredTrainingVideos, databaseVideos, externalVideos])
-  const trainingPlatformVideos = useMemo(
-    () => databaseVideos.filter((item) => item.source === 'platform'),
-    [databaseVideos],
-  )
+interface StudyFlags {
+  instructions: boolean
+  warmup: boolean
+  videos: boolean
+  questionnaire: boolean
+}
 
+const NO_FLAGS: StudyFlags = { instructions: false, warmup: false, videos: false, questionnaire: false }
+
+/** How long an anonymous visitor waits for the public study payload (its language) before the sign-in redirect. */
+const ANONYMOUS_LANGUAGE_LOOKUP_MS = 4_000
+
+/** Per-tab flags of one participant (server id) or of the owner preview (`preview`). */
+function studyFlagKeys(experimentId: string, participantKey: string): Record<keyof StudyFlags, string> {
+  const prefix = studySessionPrefix(experimentId, participantKey)
+  return {
+    instructions: `${prefix}.instructions`,
+    warmup: `${prefix}.warmup-complete`,
+    videos: experimentVideoPhaseSessionKey(experimentId, participantKey),
+    questionnaire: experimentQuestionnaireSessionKey(experimentId, participantKey),
+  }
+}
+
+function readFlags(keys: Record<keyof StudyFlags, string>): StudyFlags {
+  return {
+    instructions: readSessionFlag(keys.instructions),
+    warmup: readSessionFlag(keys.warmup),
+    videos: readSessionFlag(keys.videos),
+    questionnaire: readSessionFlag(keys.questionnaire),
+  }
+}
+
+function clearFlags(keys: Record<keyof StudyFlags, string>, experimentId: string): void {
+  try {
+    for (const key of Object.values(keys)) sessionStorage.removeItem(key)
+    sessionStorage.removeItem(`${studySessionPrefix(experimentId, 'preview')}.completed-videos`)
+  } catch {
+    /* Nothing stored. */
+  }
+}
+
+function PageSpinner({ label }: { label: string }) {
+  return (
+    <div className="page-fallback" role="status">
+      <Spinner size={40} label={label} />
+      <span>{label}</span>
+    </div>
+  )
+}
+
+/**
+ * A study as its participant sees it (contract C12/C13), in the study's
+ * participant language (C20): resolves the study, joins it with the
+ * server-assigned identity (plus the recruitment id from the link, or the one
+ * the participant types in manual-assignment studies), and resumes from the
+ * server progress — completed videos are skipped, a stored questionnaire is
+ * not asked again, a finished study shows the completion screen once every
+ * answer reached the server. The owner gets a preview that records nothing,
+ * with an arm picker. Query parameters never choose a video or a rank.
+ */
+export default function ExperimentPage() {
+  const { code = '' } = useParams()
+  const { user, accountProfile, ready, logout } = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  const linkExternalId = useMemo(() => readExternalIdFromSearch(location.search), [location.search])
   useEffect(() => {
-    if (!code || !ready) {
-      setBackendExperiment(null)
-      setBackendLookupSettled(false)
-      return
-    }
+    // Signed-in only: an anonymous visitor keeps the id in the link, which the sign-in round trip carries.
+    if (user && code && linkExternalId) rememberExternalId(code, linkExternalId)
+  }, [code, linkExternalId, user])
+
+  const [lookup, setLookup] = useState<{ key: string; result: StudyLookup } | null>(null)
+  const [lookupAttempt, setLookupAttempt] = useState(0)
+  const lookupKey = user && code ? `${user.id}\u0000${code}\u0000${lookupAttempt}` : ''
+  useEffect(() => {
+    if (!ready || !user || !code) return
     let cancelled = false
-    setBackendLookupLoading(true)
-    setBackendLookupSettled(false)
-    async function lookup() {
-      let result: Awaited<ReturnType<typeof loadPublishedExperimentByCodeFromBackend>> = null
-      try {
-        result = await loadPublishedExperimentByCodeFromBackend(code!)
-      } catch {
-        result = null
-      }
-      // Drafts are not published, so a researcher previewing their own draft
-      // resolves it through the owner listing instead.
-      if (!result && isResearcher && userId) {
-        try {
-          result = await loadOwnedExperimentByCodeFromBackend(code!, userId)
-        } catch {
-          result = null
-        }
-      }
-      if (cancelled) return
-      setBackendExperiment(result?.experiment ?? null)
-      if (result) setDatabaseRevision((value) => value + 1)
-    }
-    void lookup().finally(() => {
-      if (!cancelled) {
-        setBackendLookupLoading(false)
-        setBackendLookupSettled(true)
-      }
+    const key = `${user.id}\u0000${code}\u0000${lookupAttempt}`
+    void lookupStudyByCode(code, { id: user.id, accountType: user.accountType }).then((result) => {
+      if (!cancelled) setLookup({ key, result })
     })
     return () => {
       cancelled = true
     }
-  }, [code, isResearcher, ready, userId])
+  }, [code, lookupAttempt, ready, user])
+  const currentLookup = lookup && lookup.key === lookupKey ? lookup.result : null
+  const study = currentLookup?.status === 'found' ? currentLookup.study : null
+  const experiment = study?.experiment ?? null
+  const owner = study?.owner === true
+  const participantAccount = user?.accountType === 'participant'
+
+  // Anonymous visitors: the public payload of an open study tells the sign-in page its language.
+  const [anonymousLookup, setAnonymousLookup] = useState<{ code: string; language: ParticipantLanguage | null } | null>(null)
+  useEffect(() => {
+    if (!ready || user || !code) return
+    let cancelled = false
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), ANONYMOUS_LANGUAGE_LOOKUP_MS)
+    loadPublishedStudyByCode(code, { signal: controller.signal })
+      .then((published) => published?.experiment.participantLanguage ?? null, () => null)
+      .then((language) => {
+        if (!cancelled) setAnonymousLookup({ code, language })
+      })
+      .finally(() => clearTimeout(timeout))
+    return () => {
+      cancelled = true
+      clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [code, ready, user])
+
+  const language: ParticipantLanguage = experiment?.participantLanguage
+    ?? (anonymousLookup?.code === code ? anonymousLookup.language : null)
+    ?? languageFromSearch(location.search)
+    ?? (code ? rememberedStudyLanguage(code) : null)
+    ?? DEFAULT_PARTICIPANT_LANGUAGE
+  const t = participantStrings(language)
+  useStudyLanguage(language)
+  useEffect(() => {
+    if (experiment) rememberStudyLanguage(experiment.code, experiment.participantLanguage)
+  }, [experiment])
+
+  // The owner always previews; `?preview=1` keeps the banner and every study link in preview.
+  const previewInUrl = new URLSearchParams(location.search).get('preview') === '1'
+  useEffect(() => {
+    if (owner && !previewInUrl) navigate({ pathname: location.pathname, search: searchWithPreview(location.search) }, { replace: true })
+  }, [location.pathname, location.search, navigate, owner, previewInUrl])
 
   useEffect(() => {
     if (!experiment) return
@@ -200,170 +193,275 @@ export default function ExperimentPage() {
     }
   }, [experiment])
 
+  const arms = useMemo(() => (experiment ? configuredArmIds(experiment) : []), [experiment])
+  const [previewArm, choosePreviewArm] = usePreviewArm(experiment?.id ?? '', arms)
+  const contactAgain = accountProfile?.contactAgain ?? false
+  const externalId = linkExternalId ?? (code && user ? rememberedExternalId(code) : null)
+  const session = useStudySession(participantAccount && !owner ? experiment : null, { preview: false, externalId, contactAgain })
+  const assignment = session.assignment
+
+  const participantKey = owner ? 'preview' : assignment?.participantId ?? ''
+  const flagKeys = useMemo(
+    () => (experiment && participantKey ? studyFlagKeys(experiment.id, participantKey) : null),
+    [experiment, participantKey],
+  )
+  const [flags, setFlags] = useState<StudyFlags>(NO_FLAGS)
   useEffect(() => {
-    if (!warmupSessionKey) {
-      setWarmupComplete(false)
-      return
-    }
-    setWarmupComplete(sessionStorage.getItem(warmupSessionKey) === 'true')
-  }, [warmupSessionKey])
+    setFlags(flagKeys ? readFlags(flagKeys) : NO_FLAGS)
+  }, [flagKeys])
+  const setFlag = useCallback((name: keyof StudyFlags) => {
+    if (!flagKeys) return
+    writeSessionFlag(flagKeys[name])
+    setFlags((current) => ({ ...current, [name]: true }))
+  }, [flagKeys])
+  // The participant reached the end of the video list (keyed by participant):
+  // the phase ends only once the server progress agrees (skips beyond the
+  // allowance never complete a study), see NoPlayableVideosLeft.
+  const videosKey = flagKeys?.videos ?? null
+  const [videoListEndedKey, setVideoListEndedKey] = useState<string | null>(null)
+  const finishVideoPhase = useCallback(() => setFlag('videos'), [setFlag])
+  const restartPreview = useCallback(() => {
+    if (!flagKeys || !experiment) return
+    clearFlags(flagKeys, experiment.id)
+    setFlags(NO_FLAGS)
+  }, [experiment, flagKeys])
 
-  useEffect(() => {
-    if (!instructionsSessionKey) {
-      setInstructionsAccepted(false)
-      return
-    }
-    setInstructionsAccepted(sessionStorage.getItem(instructionsSessionKey) === 'true')
-  }, [instructionsSessionKey])
+  const participantState = useMemo(() => {
+    if (!experiment) return null
+    if (owner) return previewParticipantState(experiment, previewArm)
+    if (assignment) return assignedParticipantState(experiment, assignment, assignment.progress.completedVideoIds)
+    return null
+  }, [assignment, experiment, owner, previewArm])
+  const progress = assignment?.progress ?? EMPTY_STUDY_PROGRESS
+  // Resolved videos: completed, or skipped as unavailable (never shown again).
+  const completedIds = useMemo(() => new Set(resolvedStudyVideoIds(progress)), [progress])
 
-  useEffect(() => {
-    if (!videoPhaseSessionKey) {
-      setVideoPhaseComplete(false)
-      return
-    }
-    setVideoPhaseComplete(
-      sessionStorage.getItem(videoPhaseSessionKey) === 'true'
-      || sessionStorage.getItem(legacyTrainingSessionKey) === 'true',
-    )
-  }, [legacyTrainingSessionKey, videoPhaseSessionKey])
+  const memberIds = useMemo(() => new Set(study?.database.videos.map((row) => row.videoId) ?? []), [study])
+  const warmupIds = useMemo(
+    () => (experiment ? experimentWarmupVideoIds(experiment).filter((id) => memberIds.has(id)) : []),
+    [experiment, memberIds],
+  )
+  const warmupIdSet = useMemo(() => new Set(warmupIds), [warmupIds])
+  const studyVideos = useMemo(() => (study ? existingDatasetVideoItems(study.database.videos) : []), [study])
+  const sequentialVideos = useMemo(
+    () => studyVideos.filter((item) => item.playable && item.source !== 'unsupported' && !warmupIdSet.has(item.id)),
+    [studyVideos, warmupIdSet],
+  )
+  const externalStudyVideos = useMemo(
+    () => studyVideos.filter((item) => item.source !== 'platform' && item.source !== 'unsupported'),
+    [studyVideos],
+  )
+  const platformStudyVideos = useMemo(
+    () => studyVideos.filter((item) => item.source === 'platform' && !warmupIdSet.has(item.id)),
+    [studyVideos, warmupIdSet],
+  )
+  const rowDurations = useMemo(() => new Map(studyVideos.map((item) => [item.id, item.durationSeconds])), [studyVideos])
+  const externalWarmupVideos = useMemo(
+    () => externalStudyVideos.filter((item) => warmupIdSet.has(item.id)),
+    [externalStudyVideos, warmupIdSet],
+  )
+  const trainingPlatformVideos = useMemo(() => studyVideos.filter((item) => item.source === 'platform'), [studyVideos])
 
-  useEffect(() => {
-    if (!questionnaireSessionKey) {
-      setQuestionnaireComplete(false)
-      return
-    }
-    setQuestionnaireComplete(sessionStorage.getItem(questionnaireSessionKey) === 'true')
-  }, [questionnaireSessionKey])
+  const wrap = (node: ReactNode) => (
+    <ParticipantLanguageContext.Provider value={language}>{node}</ParticipantLanguageContext.Provider>
+  )
 
-  if (!ready || backendLookupLoading || (!backendLookupSettled && Boolean(code))) {
-    return (
-      <div className="page-fallback">
-        <Spinner size={40} />
-      </div>
-    )
-  }
-
-  if (!code || !experiment) {
-    return (
-      <EmptyState
-        title="Experiment not found"
-        message="Check the participant code and try again."
-        action={<Link to="/participant" className="btn">Enter code</Link>}
-      />
-    )
-  }
-
-  if (experiment.status !== 'published' && !isResearcher) {
-    return (
-      <EmptyState
-        title="Experiment unavailable"
-        message="This study is not currently open to participants."
-        action={<Link to="/participant" className="btn">Enter another code</Link>}
-      />
-    )
-  }
+  if (!ready || (user && code && !currentLookup)) return wrap(<PageSpinner label={t.study.preparing} />)
 
   if (!user) {
+    if (code && anonymousLookup?.code !== code) return wrap(<PageSpinner label={t.study.preparing} />)
     const from = location.pathname + location.search
-    return <Navigate to={`/login?role=participant&from=${encodeURIComponent(from)}`} replace state={{ from, role: 'participant' }} />
+    const loginUrl = withLanguageParam(`/login?role=participant&from=${encodeURIComponent(from)}`, language)
+    return <Navigate to={loginUrl} replace state={{ from, role: 'participant' }} />
   }
 
-  if (experiment.participantInstructions.trim() && !instructionsAccepted) {
-    return (
-      <StudyInstructions
-        experiment={experiment}
-        onContinue={() => {
-          sessionStorage.setItem(instructionsSessionKey, 'true')
-          setInstructionsAccepted(true)
-        }}
-      />
-    )
-  }
-
-  const hasQuestionnaire = experiment.endFormEnabled && experiment.questions.length > 0
-  const completeVideoPhase = () => {
-    sessionStorage.setItem(videoPhaseSessionKey, 'true')
-    setVideoPhaseComplete(true)
-  }
-
-  if (videoPhaseComplete) {
-    if (hasQuestionnaire && !questionnaireComplete) {
-      return (
-        <FinalQuestionnaire
-          experiment={experiment}
-          onComplete={() => {
-            sessionStorage.setItem(questionnaireSessionKey, 'true')
-            setQuestionnaireComplete(true)
-          }}
-        />
+  if (!code || !currentLookup || currentLookup.status === 'notFound' || !experiment) {
+    if (currentLookup?.status === 'error') {
+      return wrap(
+        <EmptyState
+          title={t.study.loadErrorTitle}
+          message={t.study.loadErrorMessage}
+          action={<button type="button" className="btn" onClick={() => setLookupAttempt((value) => value + 1)}>{t.common.tryAgain}</button>}
+        />,
       )
     }
-    return (
+    return wrap(
       <EmptyState
-        title={isPreview ? 'Preview complete' : 'Study complete'}
-        message={isPreview ? 'Preview mode is read-only. No responses or interactions were saved.' : 'Your responses have been saved. You can now leave this page.'}
-        action={<Link to={isPreview ? '/researcher' : '/participant'} className="btn">{isPreview ? 'Return to dashboard' : 'Return to studies'}</Link>}
-      />
+        title={t.study.notFoundTitle}
+        message={t.study.notFoundMessage}
+        action={<Link to={participantAccount ? '/participant' : '/'} className="btn">{t.study.enterCode}</Link>}
+      />,
     )
+  }
+
+  if (!owner && !participantAccount) {
+    const switchToParticipant = async () => {
+      const from = location.pathname + location.search
+      if (!await logout()) return
+      navigate(withLanguageParam(`/login?role=participant&from=${encodeURIComponent(from)}`, language))
+    }
+    return wrap(
+      <EmptyState
+        title={t.study.participantAccountTitle}
+        message={t.study.participantAccountMessage}
+        action={<button type="button" className="btn btn-primary" onClick={() => void switchToParticipant()}>{t.study.useParticipantAccount}</button>}
+      />,
+    )
+  }
+
+  if (!owner) {
+    if (session.status === 'needsExternalId') {
+      const kind = session.error?.kind
+      return wrap(
+        <ExternalIdForm
+          key={kind ?? 'initial'}
+          studyName={experiment.name}
+          // What the participant typed survives a refusal (the form remounts with the error).
+          initialValue={session.typedExternalId ?? externalId ?? ''}
+          error={kind && kind !== 'externalIdRequired' ? t.join[kind] : null}
+          submitting={false}
+          onSubmit={session.submitExternalId}
+        />,
+      )
+    }
+    if (session.status === 'error') {
+      return wrap(
+        <EmptyState
+          title={t.study.joinErrorTitle}
+          message={t.join[session.error?.kind ?? 'other']}
+          action={session.error?.kind === 'notFound'
+            ? <Link to="/participant" className="btn">{t.study.enterAnotherCode}</Link>
+            : <button type="button" className="btn" onClick={session.retry}>{t.common.tryAgain}</button>}
+        />,
+      )
+    }
+    if (session.status !== 'ready' || !assignment) return wrap(<PageSpinner label={t.study.preparing} />)
+  }
+  if (!participantState) return wrap(<PageSpinner label={t.study.preparing} />)
+
+  const hasQuestionnaire = experiment.endFormEnabled && experiment.questions.some((question) => question.text.trim())
+  const stage = owner
+    ? flags.questionnaire
+      ? 'completed'
+      : flags.videos
+        ? (hasQuestionnaire ? 'questionnaire' : 'completed')
+        : 'videos'
+    : resumeStage(progress, { hasQuestionnaire, videoPhaseFinishedLocally: flags.videos, questionnaireSubmittedLocally: flags.questionnaire })
+
+  const frame = (content: ReactNode) => wrap(
+    <StudyParticipantContext.Provider value={participantState}>
+      {owner && (
+        <StudyPreviewBar
+          experiment={experiment}
+          arms={arms}
+          arm={previewArm}
+          onArmChange={choosePreviewArm}
+          onRestart={restartPreview}
+        />
+      )}
+      {!owner && <StudySaveNotice experimentId={experiment.id} />}
+      {!owner && session.externalIdIgnored && (
+        <div className="form-error" role="status" style={{ marginBottom: 12 }}>
+          {t.study.externalIdIgnored}
+        </div>
+      )}
+      {content}
+    </StudyParticipantContext.Provider>,
+  )
+  const completeVideoPhase = owner ? finishVideoPhase : () => setVideoListEndedKey(videosKey)
+
+  if (stage === 'completed') {
+    if (owner) {
+      return frame(
+        <EmptyState
+          title="Preview complete"
+          message="This was a preview: no responses, interactions or ranking events were saved."
+          action={<Link to="/researcher" className="btn">Return to dashboard</Link>}
+        />,
+      )
+    }
+    return frame(<StudyCompletion experimentId={experiment.id} />)
+  }
+
+  if (stage === 'questionnaire') {
+    return frame(
+      <FinalQuestionnaire
+        experiment={experiment}
+        // The questions changed since the page loaded (409 QUESTIONNAIRE_CHANGED): load the current study.
+        onQuestionsChanged={() => setLookupAttempt((value) => value + 1)}
+        onComplete={() => {
+          setFlag('questionnaire')
+          if (!owner) session.setProgress({ ...progress, questionnaireSubmitted: true, completed: true })
+        }}
+      />,
+    )
+  }
+
+  if (experiment.participantInstructions.trim() && !flags.instructions && progress.completedVideoCount === 0) {
+    return frame(<StudyInstructions experiment={experiment} onContinue={() => setFlag('instructions')} />)
   }
 
   if (experiment.experimentPurpose === 'training') {
-    return (
+    return frame(
       <TrainingExperimentPhase
         experiment={experiment}
-        externalItems={trainingExternalVideos}
+        externalItems={externalStudyVideos}
         platformItems={trainingPlatformVideos}
-        onComplete={completeVideoPhase}
-      />
+        rowDurations={rowDurations}
+        onComplete={finishVideoPhase}
+      />,
     )
   }
 
-  if (warmupIds.length > 0 && !warmupComplete) {
-    return (
+  if (!owner && videosKey !== null && videoListEndedKey === videosKey) {
+    return frame(<NoPlayableVideosLeft experimentId={experiment.id} studyCode={experiment.code} autoContinue onContinue={finishVideoPhase} />)
+  }
+
+  const warmupDone = flags.warmup || (warmupIds.length > 0 && warmupIds.every((id) => completedIds.has(id)))
+  if (warmupIds.length > 0 && !warmupDone) {
+    return frame(
       <MandatoryWarmupPhase
         experiment={experiment}
         videoIds={warmupIds}
         externalItems={externalWarmupVideos}
-        onComplete={() => {
-          sessionStorage.setItem(warmupSessionKey, 'true')
-          setWarmupComplete(true)
-        }}
-      />
+        rowDurations={rowDurations}
+        onComplete={() => setFlag('warmup')}
+      />,
     )
   }
 
-  if (experiment.datasetMode !== 'existing' || externalVideos.length > 0) {
-    const sequentialVideos = experiment.datasetMode === 'existing' ? existingMixedVideos : externalVideos
+  if (experiment.datasetMode !== 'existing' || externalStudyVideos.some((item) => !warmupIdSet.has(item.id))) {
     if (sequentialVideos.length === 0) {
-      return (
+      return frame(
         <EmptyState
-          title="No external videos configured"
-          message="This experiment expects video IDs, but no valid lines were provided."
-          action={<Link to={isResearcher ? '/researcher/experiments/new' : '/participant'} className="btn">Back</Link>}
-        />
+          title={t.study.noVideosTitle}
+          message={t.study.noVideosMessage}
+          action={<Link to={owner ? '/researcher' : '/participant'} className="btn">{t.common.back}</Link>}
+        />,
       )
     }
-    return (
+    return frame(
       <ExternalSequenceView
         key={experiment.videoFormat}
         experiment={experiment}
         items={sequentialVideos}
         variant={experiment.videoFormat}
-        initialVideoId={requestedVideoId}
         onComplete={completeVideoPhase}
-      />
+      />,
     )
   }
 
   if (experiment.videoFormat === 'short') {
-    return (
+    return frame(
       <ShortExperimentView
         experiment={experiment}
-        datasetItems={selectedExistingPlatformVideos}
+        datasetItems={platformStudyVideos}
         onComplete={completeVideoPhase}
-      />
+      />,
     )
   }
 
-  return <HomePage experimentOverride={experiment} researcherVideos={selectedExistingPlatformVideos} preview={isPreview} />
+  return frame(
+    <HomePage experimentOverride={experiment} researcherVideos={platformStudyVideos} preview={owner} onComplete={completeVideoPhase} />,
+  )
 }

@@ -1,7 +1,9 @@
+import { YOUTUBE_VIDEO_ID_PATTERN } from '../experimentContract.ts'
 import type { DatasetMode, ExperimentDraft, ExternalVideoItem } from './types.ts'
 
-export const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/
 const DIRECT_VIDEO_URL_RE = /^https?:\/\/.+\.(mp4|m4v|webm|ogg)(\?.*)?$/i
+const DIRECT_ID_PREFIX = 'direct:'
+const PREFIXED_YOUTUBE_ID_RE = /^\s*youtube:/i
 const YOUTUBE_EMBED_ORIGIN = 'https://www.youtube-nocookie.com'
 
 function parseMaybeJsonLine(line: string): { id: string; title?: string } | null {
@@ -44,7 +46,7 @@ export function youtubeEmbedUrl(
   params: Record<string, string> = {},
 ): string | null {
   const id = videoId.trim()
-  if (!YOUTUBE_ID_RE.test(id)) return null
+  if (!YOUTUBE_VIDEO_ID_PATTERN.test(id)) return null
   const url = new URL(`/embed/${id}`, YOUTUBE_EMBED_ORIGIN)
   url.searchParams.set('rel', '0')
   url.searchParams.set('playsinline', '1')
@@ -54,7 +56,7 @@ export function youtubeEmbedUrl(
 
 export function youtubeThumbnailUrl(videoId: string): string | null {
   const id = videoId.trim()
-  return YOUTUBE_ID_RE.test(id) ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null
+  return YOUTUBE_VIDEO_ID_PATTERN.test(id) ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null
 }
 
 /** Accepts only absolute http(s) URLs for direct `<video src>`; rejects every other scheme. */
@@ -70,24 +72,24 @@ export function safeExternalStreamUrl(value: string | null | undefined): string 
 
 export function extractYouTubeId(value: string): string | null {
   const trimmed = value.trim()
-  if (YOUTUBE_ID_RE.test(trimmed)) return trimmed
+  if (YOUTUBE_VIDEO_ID_PATTERN.test(trimmed)) return trimmed
 
   try {
     const url = new URL(trimmed)
     const host = url.hostname.replace(/^www\./, '')
     if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
       const watchId = url.searchParams.get('v')
-      if (watchId && YOUTUBE_ID_RE.test(watchId)) return watchId
+      if (watchId && YOUTUBE_VIDEO_ID_PATTERN.test(watchId)) return watchId
 
       const parts = url.pathname.split('/').filter(Boolean)
       const marker = parts.findIndex((part) => part === 'shorts' || part === 'embed' || part === 'live')
       const pathId = marker >= 0 ? parts[marker + 1] : null
-      if (pathId && YOUTUBE_ID_RE.test(pathId)) return pathId
+      if (pathId && YOUTUBE_VIDEO_ID_PATTERN.test(pathId)) return pathId
     }
 
     if (host === 'youtu.be') {
       const id = url.pathname.split('/').filter(Boolean)[0]
-      if (id && YOUTUBE_ID_RE.test(id)) return id
+      if (id && YOUTUBE_VIDEO_ID_PATTERN.test(id)) return id
     }
   } catch {
     /* Not a URL; fall through to unsupported. */
@@ -101,6 +103,43 @@ function externalVideoTitle(sourceId: string, index: number, title?: string): st
   return clean || `Study video ${index + 1} (${sourceId})`
 }
 
+/** A direct stream URL named by a video reference (`https://….mp4` or its id `direct:https://….mp4`). */
+function directVideoUrl(reference: string): string | null {
+  const url = reference.startsWith(DIRECT_ID_PREFIX) ? reference.slice(DIRECT_ID_PREFIX.length) : reference
+  return DIRECT_VIDEO_URL_RE.test(url) ? url : null
+}
+
+/** The `youtube:<id>` form, which is not a video id: the API refuses it (400). */
+export function isPrefixedYouTubeId(value: string): boolean {
+  return PREFIXED_YOUTUBE_ID_RE.test(value)
+}
+
+/**
+ * The study video id a researcher-typed reference names (API-CONTRACT.md
+ * "Video ids"): a YouTube id or URL is the bare 11-character YouTube id, a
+ * direct stream URL is `direct:<url>`, anything else (a platform or dataset
+ * id) is kept as typed. The video rows `parseExternalVideoIds` builds carry
+ * exactly these ids, so interactions, rankings, progress and the video table
+ * name a video the same way. Ids pass through unchanged.
+ */
+export function studyVideoId(reference: string): string {
+  const trimmed = reference.trim()
+  const youtubeId = extractYouTubeId(trimmed)
+  if (youtubeId) return youtubeId
+  const directUrl = directVideoUrl(trimmed)
+  return directUrl ? `${DIRECT_ID_PREFIX}${directUrl}` : trimmed
+}
+
+/** `studyVideoId` of every entry of a `|`-separated list, blanks dropped. */
+export function studyVideoIdList(references: string): string {
+  return references.split('|').map(studyVideoId).filter(Boolean).join('|')
+}
+
+/**
+ * Parses the researcher's video list into video rows named by their study
+ * video id (`studyVideoId`): YouTube videos by the bare id, direct URLs by
+ * `direct:<url>`; unusable lines get an `unsupported:` id (not playable).
+ */
 export function parseExternalVideoIds(videoIds: string): ExternalVideoItem[] {
   return videoIds
     .split('\n')
@@ -111,7 +150,7 @@ export function parseExternalVideoIds(videoIds: string): ExternalVideoItem[] {
       const youtubeId = extractYouTubeId(parsed.id)
       if (youtubeId) {
         return {
-          id: `youtube:${youtubeId}`,
+          id: youtubeId,
           source: 'youtube',
           sourceId: youtubeId,
           raw: parsed.id,
@@ -122,14 +161,15 @@ export function parseExternalVideoIds(videoIds: string): ExternalVideoItem[] {
         } satisfies ExternalVideoItem
       }
 
-      const streamUrl = DIRECT_VIDEO_URL_RE.test(parsed.id) ? safeExternalStreamUrl(parsed.id) : null
-      if (streamUrl) {
+      const directUrl = directVideoUrl(parsed.id)
+      const streamUrl = directUrl ? safeExternalStreamUrl(directUrl) : null
+      if (directUrl && streamUrl) {
         return {
-          id: `direct:${parsed.id}`,
+          id: `${DIRECT_ID_PREFIX}${directUrl}`,
           source: 'directUrl',
-          sourceId: parsed.id,
-          raw: parsed.id,
-          title: externalVideoTitle(parsed.id, index, parsed.title),
+          sourceId: directUrl,
+          raw: directUrl,
+          title: externalVideoTitle(directUrl, index, parsed.title),
           thumbnailUrl: null,
           embedUrl: null,
           streamUrl,
@@ -153,13 +193,7 @@ function configuredVideoIds(datasetMode: DatasetMode, values: string): string[] 
   const ids = datasetMode === 'existing'
     ? values
         .split('\n')
-        .map((line) => splitVideoLine(line.trim()).id)
-        .map((id) => {
-          const youtubeId = extractYouTubeId(id)
-          if (youtubeId) return `youtube:${youtubeId}`
-          if (DIRECT_VIDEO_URL_RE.test(id)) return `direct:${id}`
-          return id
-        })
+        .map((line) => studyVideoId(splitVideoLine(line.trim()).id))
         .filter(Boolean)
     : parseExternalVideoIds(values).map((video) => video.id)
   return Array.from(new Set(ids))

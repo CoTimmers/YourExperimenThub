@@ -33,6 +33,8 @@ describe('research video enrichment', () => {
     await app.close();
   });
 
+  const youtubeTestId = (index: number) => `vid${String(index).padStart(8, '0')}`;
+
   function stubOembed() {
     const fetchMock = vi.fn(async (url: string) => {
       const videoId = new URL(new URL(url).searchParams.get('url')!).searchParams.get('v');
@@ -57,7 +59,7 @@ describe('research video enrichment', () => {
         code: draft.code,
         name: draft.name,
         status: 'draft',
-        datasetMode: 'platform',
+        datasetMode: 'videoIds',
         datasetName: 'Dataset',
         videoFormat: 'long',
         createdAt: now,
@@ -65,13 +67,14 @@ describe('research video enrichment', () => {
       },
     });
     await prisma.researchExperimentVideo.createMany({
+      // Canonical YouTube rows: the bare 11-character id is videoId and sourceId.
       data: Array.from({ length: videoCount }, (_, index) => ({
         experimentId: draft.id,
-        videoId: `youtube:vid${String(index).padStart(3, '0')}`,
+        videoId: youtubeTestId(index),
         source: 'youtube',
-        sourceId: `vid${String(index).padStart(3, '0')}`,
+        sourceId: youtubeTestId(index),
         title: '',
-        url: `https://www.youtube.com/watch?v=vid${String(index).padStart(3, '0')}`,
+        url: `https://www.youtube.com/watch?v=${youtubeTestId(index)}`,
         thumbnailUrl: '',
         datasetName: 'Dataset',
         position: index,
@@ -100,7 +103,11 @@ describe('research video enrichment', () => {
     const firstSummary = first.json().summary as Summary;
     expect(firstSummary).toMatchObject({ scanned: 10, partial: 10, failed: 0, remaining: 20 });
     expect(fetchMock).toHaveBeenCalledTimes(10);
-    expect((first.json().database.videos as unknown[]).length).toBe(30);
+    // Contract C15: the answer carries only the rows this batch updated.
+    const updated = first.json().videos as Array<{ enrichmentStatus: string; metadataJson: string }>;
+    expect(first.json()).not.toHaveProperty('database');
+    expect(updated).toHaveLength(10);
+    expect(updated.every((video) => video.enrichmentStatus === 'partial' && typeof video.metadataJson === 'string')).toBe(true);
 
     const tooLarge = await enrich(draft.id, { limit: 26 });
     expect(tooLarge.statusCode).toBe(400);
@@ -139,11 +146,11 @@ describe('research video enrichment', () => {
     const fetchMock = stubOembed();
     const draft = await pendingExperiment(6);
     await prisma.researchExperimentVideo.update({
-      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid000' } },
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: youtubeTestId(0) } },
       data: { enrichmentStatus: 'enriching', enrichmentClaimId: 'other-replica', enrichmentClaimedAt: new Date() },
     });
     await prisma.researchExperimentVideo.update({
-      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid001' } },
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: youtubeTestId(1) } },
       data: {
         enrichmentStatus: 'enriching',
         enrichmentClaimId: 'dead-replica',
@@ -162,11 +169,11 @@ describe('research video enrichment', () => {
     const after = await enrichment.enrichResearchExperimentVideos(draft.id, { limit: 25, inFlightWaitMs: 0 });
     expect(after).toMatchObject({ scanned: 0, remaining: 1 });
     const live = await prisma.researchExperimentVideo.findUniqueOrThrow({
-      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid000' } },
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: youtubeTestId(0) } },
     });
     expect(live).toMatchObject({ enrichmentStatus: 'enriching', enrichmentClaimId: 'other-replica' });
     const recovered = await prisma.researchExperimentVideo.findUniqueOrThrow({
-      where: { experimentId_videoId: { experimentId: draft.id, videoId: 'youtube:vid001' } },
+      where: { experimentId_videoId: { experimentId: draft.id, videoId: youtubeTestId(1) } },
     });
     expect(recovered).toMatchObject({ enrichmentStatus: 'partial', enrichmentClaimId: '' });
   });
@@ -178,21 +185,31 @@ describe('research video enrichment', () => {
       where: { experimentId: draft.id },
       data: { enrichmentStatus: 'enriching', enrichmentClaimId: 'save-batch', enrichmentClaimedAt: new Date() },
     });
-    // The other claimant (e.g. the batch started by a save) finishes shortly.
-    // (Prisma queries are lazy: the update only runs once it is then'ed.)
-    const finisher = setTimeout(() => {
-      prisma.researchExperimentVideo.updateMany({
+    // The other claimant (e.g. the batch started by a save) finishes while the
+    // call waits for it: triggered from inside the wait (its first poll), not
+    // by a wall-clock timer that could fire before the request even started.
+    let finished = false;
+    enrichment.enrichmentWaitHooks.onPoll = async (experimentId) => {
+      if (experimentId !== draft.id || finished) return;
+      finished = true;
+      await prisma.researchExperimentVideo.updateMany({
         where: { experimentId: draft.id, enrichmentClaimId: 'save-batch' },
-        data: { enrichmentStatus: 'partial', enrichmentClaimId: '', enrichmentClaimedAt: null, title: 'Done' },
-      }).then(() => undefined, () => undefined);
-    }, 1_200);
+        data: { enrichmentStatus: 'partial', enrichmentClaimId: '', enrichmentClaimedAt: null, title: 'Done', enrichedAt: new Date().toISOString() },
+      });
+    };
 
-    const response = await enrich(draft.id, {});
-    clearTimeout(finisher);
+    let response: Awaited<ReturnType<typeof enrich>>;
+    try {
+      response = await enrich(draft.id, {});
+    } finally {
+      delete enrichment.enrichmentWaitHooks.onPoll;
+    }
+    expect(finished).toBe(true);
     expect(response.statusCode).toBe(200);
     expect(response.json().summary).toMatchObject({ scanned: 0, remaining: 0 });
-    const videos = response.json().database.videos as Array<{ enrichmentStatus: string }>;
-    expect(videos.map((video) => video.enrichmentStatus)).toEqual(['partial', 'partial']);
+    // Rows another claimant finished while the call waited come back too.
+    const videos = response.json().videos as Array<{ enrichmentStatus: string; title: string }>;
+    expect(videos.map((video) => [video.enrichmentStatus, video.title])).toEqual([['partial', 'Done'], ['partial', 'Done']]);
   });
 
   it('records failures per row and the global worker shares the claim logic', async () => {

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
-import { createExperiment, putExperiment, videoRow, waitFor, type ExperimentDraft } from './helpers/research.js';
+import { createExperiment, experimentDraft, putExperiment, videoRow, waitFor, type ExperimentDraft } from './helpers/research.js';
 import { FAKE_EXECUTOR_URL, FakeExecutor, configureFakeExecutor, executorError, jsonResponse } from './helpers/executor.js';
 
 const ENTRY = 'import numpy as np\n\nclass Recommender:\n    SECRET_MARKER = "proj-secret-91af"\n    def rank(self, request):\n        return {c["videoId"]: float(i) for i, c in enumerate(request["candidates"])}\n';
@@ -19,6 +19,7 @@ describe('Python project experiments (contract P5)', () => {
   let environments: typeof import('../src/modules/research/environments.js');
   let projectRanking: typeof import('../src/modules/research/project-ranking.js');
   let lease: typeof import('../src/modules/research/synthetic-lease.js');
+  let guards: typeof import('../src/modules/research/rank-guard.js');
   let prisma: typeof import('../src/lib/prisma.js')['prisma'];
   let fake: FakeExecutor;
   let previous: { EXECUTOR_URL: string; EXECUTOR_TOKEN: string };
@@ -33,6 +34,7 @@ describe('Python project experiments (contract P5)', () => {
     environments = await import('../src/modules/research/environments.js');
     projectRanking = await import('../src/modules/research/project-ranking.js');
     lease = await import('../src/modules/research/synthetic-lease.js');
+    guards = await import('../src/modules/research/rank-guard.js');
     ({ prisma } = await import('../src/lib/prisma.js'));
     previous = configureFakeExecutor(config);
     originalCompute = config.RESEARCH_DAILY_COMPUTE_SECONDS;
@@ -82,9 +84,9 @@ describe('Python project experiments (contract P5)', () => {
   }
 
   async function ownerEvents(experimentId: string, user = owner): Promise<RankingEvent[]> {
-    const response = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${experimentId}/database`, headers: user.headers });
+    const response = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${experimentId}/tables/rankingEvents?limit=500`, headers: user.headers });
     expect(response.statusCode).toBe(200);
-    return response.json().database.rankingEvents as RankingEvent[];
+    return response.json().items as RankingEvent[];
   }
 
   async function computeMs(ownerId: string): Promise<number> {
@@ -107,8 +109,12 @@ describe('Python project experiments (contract P5)', () => {
       const listed = await app.inject({ method: 'GET', url: '/api/v1/research/experiments/mine', headers: owner.headers });
       expect((listed.json().items as Array<{ id: string; customProjectFiles: unknown }>).find((item) => item.id === draft.id)!.customProjectFiles).toEqual(PROJECT);
 
-      for (const url of [`/api/v1/research/experiments/code/${draft.code}`, `/api/v1/research/shared-datasets/${draft.id}/database`]) {
-        const response = await app.inject({ method: 'GET', url, headers: participant.headers });
+      const viewer = await createTestUser({ accountType: 'researcher' });
+      for (const [url, headers] of [
+        [`/api/v1/research/experiments/code/${draft.code}`, participant.headers],
+        [`/api/v1/research/shared-datasets/${draft.id}/database`, viewer.headers],
+      ] as const) {
+        const response = await app.inject({ method: 'GET', url, headers });
         expect(response.statusCode, url).toBe(200);
         expect(response.json().experiment, url).toMatchObject({ customAlgorithmMode: 'project', customAlgorithmName: 'my-project', customProjectFiles: {}, customProjectEnvironmentId: '' });
         expect(response.body, url).not.toContain('proj-secret-91af');
@@ -145,9 +151,14 @@ describe('Python project experiments (contract P5)', () => {
       const publish = await app.inject({ method: 'PATCH', url: `/api/v1/research/experiments/${draft.id}`, headers: owner.headers, payload: { status: 'published' } });
       expect(publish.statusCode).toBe(400);
       expect(publish.json().error.message).toMatch(/"Slow" is not ready \(status: building\)/);
+      // A save never publishes (the status changes through PATCH only), so it does not check readiness either.
       const direct = await putExperiment(app, owner, { ...draft, status: 'published' });
-      expect(direct.statusCode).toBe(400);
-      expect(direct.json().error.message).toMatch(/not ready/);
+      expect(direct.statusCode, direct.body).toBe(200);
+      expect(direct.json()).toMatchObject({ status: 'draft' });
+      // Creating a study published right away still requires a ready environment.
+      const createdPublished = await putExperiment(app, owner, experimentDraft(projectDraft({ status: 'published', customProjectEnvironmentId: environment.id })));
+      expect(createdPublished.statusCode).toBe(400);
+      expect(createdPublished.json().error.message).toMatch(/not ready/);
 
       fake.completeBuild([...fake.builds.values()].at(-1)!.buildId);
       await prisma.researchEnvironment.update({ where: { id: environment.id }, data: { refreshedAt: new Date(0) } });
@@ -191,7 +202,8 @@ describe('Python project experiments (contract P5)', () => {
         sample: { source: 'builtin', videos: 8, candidates: 8, interactions: 12 },
       });
       const call = fake.callsTo('POST', '/projects/validate')[0]!;
-      expect(call.body).toMatchObject({ imageTag: null, baseId: 'scientific-cpu-1', files: PROJECT });
+      // Contract C19: the validating researcher is the executor tenant.
+      expect(call.body).toMatchObject({ tenantId: user.id, imageTag: null, baseId: 'scientific-cpu-1', files: PROJECT });
       expect(call.body.dataset.videos).toHaveLength(8);
       expect(call.body.dataset.videos[0]).toMatchObject({ videoId: 'sample-video-1', position: 1, tags: ['science', 'physics', 'light'] });
       expect(call.body.request).toMatchObject({ participantId: 'validation-participant', algorithmId: 'project', limit: 8 });
@@ -253,7 +265,17 @@ describe('Python project experiments (contract P5)', () => {
     it('maps executor conditions and the compute budget', async () => {
       const user = await createTestUser({ accountType: 'researcher' });
       fake.overrides.validate = () => executorError(503, 'EXECUTOR_BUSY', 'busy', {}, { 'retry-after': '3' });
-      expect((await validate(user, { files: PROJECT, environmentId: '' })).json().error).toMatchObject({ code: 'EXECUTOR_BUSY' });
+      const busy = await validate(user, { files: PROJECT, environmentId: '' });
+      expect(busy.json().error).toMatchObject({ code: 'EXECUTOR_BUSY' });
+      expect(busy.headers['retry-after']).toBe('3');
+      fake.overrides.validate = () => executorError(503, 'RUNTIME_UNVERIFIED', 'The sandbox runtime has not proven its isolation', {}, { 'retry-after': '30' });
+      const unverified = await validate(user, { files: PROJECT, environmentId: '' });
+      expect(unverified.statusCode).toBe(503);
+      expect(unverified.headers['retry-after']).toBe('30');
+      expect(unverified.json().error).toMatchObject({ code: 'RUNTIME_UNVERIFIED', message: expect.stringMatching(/^Project validation was refused/) });
+      // Other 503 conditions (e.g. the base image still building) stay EXECUTOR_UNAVAILABLE.
+      fake.overrides.validate = () => executorError(503, 'BASE_NOT_READY', 'The sandbox base image is not ready yet.');
+      expect((await validate(user, { files: PROJECT, environmentId: '' })).json().error.code).toBe('EXECUTOR_UNAVAILABLE');
       fake.overrides.validate = () => executorError(504, 'TIMEOUT', 'validation exceeded 90 s');
       const timeout = await validate(user, { files: PROJECT, environmentId: '' });
       expect(timeout.statusCode).toBe(503);
@@ -270,7 +292,7 @@ describe('Python project experiments (contract P5)', () => {
 
   describe('participant ranking', () => {
     let draft: ExperimentDraft;
-    const participantId = 'p-project-001';
+    let participantId: string;
 
     beforeAll(async () => {
       fake = new FakeExecutor();
@@ -283,8 +305,13 @@ describe('Python project experiments (contract P5)', () => {
           createdAt: '2025-01-01T00:00:00.000Z', source: 'imported', metadata: '',
         }],
       }));
-      const assignment = await app.inject({ method: 'POST', url: `/api/v1/research/experiments/${draft.id}/assignment`, headers: participant.headers, payload: { participantId } });
+      const assignment = await app.inject({ method: 'POST', url: `/api/v1/research/experiments/${draft.id}/assignment`, headers: participant.headers, payload: {} });
       expect(assignment.json()).toMatchObject({ algorithmId: 'my-project', assignmentSource: 'single' });
+      participantId = assignment.json().participantId;
+    });
+
+    beforeEach(() => {
+      guards.resetParticipantRankingGuards();
     });
 
     const rank = () => app.inject({
@@ -304,13 +331,18 @@ describe('Python project experiments (contract P5)', () => {
       const response = await rank();
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json()).toEqual({
+        slateId: expect.any(String),
+        algorithmId: 'my-project',
         items: [{ videoId: 'video-3', score: 0.9 }, { videoId: 'video-2', score: 0.5 }],
         fallback: false,
         warnings: ['Unrecognized or duplicate recommendation IDs were removed.'],
       });
       const calls = fake.callsTo('POST', '/rank');
       expect(calls).toHaveLength(2);
-      expect(calls[0]!.body).toMatchObject({ experimentId: draft.id, imageTag: null, baseId: 'scientific-cpu-1', datasetVersion: `${draft.id}:${draft.syncVersion}` });
+      // Contract C19: the experiment owner is the executor tenant.
+      // datasetVersion = the experiment's data version: server-generated incarnation token + syncVersion.
+      const { dataEpoch } = await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id }, select: { dataEpoch: true } });
+      expect(calls[0]!.body).toMatchObject({ tenantId: owner.id, experimentId: draft.id, imageTag: null, baseId: 'scientific-cpu-1', datasetVersion: `${dataEpoch}:${draft.syncVersion}` });
       expect(calls[0]!.body.projectHash).toMatch(/^[0-9a-f]{64}$/);
       expect(calls[0]!.body).not.toHaveProperty('files');
       expect(calls[0]!.body).not.toHaveProperty('dataset');
@@ -329,7 +361,7 @@ describe('Python project experiments (contract P5)', () => {
 
       // A warm sandbox answers the first call.
       fake.overrides.rank = undefined;
-      fake.warm.add(`${draft.id}:${calls[0]!.body.projectHash}:base:${draft.id}:${draft.syncVersion}`);
+      fake.warm.add(`${draft.id}:${calls[0]!.body.projectHash}:base:${dataEpoch}:${draft.syncVersion}`);
       expect((await rank()).json()).toMatchObject({ fallback: false, items: [{ videoId: 'video-3' }, { videoId: 'video-2' }] });
       expect(fake.callsTo('POST', '/rank')).toHaveLength(3);
     });
@@ -338,6 +370,8 @@ describe('Python project experiments (contract P5)', () => {
       fake.overrides.rank = () => executorError(422, 'PROJECT_ERROR', 'ZeroDivisionError: division by zero in rank()', { stage: 'rank' });
       const response = await rank();
       expect(response.json()).toEqual({
+        slateId: expect.any(String),
+        algorithmId: 'my-project',
         items: [{ videoId: 'video-1' }, { videoId: 'video-2' }],
         fallback: true,
         warnings: ['Python ranking failed; the dataset order was used.'],
@@ -380,13 +414,20 @@ describe('Python project experiments (contract P5)', () => {
       expect((await rank()).json()).toMatchObject({ fallback: true, warnings: ['Python ranking was unavailable; the dataset order was used.'] });
       expect((await ownerEvents(draft.id))[0]).toMatchObject({ outcome: 'fallback', reason: 'unavailable' });
 
+      // An unverified runtime is an outage for participants; the owner's event says which.
+      fake.overrides.rank = () => executorError(503, 'RUNTIME_UNVERIFIED', 'canary pending', {}, { 'retry-after': '30' });
+      expect((await rank()).json()).toMatchObject({ fallback: true, warnings: ['Python ranking was unavailable; the dataset order was used.'] });
+      const unverified = (await ownerEvents(draft.id))[0]!;
+      expect(unverified).toMatchObject({ outcome: 'fallback', reason: 'unavailable' });
+      expect(JSON.parse(unverified.warnings)[0]).toMatch(/has not verified its runtime isolation/);
+
       fake.overrides.rank = () => { throw new TypeError('connection refused'); };
       expect((await rank()).json()).toMatchObject({ fallback: true });
       expect(JSON.parse((await ownerEvents(draft.id))[0]!.warnings)[0]).toMatch(/could not be reached/);
 
       // The project excluded every candidate: an empty (valid) result.
       fake.overrides.rank = () => ({ ranking: [], warm: true, durationMs: 1, cpuMs: 1 });
-      expect((await rank()).json()).toEqual({ items: [], fallback: false, warnings: [] });
+      expect((await rank()).json()).toMatchObject({ items: [], fallback: false, warnings: [] });
       // Only unknown ids: unusable.
       fake.overrides.rank = () => ({ ranking: [{ videoId: 'zzz', score: 1 }], warm: true, durationMs: 1, cpuMs: 1 });
       expect((await rank()).json()).toMatchObject({ fallback: true, warnings: ['Python ranking returned an unusable result; the dataset order was used.'] });
@@ -465,7 +506,8 @@ describe('Python project experiments (contract P5)', () => {
       expect(await runState(draft.id)).toMatchObject({ syntheticRunStatus: 'completed', syntheticRunError: '' });
       const calls = fake.callsTo('POST', '/rank');
       expect(calls.length).toBeGreaterThanOrEqual(2);
-      expect(calls[0]!.body).toMatchObject({ experimentId: draft.id, datasetVersion: `${draft.id}:${draft.syncVersion}`, request: { participantId: 'synthetic-persona-1-run-1', algorithmId: 'my-project' } });
+      const { dataEpoch } = await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id }, select: { dataEpoch: true } });
+      expect(calls[0]!.body).toMatchObject({ experimentId: draft.id, datasetVersion: `${dataEpoch}:${draft.syncVersion}`, request: { participantId: 'synthetic-persona-1-run-1', algorithmId: 'my-project' } });
       expect(calls[1]!.body.files).toEqual(PROJECT);
       const [event] = await ownerEvents(draft.id);
       expect(event).toMatchObject({ outcome: 'python', reason: '', source: 'synthetic', algorithmId: 'my-project' });

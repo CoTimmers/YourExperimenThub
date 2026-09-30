@@ -15,6 +15,8 @@ import ToggleOption from './ToggleOption.tsx'
 import { QUESTION_TYPES } from './options.ts'
 
 interface ParticipantFlowStepProps {
+  /** Data collection started: the warm-up videos (part of the video list) can no longer change (contract C14). */
+  structureLocked: boolean
   experimentPurpose: ExperimentPurpose
   datasetMode: DatasetMode
   participantMode: ParticipantMode
@@ -32,6 +34,12 @@ interface ParticipantFlowStepProps {
   setRecommendationLimit: Dispatch<SetStateAction<number>>
   shareData: boolean
   setShareData: Dispatch<SetStateAction<boolean>>
+  /**
+   * When the sharing choice takes effect (it is a PATCH, never part of a save):
+   * `onPublish` (new or draft study: applied when it is published), `published`
+   * (applied with the next save), `archived` (cannot change).
+   */
+  shareDataTiming: 'onPublish' | 'published' | 'archived'
   feedbackTypes: FeedbackType[]
   toggleFeedback: (id: FeedbackType, checked: boolean) => void
   endFormEnabled: boolean
@@ -60,6 +68,7 @@ export default function ParticipantFlowStep({
   setRecommendationLimit,
   shareData,
   setShareData,
+  shareDataTiming,
   feedbackTypes,
   toggleFeedback,
   endFormEnabled,
@@ -68,11 +77,12 @@ export default function ParticipantFlowStep({
   setQuestions,
   updateQuestion,
   removeQuestion,
+  structureLocked,
 }: ParticipantFlowStepProps) {
   return (
     <>
       {experimentPurpose === 'recommender' && (
-      <section className="builder-section">
+      <fieldset className="builder-lock builder-section" disabled={structureLocked}>
         <div className="builder-section__label">Step 5 of 6</div>
         <h2>Mandatory warmup phase</h2>
         <p>Collect initial preferences before the recommender starts. Participants see these videos in the entered order.</p>
@@ -117,7 +127,7 @@ export default function ParticipantFlowStep({
             </div>
           </div>
         )}
-      </section>
+      </fieldset>
       )}
 
       <section className="builder-section">
@@ -129,7 +139,7 @@ export default function ParticipantFlowStep({
         </p>
         <div className="builder-grid">
           {(experimentPurpose === 'recommender' || trainingVideoSelection === 'random') ? (
-          <div className="field">
+          <fieldset className="builder-lock field" disabled={structureLocked} aria-describedby={structureLocked ? 'builder-lock-reason' : undefined} style={{ border: 0, padding: 0, margin: 0 }}>
             <label htmlFor="depth">
               {experimentPurpose === 'training' ? 'Videos per participant' : 'Recommended videos per participant'}
             </label>
@@ -142,7 +152,7 @@ export default function ParticipantFlowStep({
               value={interactionDepth}
               onChange={(e) => setInteractionDepth(Number(e.currentTarget.value))}
             />
-          </div>
+          </fieldset>
           ) : (
             <div className="field">
               <label htmlFor="predefined-video-total">Videos per participant</label>
@@ -168,11 +178,16 @@ export default function ParticipantFlowStep({
           <ToggleOption
             checked={shareData}
             onChange={setShareData}
+            disabled={shareDataTiming === 'archived'}
             title="Share data after completion"
-            hint="Publish anonymized interaction logs and feedback for reuse."
+            hint={shareDataTiming === 'onPublish'
+              ? 'Publish anonymized interaction logs and feedback for reuse. Applied when you publish the study (the choice of a saved draft is kept in this browser until then): a draft is never shared.'
+              : shareDataTiming === 'published'
+                ? 'Publish anonymized interaction logs and feedback for reuse. Applied when you save your changes.'
+                : 'This study is archived: unarchive it from the dashboard to change sharing.'}
           />
         </div>
-        <div className="builder-grid" style={{ marginTop: 12 }}>
+        <fieldset className="builder-lock builder-grid" disabled={structureLocked} aria-describedby={structureLocked ? 'builder-lock-reason' : undefined} style={{ marginTop: 12, border: 0, padding: 0 }}>
           {FEEDBACK_OPTIONS.map((option) => (
             <ToggleOption
               key={option.id}
@@ -182,14 +197,18 @@ export default function ParticipantFlowStep({
               hint={option.id === 'implicit' ? 'Records watch time and repeated plays.' : 'Collected in the participant interface.'}
             />
           ))}
-        </div>
+        </fieldset>
       </section>
 
       <section className="builder-section">
         <h2>End feedback form</h2>
         <p>Add questions that appear after the participant reaches the configured interaction depth.</p>
+        {structureLocked && (
+          <p className="muted">The questionnaire structure is locked (data collection started): only the wording of the questions can change.</p>
+        )}
         <ToggleOption
           checked={endFormEnabled}
+          disabled={structureLocked}
           onChange={setEndFormEnabled}
           title="Show final questionnaire"
           hint="Ask participants about perceived relevance, diversity, trust, or effort."
@@ -209,19 +228,20 @@ export default function ParticipantFlowStep({
                 <select
                   className="input"
                   value={question.type}
+                  disabled={structureLocked}
                   aria-label="Question type"
                   onChange={(e) => updateQuestion(question.id, { type: e.currentTarget.value as QuestionType })}
                 >
                   {QUESTION_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
                 </select>
-                <button type="button" className="icon-btn" aria-label="Remove question" onClick={() => removeQuestion(question.id)}>
+                <button type="button" className="icon-btn" aria-label="Remove question" disabled={structureLocked} onClick={() => removeQuestion(question.id)}>
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                     <path d="M6 6l12 12M18 6 6 18" strokeLinecap="round" />
                   </svg>
                 </button>
               </div>
             ))}
-            <button type="button" className="btn" onClick={() => setQuestions((items) => [...items, { id: createId(), text: '', type: 'text' }])}>
+            <button type="button" className="btn" disabled={structureLocked} onClick={() => setQuestions((items) => [...items, { id: createId(), text: '', type: 'text' }])}>
               Add question
             </button>
           </div>

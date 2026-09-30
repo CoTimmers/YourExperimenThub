@@ -8,6 +8,7 @@ import {
   executorRouteError,
   markEnvironmentImageMissing,
   markEnvironmentUsed,
+  assertExecutorRuntimeAcceptable,
   requirePythonProjects,
 } from './environments.js';
 import {
@@ -149,6 +150,7 @@ export default async function projectRoutes(app: FastifyInstance) {
     async (req) => {
       requireResearcher(req);
       requirePythonProjects();
+      await assertExecutorRuntimeAcceptable();
       const ownerId = req.user!.id;
       const body = ValidateProjectSchema.parse(req.body);
 
@@ -176,6 +178,7 @@ export default async function projectRoutes(app: FastifyInstance) {
       let result;
       try {
         result = await validateExecutorProject({
+          tenantId: ownerId,
           imageTag: target.imageTag,
           baseId: target.baseId,
           files: body.files,

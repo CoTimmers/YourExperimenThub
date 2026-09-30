@@ -620,7 +620,15 @@ async function main(): Promise<void> {
   }
 
   // ---- Insert (parents before children) ------------------------------------
-  await prisma.user.createMany({ data: users });
+  // storageUsedBytes = the bytes of each owner's videos, as an upload would
+  // have accounted them (the platform-wide media cap sums this column).
+  const storageByOwner = new Map<string, bigint>();
+  for (const video of videos) {
+    storageByOwner.set(video.ownerId, (storageByOwner.get(video.ownerId) ?? 0n) + BigInt(video.fileSize));
+  }
+  await prisma.user.createMany({
+    data: users.map((user) => ({ ...user, storageUsedBytes: storageByOwner.get(user.id) ?? 0n })),
+  });
   await prisma.video.createMany({ data: videos });
   await prisma.comment.createMany({ data: topLevel });
   await prisma.comment.createMany({ data: replies });

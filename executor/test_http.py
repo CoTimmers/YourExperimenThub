@@ -149,7 +149,7 @@ class RouteFlowTests(HttpTestCase):
 
     def test_validate_route(self) -> None:
         status, body, _ = self.call("POST", "/projects/validate", body={
-            "imageTag": None, "baseId": "scientific-cpu-1", "files": PROJECT, "dataset": dataset(),
+            "tenantId": "tenant-1", "imageTag": None, "baseId": "scientific-cpu-1", "files": PROJECT, "dataset": dataset(),
             "request": rank_body()["request"],
         })
         self.assertEqual(status, 200, body)
@@ -157,7 +157,7 @@ class RouteFlowTests(HttpTestCase):
         self.assertEqual(set(body), {"valid", "output", "durationMs", "cpuMs", "ranking"})
 
     def test_environment_routes(self) -> None:
-        status, body, _ = self.call("POST", "/environments", body={"baseId": "scientific-cpu-1", "requirements": "tinypkg==0.1.0\n"})
+        status, body, _ = self.call("POST", "/environments", body={"tenantId": "tenant-1", "baseId": "scientific-cpu-1", "requirements": "tinypkg==0.1.0\n"})
         self.assertEqual((status, body["status"]), (202, "building"))
         build_id, tag = body["buildId"], body["imageTag"]
         for _ in range(200):
@@ -170,7 +170,7 @@ class RouteFlowTests(HttpTestCase):
         self.assertEqual(body["packages"], [{"name": "TinyPkg", "version": "0.1.0"}])
         status, body, _ = self.call("GET", f"/environments/images/{tag}")
         self.assertEqual((status, body["imageTag"]), (200, tag))
-        status, body, _ = self.call("POST", "/environments", body={"baseId": "scientific-cpu-1", "requirements": "tinypkg==0.1.0"})
+        status, body, _ = self.call("POST", "/environments", body={"tenantId": "tenant-1", "baseId": "scientific-cpu-1", "requirements": "tinypkg==0.1.0"})
         self.assertEqual((status, body["status"]), (200, "ready"))
         status, body, _ = self.call("GET", "/readyz")
         self.assertGreater(body["envBytes"], 0)
@@ -180,7 +180,7 @@ class RouteFlowTests(HttpTestCase):
         self.assertEqual(self.call("GET", "/environments/builds/" + "0" * 32)[1]["error"]["code"], "BUILD_NOT_FOUND")
         self.assertEqual(self.call("GET", "/environments/builds/zzz")[0], 400)
         self.assertEqual(self.call("DELETE", "/environments/images/alpine:latest")[0], 400)
-        status, body, _ = self.call("POST", "/environments", body={"baseId": "scientific-cpu-1", "requirements": "nvidia-cudnn-cu12==9"})
+        status, body, _ = self.call("POST", "/environments", body={"tenantId": "tenant-1", "baseId": "scientific-cpu-1", "requirements": "nvidia-cudnn-cu12==9"})
         self.assertEqual((status, body["error"]["code"]), (400, "VALIDATION"))
         self.assertIn("CPU only", body["error"]["message"])
 

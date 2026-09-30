@@ -1,12 +1,15 @@
-import type { PublishedAlgorithmDetail } from '../../api/types.ts'
+import type { PublishedAlgorithmSnapshot } from '../../api/types.ts'
 import {
   EXPERIMENT_LIMITS,
   FEEDBACK_TYPES,
   QUESTION_TYPES,
   SYNTHETIC_RUN_STATUSES,
+  isCustomAlgorithmMode,
+  isDatasetMode,
   isExperimentStatus,
+  isParticipantLanguage,
+  isVideoFormat,
   type ExperimentPurpose,
-  type ExperimentStatus,
   type FeedbackType,
   type ParticipantMode,
 } from '../experimentContract.ts'
@@ -27,38 +30,35 @@ export function parseExperiments(raw: string | null): ExperimentDraft[] | null {
 
 /**
  * Structural check applied to every experiment parsed from storage or the
- * server before normalisation fills defaults. Wrong shapes are dropped rather
- * than cast.
+ * server before normalisation. Every server payload (owner, summary,
+ * participant, shared) carries the status enum, the Python-project fields and
+ * the participant language; anything else is dropped rather than cast.
+ * The raw import fields are optional: summaries leave them out.
  */
 export function isExperimentDraft(value: unknown): value is ExperimentDraft {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Record<string, unknown>
   const nonEmptyString = (field: string) => typeof candidate[field] === 'string' && (candidate[field] as string).length > 0
-  if (!nonEmptyString('id') || !nonEmptyString('code') || !nonEmptyString('name')) return false
+  if (!nonEmptyString('id') || !nonEmptyString('name')) return false
+  // Shared datasets never carry the study code (a participant credential): '' there.
+  if (typeof candidate.code !== 'string') return false
   if (!nonEmptyString('createdAt') || !nonEmptyString('updatedAt')) return false
-  if (typeof candidate.status !== 'string') return false
-  if (candidate.datasetMode !== 'existing' && candidate.datasetMode !== 'videoIds' && candidate.datasetMode !== 'interactions') return false
-  if (candidate.videoFormat !== 'long' && candidate.videoFormat !== 'short') return false
+  if (!isExperimentStatus(candidate.status)) return false
+  if (!isDatasetMode(candidate.datasetMode)) return false
+  if (!isVideoFormat(candidate.videoFormat)) return false
   for (const field of ['videoIds', 'interactions', 'metadata', 'userIds'] as const) {
     if (candidate[field] !== undefined && typeof candidate[field] !== 'string') return false
   }
   for (const field of ['algorithms', 'feedbackTypes', 'questions', 'publishedAlgorithms', 'participantEmails', 'syntheticPersonas'] as const) {
-    if (candidate[field] !== undefined && !Array.isArray(candidate[field])) return false
+    if (!Array.isArray(candidate[field])) return false
   }
-  if (
-    candidate.customProjectFiles !== undefined
-    && (typeof candidate.customProjectFiles !== 'object' || candidate.customProjectFiles === null || Array.isArray(candidate.customProjectFiles))
-  ) {
+  if (!isCustomAlgorithmMode(candidate.customAlgorithmMode)) return false
+  if (typeof candidate.customProjectFiles !== 'object' || candidate.customProjectFiles === null || Array.isArray(candidate.customProjectFiles)) {
     return false
   }
+  if (typeof candidate.customProjectEnvironmentId !== 'string') return false
+  if (!isParticipantLanguage(candidate.participantLanguage)) return false
   return true
-}
-
-/** Legacy local statuses that the server never had are folded into the closest live value. */
-function normalizeExperimentStatus(value: unknown): ExperimentStatus {
-  if (isExperimentStatus(value)) return value
-  if (value === 'paused' || value === 'completed') return 'archived'
-  return 'draft'
 }
 
 export function normalizeSyncVersion(value: unknown): number {
@@ -93,11 +93,9 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
     endFormEnabled: Boolean(experiment.endFormEnabled),
     questionCount: questions.length,
   })
-  const participantMode: ParticipantMode = experiment.participantMode === 'emailInvites'
-    ? 'emailInvites'
-    : experiment.participantMode === 'synthetic' || experiment.syntheticUsers
-      ? 'synthetic'
-      : 'openCode'
+  const participantMode: ParticipantMode = experiment.participantMode === 'emailInvites' || experiment.participantMode === 'synthetic'
+    ? experiment.participantMode
+    : 'openCode'
   const syntheticPersonas = Array.isArray(experiment.syntheticPersonas)
     ? experiment.syntheticPersonas
         .filter((persona) => persona && typeof persona === 'object')
@@ -108,30 +106,26 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
           runCount: Math.max(1, Math.min(100, Number(persona.runCount) || 1)),
         }))
     : []
+  // Catalog snapshots exactly as the server's strict schema stores them.
   const publishedAlgorithms = Array.isArray(experiment.publishedAlgorithms)
-    ? experiment.publishedAlgorithms.flatMap((algorithm) => {
+    ? experiment.publishedAlgorithms.flatMap((algorithm): PublishedAlgorithmSnapshot[] => {
         if (!algorithm || typeof algorithm !== 'object') return []
-        const candidate = algorithm as Partial<PublishedAlgorithmDetail>
-        if (typeof candidate.id !== 'string' || typeof candidate.name !== 'string') return []
+        const candidate = algorithm as Partial<PublishedAlgorithmSnapshot>
+        if (typeof candidate.publicationId !== 'string' || !candidate.publicationId || typeof candidate.name !== 'string') return []
         return [{
-          id: candidate.id,
+          publicationId: candidate.publicationId,
           name: candidate.name,
+          version: Math.max(1, Math.trunc(Number(candidate.version)) || 1),
+          authorDisplayName: typeof candidate.authorDisplayName === 'string' ? candidate.authorDisplayName : '',
           description: typeof candidate.description === 'string' ? candidate.description : '',
-          version: Math.max(1, Number(candidate.version) || 1),
-          authorDisplayName: typeof candidate.authorDisplayName === 'string' ? candidate.authorDisplayName : 'Unknown researcher',
-          isOwner: candidate.isOwner === true,
-          ownedByMe: candidate.ownedByMe === true || candidate.isOwner === true,
-          contractVersion: 'candidate-context-v1' as const,
           source: typeof candidate.source === 'string' ? candidate.source : '',
+          contractVersion: 'candidate-context-v1',
           checksum: typeof candidate.checksum === 'string' ? candidate.checksum : '',
-          createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : '',
-          updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : '',
         }]
       })
     : []
   return {
     ...experiment,
-    status: normalizeExperimentStatus(experiment.status),
     videoFormat,
     experimentPurpose,
     trainingVideoSelection: experiment.trainingVideoSelection === 'predefined' ? 'predefined' : 'random',
@@ -147,13 +141,11 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
     participantEmails: Array.isArray(experiment.participantEmails)
       ? experiment.participantEmails.filter((email): email is string => typeof email === 'string')
       : [],
-    syntheticUsers: participantMode === 'synthetic',
     syntheticPersonas,
     syntheticSystemPrompt: experiment.syntheticSystemPrompt || promptDefaults.system,
     syntheticChoicePrompt: experiment.syntheticChoicePrompt || promptDefaults.choice,
     syntheticDecisionPrompt: experiment.syntheticDecisionPrompt || promptDefaults.feedback,
     syntheticQuestionnairePrompt: experiment.syntheticQuestionnairePrompt || promptDefaults.questionnaire,
-    syntheticPromptVersion: Math.max(1, Number(experiment.syntheticPromptVersion) || 1),
     syntheticRunStatus: (SYNTHETIC_RUN_STATUSES as readonly string[]).includes(experiment.syntheticRunStatus ?? '')
       ? experiment.syntheticRunStatus
       : 'idle',
@@ -167,10 +159,9 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
     questions,
     customAlgorithmName: experiment.customAlgorithmName ?? '',
     customAlgorithmCode: experiment.customAlgorithmCode ?? '',
-    // Contract P5 defaults: older payloads and participant/public payloads omit these.
-    customAlgorithmMode: experiment.customAlgorithmMode === 'project' ? 'project' : 'function',
+    // Participant and shared payloads carry `{}` / `''` here (contract P5); the
+    // files are re-checked against the P1 path and size rules.
     customProjectFiles: normalizeProjectFiles(experiment.customProjectFiles),
-    customProjectEnvironmentId: typeof experiment.customProjectEnvironmentId === 'string' ? experiment.customProjectEnvironmentId : '',
     preFilterMethods,
     postFilterMethods,
     customPreFilterName: experiment.customPreFilterName ?? '',

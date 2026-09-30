@@ -7,10 +7,14 @@ import type { ResearcherSignupMode } from '../api/types.ts'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import type { AccountType } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
+import { isParticipantHandle } from '../lib/accounts.ts'
+import { participantAuthErrorMessage } from '../lib/authErrors.ts'
+import { languageFromSearch, participantStrings, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
+import { redirectTarget } from '../lib/safeRedirect.ts'
+import { AUTH_LIMITS } from '../lib/authLimits.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const HANDLE_RE = /^[a-zA-Z0-9_]{3,30}$/
-const isLocalPath = (value: unknown): value is string => typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
 
 function BrandMark() {
   return <BrandWordmark large />
@@ -39,7 +43,6 @@ function EyeIcon({ open }: { open: boolean }) {
 interface FieldErrors {
   email?: string
   handle?: string
-  participantId?: string
   displayName?: string
   password?: string
   signupCode?: string
@@ -49,17 +52,15 @@ export default function RegisterPage() {
   const { user, ready, register } = useAuth()
   const location = useLocation()
   const [searchParams] = useSearchParams()
+  // Reached from a study link: the participant texts speak the study's language (`?lang=`).
+  const studyLanguage = languageFromSearch(location.search)
+  const studyStrings = studyLanguage ? participantStrings(studyLanguage) : null
+  useStudyLanguage(studyLanguage)
 
-  const from = (location.state as { from?: unknown } | null)?.from
   const roleFromState = (location.state as { role?: unknown } | null)?.role
-  const fromQuery = searchParams.get('from')
   const roleQuery = searchParams.get('role')
-  const cleanFrom =
-    isLocalPath(from)
-      ? from
-      : isLocalPath(fromQuery)
-        ? fromQuery
-        : '/'
+  // Only same-origin local paths are followed (lib/safeRedirect.ts).
+  const cleanFrom = redirectTarget(location.state, location.search)
   const initialRole: AccountType =
     roleFromState === 'researcher' || roleFromState === 'participant'
       ? roleFromState
@@ -77,7 +78,6 @@ export default function RegisterPage() {
   const codeInputRef = useRef<HTMLInputElement | null>(null)
   const [email, setEmail] = useState('')
   const [handle, setHandle] = useState('')
-  const [participantId, setParticipantId] = useState('')
   const [contactAgain, setContactAgain] = useState(false)
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
@@ -100,6 +100,8 @@ export default function RegisterPage() {
   // A closed server cannot register researchers: a researcher preselection falls back to participant.
   const accountType: AccountType = researcherClosed && chosenType === 'researcher' ? 'participant' : chosenType
   const needsCode = accountType === 'researcher' && signupMode === 'code'
+  // Researcher-only fields and messages stay in English; everything a participant reads follows the study.
+  const t = accountType === 'participant' ? studyStrings : null
   const dest = cleanFrom !== '/'
     ? cleanFrom
     : accountType === 'participant'
@@ -111,26 +113,21 @@ export default function RegisterPage() {
   // Already signed in (or registration just succeeded): move along.
   if (ready && user) return <Navigate to={dest} replace />
 
-  const cleanParticipantId = participantId.trim()
-  const generatedHandle = cleanParticipantId
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 30)
-  const cleanHandle = accountType === 'participant' ? generatedHandle : handle.trim().replace(/^@/, '')
-  const cleanDisplayName = accountType === 'participant' ? displayName.trim() || cleanParticipantId : displayName.trim()
+  const cleanHandle = handle.trim().replace(/^@/, '').toLowerCase()
+  const cleanDisplayName = displayName.trim()
   const cleanSignupCode = signupCode.trim()
 
   function validate(): boolean {
     const errs: FieldErrors = {}
-    if (!EMAIL_RE.test(email.trim())) errs.email = 'Enter a valid email address.'
-    if (accountType === 'participant' && cleanParticipantId.length < 3) errs.participantId = 'Enter your participant ID.'
-    if (!HANDLE_RE.test(cleanHandle))
-      errs.handle = 'Handle must be 3-30 characters: letters, numbers or underscores.'
-    if (!cleanDisplayName) errs.displayName = 'Enter a username or display name.'
-    else if (cleanDisplayName.length > 50) errs.displayName = 'Display name must be 50 characters or fewer.'
-    if (password.length < 8) errs.password = 'Password must be at least 8 characters.'
-    if (needsCode && !cleanSignupCode) errs.signupCode = 'Enter the researcher access code.'
+    if (!EMAIL_RE.test(email.trim())) errs.email = t?.auth.invalidEmail ?? 'Enter a valid email address.'
+    if (accountType === 'researcher') {
+      if (!HANDLE_RE.test(cleanHandle)) errs.handle = 'Handle must be 3-30 characters: letters, numbers or underscores.'
+      else if (isParticipantHandle(cleanHandle)) errs.handle = 'Handles starting with "participant_" are reserved.'
+      if (!cleanDisplayName) errs.displayName = 'Enter a display name.'
+      else if (cleanDisplayName.length > AUTH_LIMITS.displayNameMaxLength) errs.displayName = `Display name must be ${AUTH_LIMITS.displayNameMaxLength} characters or fewer.`
+      if (needsCode && !cleanSignupCode) errs.signupCode = 'Enter the researcher access code.'
+    }
+    if (password.length < AUTH_LIMITS.passwordMinLength) errs.password = t?.auth.passwordTooShort ?? 'Password must be at least 8 characters.'
     setFieldErrors(errs)
     return Object.keys(errs).length === 0
   }
@@ -142,21 +139,27 @@ export default function RegisterPage() {
     if (!validate()) return
     setSubmitting(true)
     try {
+      // Participants register with credentials only: the server names the
+      // account, so a study identifier never becomes a public name (contract C12).
       await register(
-        {
-          email: email.trim(),
-          password,
-          handle: cleanHandle,
-          displayName: cleanDisplayName,
-          accountType,
-          researcherSignupCode: needsCode ? cleanSignupCode : undefined,
-        },
-        { accountType, participantId: cleanParticipantId || undefined, contactAgain },
+        accountType === 'participant'
+          ? { accountType, email: email.trim(), password }
+          : {
+              accountType,
+              email: email.trim(),
+              password,
+              handle: cleanHandle,
+              displayName: cleanDisplayName,
+              ...(needsCode ? { researcherSignupCode: cleanSignupCode } : {}),
+            },
+        accountType === 'participant' ? { accountType, contactAgain } : { accountType },
       )
       // AuthContext now has the user — the <Navigate> above takes over.
     } catch (err) {
       // e.g. 409 CONFLICT: "Email or handle already taken"; 403 FORBIDDEN: researcher signup closed / bad code
-      setApiError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+      setApiError(t
+        ? participantAuthErrorMessage(err, t, 'register')
+        : err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
       setSubmitting(false)
       if (err instanceof ApiError && err.status === 403 && needsCode) {
         setCodeRejected(true)
@@ -179,8 +182,8 @@ export default function RegisterPage() {
           }}
         >
           <BrandMark />
-          <h1 style={{ fontSize: 22, fontWeight: 500 }}>Create your account</h1>
-          <p className="muted">Choose the account type that matches how you will use the platform.</p>
+          <h1 style={{ fontSize: 22, fontWeight: 500 }}>{studyStrings?.auth.registerTitle ?? 'Create your account'}</h1>
+          <p className="muted">{studyStrings?.auth.registerSubtitle ?? 'Choose the account type that matches how you will use the platform.'}</p>
         </div>
 
         {apiError && (
@@ -201,7 +204,7 @@ export default function RegisterPage() {
 
         <form onSubmit={onSubmit} noValidate>
           <fieldset className="field" style={{ border: 0, padding: 0 }}>
-            <legend>Account type</legend>
+            <legend>{studyStrings?.auth.accountType ?? 'Account type'}</legend>
             <div className="chip-row" style={{ marginBottom: 0 }}>
               <button
                 type="button"
@@ -211,7 +214,7 @@ export default function RegisterPage() {
                 onClick={() => setChosenType('researcher')}
                 disabled={submitting || researcherClosed}
               >
-                Researcher
+                {studyStrings?.auth.researcher ?? 'Researcher'}
               </button>
               <button
                 type="button"
@@ -220,7 +223,7 @@ export default function RegisterPage() {
                 onClick={() => setChosenType('participant')}
                 disabled={submitting}
               >
-                Participant
+                {studyStrings?.auth.participant ?? 'Participant'}
               </button>
             </div>
             {researcherClosed && (
@@ -232,13 +235,14 @@ export default function RegisterPage() {
           </fieldset>
 
           <div className="field">
-            <label htmlFor="reg-email">Email</label>
+            <label htmlFor="reg-email">{studyStrings?.auth.email ?? 'Email'}</label>
             <input
               id="reg-email"
               className="input"
               type="email"
               autoComplete="email"
               autoFocus
+              maxLength={AUTH_LIMITS.emailMaxLength}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={submitting}
@@ -250,21 +254,9 @@ export default function RegisterPage() {
 
           {accountType === 'participant' ? (
             <>
-              <div className="field">
-                <label htmlFor="reg-participant">Participant ID</label>
-                <input
-                  id="reg-participant"
-                  className="input"
-                  type="text"
-                  autoComplete="username"
-                  placeholder="Prolific ID or study participant ID"
-                  value={participantId}
-                  onChange={(e) => setParticipantId(e.target.value)}
-                  disabled={submitting}
-                />
-                {fieldErrors.participantId && <div className="form-error">{fieldErrors.participantId}</div>}
-                {fieldErrors.handle && <div className="form-error">{fieldErrors.handle}</div>}
-              </div>
+              <p className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
+                {t?.auth.participantNote ?? 'Participant accounts need only an email address and a password. If a study gave you a participant or recruitment ID (for example a Prolific ID), the study link passes it on, or the study asks for it.'}
+              </p>
               <label style={{ display: 'flex', gap: 8, alignItems: 'center', color: 'var(--text-2)', marginBottom: 16 }}>
                 <input
                   type="checkbox"
@@ -273,7 +265,7 @@ export default function RegisterPage() {
                   disabled={submitting}
                   style={{ accentColor: 'var(--accent)' }}
                 />
-                I can be contacted again for similar experiments
+                {t?.auth.contactAgain ?? 'I can be contacted again for similar experiments'}
               </label>
             </>
           ) : (
@@ -294,6 +286,8 @@ export default function RegisterPage() {
                     autoComplete="username"
                     placeholder="your_lab"
                     style={{ paddingLeft: 28 }}
+                    /* One more than the handle limit: a typed leading "@" is dropped. */
+                    maxLength={AUTH_LIMITS.handleMaxLength + 1}
                     value={handle}
                     onChange={(e) => setHandle(e.target.value)}
                     disabled={submitting}
@@ -311,6 +305,7 @@ export default function RegisterPage() {
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
+                    maxLength={AUTH_LIMITS.researcherSignupCodeMaxLength}
                     value={signupCode}
                     onChange={(e) => {
                       setSignupCode(e.target.value)
@@ -332,23 +327,25 @@ export default function RegisterPage() {
             </>
           )}
 
-          <div className="field">
-            <label htmlFor="reg-name">{accountType === 'participant' ? 'Username' : 'Display name'}</label>
-            <input
-              id="reg-name"
-              className="input"
-              type="text"
-              autoComplete="name"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              disabled={submitting}
-              placeholder={accountType === 'participant' ? 'Optional public username' : ''}
-            />
-            {fieldErrors.displayName && <div className="form-error">{fieldErrors.displayName}</div>}
-          </div>
+          {accountType === 'researcher' && (
+            <div className="field">
+              <label htmlFor="reg-name">Display name</label>
+              <input
+                id="reg-name"
+                className="input"
+                type="text"
+                autoComplete="name"
+                maxLength={AUTH_LIMITS.displayNameMaxLength}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                disabled={submitting}
+              />
+              {fieldErrors.displayName && <div className="form-error">{fieldErrors.displayName}</div>}
+            </div>
+          )}
 
           <div className="field">
-            <label htmlFor="reg-password">Password</label>
+            <label htmlFor="reg-password">{studyStrings?.auth.password ?? 'Password'}</label>
             <div style={{ position: 'relative' }}>
               <input
                 id="reg-password"
@@ -356,6 +353,7 @@ export default function RegisterPage() {
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="new-password"
                 style={{ paddingRight: 44 }}
+                maxLength={AUTH_LIMITS.passwordMaxLength}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={submitting}
@@ -364,7 +362,7 @@ export default function RegisterPage() {
                 type="button"
                 className="icon-btn"
                 onClick={() => setShowPassword((s) => !s)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-label={showPassword ? studyStrings?.auth.hidePassword ?? 'Hide password' : studyStrings?.auth.showPassword ?? 'Show password'}
                 style={{ position: 'absolute', right: 2, top: 2, width: 36, height: 36 }}
               >
                 <EyeIcon open={showPassword} />
@@ -379,18 +377,18 @@ export default function RegisterPage() {
             disabled={submitting || (accountType === 'researcher' && signupMode === null)}
             style={{ width: '100%', marginTop: 8 }}
           >
-            {submitting ? 'Creating account…' : 'Create account'}
+            {submitting ? t?.auth.creatingAccount ?? 'Creating account…' : t?.auth.createAccountButton ?? 'Create account'}
           </button>
         </form>
 
         <p className="muted" style={{ marginTop: 20, textAlign: 'center' }}>
-          Already have an account?{' '}
+          {studyStrings?.auth.haveAccount ?? 'Already have an account?'}{' '}
           <Link
-            to={`/login?role=${accountType}&from=${encodeURIComponent(dest)}`}
+            to={withLanguageParam(`/login?role=${accountType}&from=${encodeURIComponent(dest)}`, studyLanguage)}
             state={{ from: dest, role: accountType }}
             style={{ color: 'var(--link)' }}
           >
-            Sign in
+            {studyStrings?.auth.signIn ?? 'Sign in'}
           </Link>
         </p>
       </div>

@@ -80,8 +80,12 @@ export default function RoleLandingPage() {
             >
               Join an experiment
             </Link>
-            <Link to="/datasets" className="btn btn-ghost">
-              Public available datasets
+            <Link
+              to={user ? '/datasets' : '/login?role=researcher&from=/datasets'}
+              state={!user ? { from: '/datasets', role: 'researcher' } : undefined}
+              className="btn btn-ghost"
+            >
+              Shared research datasets
             </Link>
           </div>
           <div className="role-metrics" aria-label="Platform capabilities">

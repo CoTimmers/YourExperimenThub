@@ -4,9 +4,10 @@ import path from 'node:path';
 import { Prisma, type VideoReactionType } from '@prisma/client';
 import { z } from 'zod';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
+import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
 import { config } from '../../config.js';
-import { AppError, badRequest, forbidden, notFound, payloadTooLarge } from '../../lib/errors.js';
+import { AppError, badRequest, forbidden, notFound, payloadTooLarge, storageFull } from '../../lib/errors.js';
 import {
   clampLimit,
   cursorDate,
@@ -23,7 +24,15 @@ import { generateThumbnail, probeDurationSec } from '../../lib/ffmpeg.js';
 import { CARD_OWNER_SELECT, FULL_OWNER_SELECT, isVisibleTo, loadVisibleVideo } from '../../lib/videos.js';
 import { toVideoCard, toVideoFull, toVideoStudio, type Reaction } from './serialize.js';
 import { containsNul, NUL_MESSAGE } from '../../plugins/nul-guard.js';
-import { MAX_SEARCH_OFFSET, searchVideos } from './search.js';
+import {
+  MAX_SEARCH_OFFSET,
+  SEARCH_MIN_LENGTH,
+  SEARCH_TERMS_TOO_SHORT,
+  SEARCH_TERMS_TOO_SHORT_MESSAGE,
+  hasTrigramWord,
+  searchVideos,
+} from './search.js';
+import { viewCounts } from './view-counts.js';
 import {
   loadRecommendationProfile,
   orderCandidatesByRank,
@@ -46,7 +55,9 @@ const FeedQuerySchema = ListQuerySchema.extend({
 });
 
 const SearchQuerySchema = ListQuerySchema.extend({
-  q: z.string().trim().min(1, 'Search query required').max(100),
+  // Substring search needs a pg_trgm trigram to use its indexes (checked in
+  // the route: 400 SEARCH_TERMS_TOO_SHORT, API-CONTRACT.md).
+  q: z.string().trim().max(100),
   sort: z.enum(['relevance', 'date', 'views']).default('relevance'),
 });
 
@@ -104,39 +115,79 @@ function dedupeRows<T extends { id: string }>(rows: T[], limit: number): T[] {
 }
 
 const storageQuotaBytes = BigInt(config.USER_QUOTA_MB) * 1024n * 1024n;
+const GB = 1024 ** 3;
+const mediaTotalMaxBytes = BigInt(Math.floor(config.MEDIA_TOTAL_MAX_GB * GB));
+const mediaMinFreeBytes = Math.floor(config.MEDIA_MIN_FREE_GB * GB);
+const maxUploadBytes = config.MAX_UPLOAD_MB * 1024 * 1024;
+// pg_advisory_xact_lock key that serializes media reservations platform-wide
+// (every replica shares the database); an arbitrary constant owned here.
+const MEDIA_RESERVATION_LOCK = 7_302_114_551_003_318_117n;
 
 /**
- * Atomically reserves quota on the owner's row. The aggregate fallback
- * backfills installations that already had videos before storage accounting
- * was introduced. Updating one user row also serializes concurrent uploads
- * for that user across API replicas.
+ * Bytes the platform's media store accounts for: the sum of every user's
+ * reserved bytes, uploads in flight included. Uploads, failed uploads and
+ * deletions keep `storageUsedBytes` exact, so this reads the small User table
+ * instead of every Video row (4 ms vs 53 ms at 120 000 videos).
  */
-async function reserveStorageBytes(userId: string, bytes: number): Promise<boolean> {
+async function accountedMediaBytes(client: Pick<Prisma.TransactionClient, '$queryRaw'> = prisma): Promise<bigint> {
+  const [row] = await client.$queryRaw<Array<{ used: bigint }>>`
+    SELECT COALESCE(SUM("storageUsedBytes"), 0)::bigint AS "used" FROM "User"
+  `;
+  return row?.used ?? 0n;
+}
+
+/** 507 when `additionalBytes` more would leave less than MEDIA_MIN_FREE_GB free. */
+async function assertFreeSpace(additionalBytes: number): Promise<void> {
+  if (mediaMinFreeBytes <= 0) return;
+  const free = await storage.freeBytes();
+  if (free !== null && free - additionalBytes < mediaMinFreeBytes) throw storageFull();
+}
+
+/**
+ * Early, non-binding refusal before a body is streamed to disk: the
+ * platform-wide cap is already reached, or the media filesystem would drop
+ * below its free-space floor with an upload of `expectedBytes`. The binding
+ * checks run again once the real size is known (assertFreeSpace after
+ * spooling, then reserveStorageBytes).
+ */
+async function assertMediaCapacity(expectedBytes: number): Promise<void> {
+  await assertFreeSpace(expectedBytes);
+  if ((await accountedMediaBytes()) + BigInt(expectedBytes) > mediaTotalMaxBytes) throw storageFull();
+}
+
+type Reservation = 'reserved' | 'user_quota' | 'media_full';
+
+class MediaFull extends Error {}
+
+/**
+ * Atomically reserves `bytes` against the owner's quota and the platform-wide
+ * cap. The per-user part is a conditional increment of the owner's row. The
+ * platform-wide part runs under a transaction-scoped advisory lock, so
+ * concurrent uploads on any replica cannot overbook MEDIA_TOTAL_MAX_GB: each
+ * one sees the totals including every reservation committed before it, and
+ * a total over the cap rolls its own increment back.
+ */
+async function reserveStorageBytes(userId: string, bytes: number): Promise<Reservation> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${MEDIA_RESERVATION_LOCK}::bigint)`;
+      if (!(await reserveUserBytes(tx, userId, bytes))) return 'user_quota';
+      if ((await accountedMediaBytes(tx)) > mediaTotalMaxBytes) throw new MediaFull();
+      return 'reserved';
+    }, { maxWait: 10_000, timeout: 15_000 });
+  } catch (err) {
+    if (err instanceof MediaFull) return 'media_full';
+    throw err;
+  }
+}
+
+/** Per-user quota: a compare-and-increment on the owner's row. */
+async function reserveUserBytes(tx: Prisma.TransactionClient, userId: string, bytes: number): Promise<boolean> {
   const requested = BigInt(bytes);
-  const updated = await prisma.$executeRaw`
+  const updated = await tx.$executeRaw`
     UPDATE "User"
-    SET "storageUsedBytes" =
-      (CASE
-        WHEN "storageUsedBytes" > COALESCE(
-          (SELECT SUM("fileSize") FROM "Video" WHERE "ownerId" = ${userId}),
-          0
-        ) THEN "storageUsedBytes"
-        ELSE COALESCE(
-          (SELECT SUM("fileSize") FROM "Video" WHERE "ownerId" = ${userId}),
-          0
-        )
-      END) + ${requested}
-    WHERE "id" = ${userId}
-      AND (CASE
-        WHEN "storageUsedBytes" > COALESCE(
-          (SELECT SUM("fileSize") FROM "Video" WHERE "ownerId" = ${userId}),
-          0
-        ) THEN "storageUsedBytes"
-        ELSE COALESCE(
-          (SELECT SUM("fileSize") FROM "Video" WHERE "ownerId" = ${userId}),
-          0
-        )
-      END) + ${requested} <= ${storageQuotaBytes}
+    SET "storageUsedBytes" = "storageUsedBytes" + ${requested}
+    WHERE "id" = ${userId} AND "storageUsedBytes" + ${requested} <= ${storageQuotaBytes}
   `;
   return updated === 1;
 }
@@ -193,6 +244,14 @@ const isMultipartFileTooLarge = (err: unknown) =>
   typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'FST_REQ_FILE_TOO_LARGE';
 
 export default async function videoRoutes(app: FastifyInstance) {
+  // onClose runs once in-flight requests are done: the views they counted
+  // reach the database before the process (and its Prisma pool) goes away.
+  app.addHook('onClose', async () => {
+    await viewCounts.flush().catch((err) =>
+      app.log.error({ err, pendingVideos: viewCounts.pendingVideos }, 'final view count flush failed'),
+    );
+  });
+
   // -------------------------------------------------------------------------
   // Static paths first (/videos/search, /videos/liked, /videos/mine) — the
   // router prefers static over :id anyway, but keep the intent explicit.
@@ -268,6 +327,11 @@ export default async function videoRoutes(app: FastifyInstance) {
   // Search: capped OFFSET pagination — the opaque cursor carries the offset.
   app.get('/videos/search', { preHandler: [app.optionalAuth] }, async (req) => {
     const query = SearchQuerySchema.parse(req.query);
+    // Terms without a word of SEARCH_MIN_LENGTH letters or digits ("ab",
+    // "a b", "!!!") give pg_trgm nothing to look up: refused before any query.
+    if (query.q.length < SEARCH_MIN_LENGTH || !hasTrigramWord(query.q)) {
+      throw new AppError(400, SEARCH_TERMS_TOO_SHORT, SEARCH_TERMS_TOO_SHORT_MESSAGE);
+    }
     const limit = clampLimit(query.limit);
     const cur = decodeCursor(query.cursor);
     const offset = cur ? cursorOffset(cur.v, MAX_SEARCH_OFFSET) : 0;
@@ -423,13 +487,28 @@ export default async function videoRoutes(app: FastifyInstance) {
     return { items: merged.map((v) => toVideoCard(v)) };
   });
 
-  // Upload. Multipart is streamed to a temp file (never buffered in memory)
-  // while text fields are collected in whatever order they arrive, then:
-  // extension allowlist → declared-MIME allowlist → truncation check →
-  // field validation → magic bytes → quota → move into storage → probe/thumb
+  // Upload. Researcher accounts only (participants when
+  // ALLOW_PARTICIPANT_UPLOADS=true) → early capacity check (platform cap,
+  // free-space floor) before any byte is spooled. Multipart is then streamed
+  // to a temp file (never buffered in memory) while text fields are collected
+  // in whatever order they arrive, then: extension allowlist → declared-MIME
+  // allowlist → truncation check → field validation → magic bytes → free
+  // space → quota + platform cap (atomic) → move into storage → probe/thumb
   // → DB row. Any failure deletes what was written.
   app.post('/videos', { ...uploadLimit, preHandler: [app.authenticate] }, async (req, reply) => {
     const me = req.user!.id;
+    // Participants register themselves without any vetting; hosting public
+    // media is reserved to researcher accounts unless the operator opts in.
+    if (req.user!.accountType !== 'researcher' && !config.ALLOW_PARTICIPANT_UPLOADS) {
+      throw forbidden('Only researcher accounts can upload videos');
+    }
+    // The multipart body is at most MAX_UPLOAD_MB plus a little framing; a
+    // declared Content-Length narrows the estimate for small files.
+    const declaredLength = Number(req.headers['content-length']);
+    await assertMediaCapacity(
+      Number.isSafeInteger(declaredLength) && declaredLength > 0 ? Math.min(declaredLength, maxUploadBytes) : maxUploadBytes,
+    );
+
     const fields: Record<string, string> = {};
     let fileMeta: { ext: string; kind: keyof typeof VIDEO_MIME; size: number } | null = null;
     const tempKeys: string[] = []; // always removed
@@ -476,12 +555,17 @@ export default async function videoRoutes(app: FastifyInstance) {
         throw badRequest('File content does not match its declared type');
       }
 
-      // Per-user storage quota (thumbnails are negligible and not counted).
-      // The reservation is a DB-row compare-and-increment, not an aggregate
-      // check followed by a write, so simultaneous uploads cannot overbook it.
-      if (!(await reserveStorageBytes(me, fileMeta.size))) {
-        throw new AppError(413, 'QUOTA_EXCEEDED', 'Storage quota exceeded');
-      }
+      // The spooled file already occupies its bytes on the media filesystem
+      // (the move below is a rename); the floor must still hold now.
+      await assertFreeSpace(0);
+
+      // Per-user storage quota and platform-wide cap (thumbnails are
+      // negligible and not counted). The reservation is a locked
+      // compare-and-increment, not an aggregate check followed by a write, so
+      // simultaneous uploads cannot overbook either.
+      const reservation = await reserveStorageBytes(me, fileMeta.size);
+      if (reservation === 'user_quota') throw new AppError(413, 'QUOTA_EXCEEDED', 'Storage quota exceeded');
+      if (reservation === 'media_full') throw storageFull();
       reservedBytes = fileMeta.size;
 
       // Move into permanent storage under a random name, via the adapter only
@@ -593,7 +677,7 @@ export default async function videoRoutes(app: FastifyInstance) {
         END
         WHERE "id" = ${me}
       `;
-    });
+    }, SHORT_TRANSACTION);
     await storage.delete(video.filePath).catch((err) => req.log.warn({ err }, 'video file delete failed'));
     if (video.thumbPath) {
       await storage.delete(video.thumbPath).catch((err) => req.log.warn({ err }, 'thumb delete failed'));
@@ -602,10 +686,12 @@ export default async function videoRoutes(app: FastifyInstance) {
   });
 
   // Count a view, deduped per viewer per 6 h bucket via the (videoId,
-  // viewerKey, bucket) unique key: the dedup row and the atomic counter
-  // increment share one transaction; a unique violation means "already
-  // counted" and is swallowed. Authenticated viewers ALWAYS get their watch
-  // history upserted — this is the single history write path.
+  // viewerKey, bucket) unique key: the dedup row is inserted synchronously
+  // (`ON CONFLICT DO NOTHING`; no row means "already counted"), and a counted
+  // view goes to this replica's buffer, which writes accumulated increments
+  // in one statement every VIEW_FLUSH_INTERVAL_MS and on shutdown
+  // (view-counts.ts). Authenticated viewers ALWAYS get their watch history
+  // upserted — this is the single history write path.
   app.post('/videos/:id/view', { ...viewLimit, preHandler: [app.optionalAuth] }, async (req, reply) => {
     const { id } = IdParam.parse(req.params);
     await loadVisibleVideo(id, req.user?.id);
@@ -619,15 +705,18 @@ export default async function videoRoutes(app: FastifyInstance) {
           .slice(0, 32);
     const bucket = Math.floor(Date.now() / 21_600_000); // 6 h buckets
 
+    let counted: number;
     try {
-      await prisma.$transaction([
-        prisma.videoView.create({ data: { videoId: id, viewerKey, bucket } }),
-        prisma.video.update({ where: { id }, data: { viewCount: { increment: 1 } } }),
-      ]);
+      ({ count: counted } = await prisma.videoView.createMany({
+        data: [{ videoId: id, viewerKey, bucket }],
+        skipDuplicates: true,
+      }));
     } catch (err) {
-      // P2002 = this viewer already counted in this bucket: no increment.
-      if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== 'P2002') throw err;
+      // P2003: the video was deleted since the visibility check.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') throw notFound('Video not found');
+      throw err;
     }
+    if (counted === 1) viewCounts.add(id);
 
     if (req.user) {
       await prisma.watchHistory.upsert({
@@ -636,7 +725,9 @@ export default async function videoRoutes(app: FastifyInstance) {
         update: { watchedAt: new Date() },
       });
     }
-    return reply.status(204).send();
+    // `counted`: this call counted a new view (false inside the viewer's 6 h
+    // window), so a client's optimistic increment can be reconciled.
+    return reply.status(200).send({ counted: counted === 1 });
   });
 
   // Set-to-desired-state reaction. The previous state is read inside the
@@ -682,7 +773,7 @@ export default async function videoRoutes(app: FastifyInstance) {
           },
           select: { likeCount: true, dislikeCount: true },
         });
-      });
+      }, SHORT_TRANSACTION);
 
     let counts;
     try {

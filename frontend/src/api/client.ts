@@ -17,15 +17,18 @@
  *   ping (which never contains a token) tells other tabs to re-sync.
  * - Startup: `ensureSession()` runs one refresh when this browser has a session
  *   hint (`yeh.session`, written at login), so a reload restores the session
- *   before the first authed request goes out. Legacy `accessToken` /
- *   `refreshToken` localStorage keys from older builds are deleted.
+ *   before the first authed request goes out.
  * - Window events: 'auth:logout' when the session ends (refresh rejected,
  *   logout here or in another tab) and 'auth:session' when a session appears
- *   from another tab. AuthContext listens to both — pages don't need to.
+ *   from another tab or the tab's token now belongs to another account
+ *   (another tab signed in with a different account: the cookie is shared).
+ *   AuthContext listens to both — pages don't need to. A request whose 401
+ *   refresh returned another account's token is not retried under it.
  *
- * All errors are thrown as ApiError { status, code, message } surfacing the
- * contract's { error: { code, message } } envelope. Aborted requests reject
- * with ApiError(0, 'ABORTED').
+ * All errors are thrown as ApiError { status, code, message, retryAfterSeconds }
+ * surfacing the contract's { error: { code, message } } envelope and the
+ * `Retry-After` header of 429/503 answers. Aborted requests reject with
+ * ApiError(0, 'ABORTED').
  */
 
 import type { ApiErrorBody } from './types.ts'
@@ -38,8 +41,16 @@ const CHANNEL_NAME = 'yeh-auth'
 const SESSION_HINT_KEY = 'yeh.session'
 /** localStorage key used only to fire a `storage` event when BroadcastChannel is unavailable. */
 const PING_KEY = 'yeh.authPing'
-const LEGACY_KEYS = ['accessToken', 'refreshToken']
 const REFRESH_TIMEOUT_MS = 15_000
+/** `POST /auth/logout` never holds a sign-out longer than this (revocation is best effort). */
+export const LOGOUT_TIMEOUT_MS = 5_000
+/**
+ * The access token is refreshed this long before it expires, while the tab
+ * holds a session: a keepalive report (sent when the page is hidden or closed)
+ * makes a single attempt without a 401 refresh, so it must never go out with
+ * an expired token after a long video without other API calls (REVIEW-3B R1).
+ */
+export const PROACTIVE_REFRESH_MARGIN_MS = 3 * 60_000
 
 export const AUTH_EVENTS = {
   /** Session ended: refresh rejected, or logout in this or another tab. */
@@ -51,18 +62,28 @@ export const AUTH_EVENTS = {
 export class ApiError extends Error {
   status: number
   code: string
+  /** Whole seconds from the `Retry-After` header (429 RATE_LIMITED, 503 EXECUTOR_BUSY), when the server sent one. */
+  retryAfterSeconds?: number
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAfterSeconds?: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    if (retryAfterSeconds !== undefined) this.retryAfterSeconds = retryAfterSeconds
   }
 }
 
 export interface RequestOptions {
   /** Aborts the request (and skips the 401 retry). The promise rejects with ApiError code 'ABORTED'. */
   signal?: AbortSignal
+  /**
+   * `fetch(…, { keepalive: true })`: the request outlives the page (tab hidden
+   * or closed). With a session in memory it is issued synchronously (a page
+   * being unloaded runs no later task) and makes a single attempt (no 401
+   * refresh). Browsers cap in-flight keepalive bodies at 64 KiB per page.
+   */
+  keepalive?: boolean
 }
 
 /* ---------- guarded storage (private mode / quota / disabled storage never throw out) ---------- */
@@ -110,21 +131,84 @@ function dispatch(name: string): void {
 
 type TokenOrigin = 'login' | 'refresh' | 'remote'
 
+/** The account (`sub` claim) of an access token; null when it cannot be read. Not a verification — the server verifies. */
+export function tokenSubject(token: string | null): string | null {
+  if (!token) return null
+  const payload = token.split('.')[1]
+  if (!payload) return null
+  try {
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
+    const decoded = JSON.parse(atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '='))) as { sub?: unknown }
+    return typeof decoded.sub === 'string' ? decoded.sub : null
+  } catch {
+    return null
+  }
+}
+
+/** The expiry (`exp` claim, epoch ms) of an access token; null when it cannot be read. */
+export function tokenExpiresAt(token: string | null): number | null {
+  const payload = token?.split('.')[1]
+  if (!payload) return null
+  try {
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
+    const decoded = JSON.parse(atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '='))) as { exp?: unknown }
+    return typeof decoded.exp === 'number' && Number.isFinite(decoded.exp) ? decoded.exp * 1_000 : null
+  } catch {
+    return null
+  }
+}
+
+let proactiveRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearProactiveRefresh(): void {
+  if (proactiveRefreshTimer !== null) clearTimeout(proactiveRefreshTimer)
+  proactiveRefreshTimer = null
+}
+
+/** Refreshes the token PROACTIVE_REFRESH_MARGIN_MS before its expiry (serialized across tabs like any refresh). */
+function scheduleProactiveRefresh(token: string): void {
+  clearProactiveRefresh()
+  const expiresAt = tokenExpiresAt(token)
+  if (expiresAt === null || typeof window === 'undefined') return
+  const delay = Math.max(1_000, expiresAt - PROACTIVE_REFRESH_MARGIN_MS - Date.now())
+  proactiveRefreshTimer = setTimeout(() => {
+    proactiveRefreshTimer = null
+    if (accessToken === token) void refreshSession()
+  }, delay)
+}
+
+/**
+ * The page is being hidden (keepalive reports follow): when the token expires
+ * within the margin, refresh it now, so the reports of a later unload carry a
+ * valid token.
+ */
+export function refreshSessionIfExpiring(marginMs = PROACTIVE_REFRESH_MARGIN_MS): void {
+  const expiresAt = tokenExpiresAt(accessToken)
+  if (expiresAt !== null && expiresAt - Date.now() < marginMs) void refreshSession()
+}
+
 /** Adopts an access token. Tokens obtained here are shared with the other tabs. */
 function adoptToken(token: string, origin: TokenOrigin): void {
   const hadSession = accessToken !== null
+  const previousSubject = tokenSubject(accessToken)
   accessToken = token
+  scheduleProactiveRefresh(token)
   storageSet(SESSION_HINT_KEY, '1')
+  // The tab now acts for another account (another tab signed in with it):
+  // AuthContext re-reads the user before anything else is sent for the old one.
+  const accountChanged = hadSession && tokenSubject(token) !== previousSubject
   if (origin === 'remote') {
-    if (!hadSession) dispatch(AUTH_EVENTS.session)
+    if (!hadSession || accountChanged) dispatch(AUTH_EVENTS.session)
     return
   }
+  if (origin === 'refresh' && accountChanged) dispatch(AUTH_EVENTS.session)
   broadcast({ type: 'token', accessToken: token }, origin)
 }
 
 /** Forgets the session in this tab (optionally telling the other tabs) and fires 'auth:logout'. */
 function dropSession(tellOthers: boolean): void {
   accessToken = null
+  clearProactiveRefresh()
   storageRemove(SESSION_HINT_KEY)
   if (tellOthers) broadcast({ type: 'logout' }, 'login')
   dispatch(AUTH_EVENTS.logout)
@@ -177,10 +261,12 @@ function onStoragePing(event: StorageEvent): void {
   }
   if (ping.type === 'logout') {
     dropSession(false)
-  } else if (ping.type === 'session' && accessToken === null) {
-    // Another tab logged in; the cookie is shared, so fetch our own access token.
+  } else if (ping.type === 'session') {
+    // Another tab logged in; the cookie is shared, so fetch our own access token
+    // (a tab that had a session learns this way that the account may have changed).
+    const wasAnonymous = accessToken === null
     void refreshSession().then((ok) => {
-      if (ok) dispatch(AUTH_EVENTS.session)
+      if (ok && wasAnonymous) dispatch(AUTH_EVENTS.session)
     })
   }
 }
@@ -303,6 +389,8 @@ export async function endSession(): Promise<void> {
         method: 'POST',
         headers: { [SESSION_HEADER]: '1' },
         credentials: 'same-origin',
+        // A hanging revocation never holds the sign-out (the guards are already released).
+        signal: timeoutSignal(LOGOUT_TIMEOUT_MS),
       })
     } catch {
       /* revocation is best-effort; local logout proceeds */
@@ -312,10 +400,7 @@ export async function endSession(): Promise<void> {
   dropSession(true)
 }
 
-if (typeof window !== 'undefined') {
-  for (const key of LEGACY_KEYS) storageRemove(key)
-  installTransport()
-}
+if (typeof window !== 'undefined') installTransport()
 
 /* ---------- core request ---------- */
 
@@ -330,7 +415,14 @@ function readErrorEnvelope(data: unknown): Partial<ApiErrorBody['error']> {
   }
 }
 
-function parseResponse<T>(status: number, text: string): T {
+/** `Retry-After` as whole seconds (delta form only; the API never sends HTTP dates). */
+export function parseRetryAfter(value: string | null | undefined): number | undefined {
+  if (!value) return undefined
+  const seconds = Number(value.trim())
+  return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : undefined
+}
+
+function errorFromBody(status: number, text: string, retryAfter?: string | null): ApiError {
   let data: unknown = null
   if (text) {
     try {
@@ -339,11 +431,18 @@ function parseResponse<T>(status: number, text: string): T {
       /* non-JSON body (proxy error page, etc.) */
     }
   }
-  if (status < 200 || status >= 300) {
-    const err = readErrorEnvelope(data)
-    throw new ApiError(status, err.code ?? 'UNKNOWN', err.message ?? `Request failed (${status})`)
+  const err = readErrorEnvelope(data)
+  return new ApiError(status, err.code ?? 'UNKNOWN', err.message ?? `Request failed (${status})`, parseRetryAfter(retryAfter))
+}
+
+function parseResponse<T>(status: number, text: string, retryAfter?: string | null): T {
+  if (status < 200 || status >= 300) throw errorFromBody(status, text, retryAfter)
+  if (!text) return null as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    return null as T
   }
-  return data as T
 }
 
 function abortError(): ApiError {
@@ -358,35 +457,108 @@ function isAbortError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError'
 }
 
-async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+/**
+ * One authenticated round trip with the 401 → refresh → retry-once rule.
+ * Uses the browser's default HTTP cache mode, so `ETag`/`If-None-Match`
+ * revalidation (the participant study payload, contract C15) is handled by the
+ * browser: a `304` reaches this code as the cached `200`.
+ */
+function fetchOnce(method: string, path: string, body: unknown, signal: AbortSignal | undefined, keepalive: boolean): Promise<Response> {
+  const headers: Record<string, string> = {}
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  let payload: string | undefined
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    payload = JSON.stringify(body)
+  }
+  const init: RequestInit = { method, headers, body: payload, signal, credentials: 'same-origin' }
+  if (keepalive) init.keepalive = true
+  return fetch(API_BASE + path, init).catch((err: unknown) => {
+    throw isAbortError(err) ? abortError() : err
+  })
+}
+
+function send(method: string, path: string, body: unknown, options: RequestOptions): Promise<Response> {
+  // A keepalive request is often sent while the page goes away: issue it now,
+  // without awaiting the (already settled) bootstrap or refreshing on 401.
+  if (options.keepalive && accessToken !== null) {
+    if (options.signal?.aborted) return Promise.reject(abortError())
+    return fetchOnce(method, path, body, options.signal, true)
+  }
+  return sendWithRefresh(method, path, body, options)
+}
+
+async function sendWithRefresh(method: string, path: string, body: unknown, options: RequestOptions): Promise<Response> {
   const { signal } = options
   await ensureSession()
   throwIfAborted(signal)
 
-  const attempt = async () => {
-    const headers: Record<string, string> = {}
-    if (accessToken) headers.Authorization = `Bearer ${accessToken}`
-    let payload: string | undefined
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json'
-      payload = JSON.stringify(body)
-    }
-    try {
-      return await fetch(API_BASE + path, { method, headers, body: payload, signal, credentials: 'same-origin' })
-    } catch (err) {
-      throw isAbortError(err) ? abortError() : err
-    }
-  }
+  const attempt = () => fetchOnce(method, path, body, signal, options.keepalive === true)
 
   const wasAuthed = accessToken !== null
+  const subject = tokenSubject(accessToken)
   let res = await attempt()
   if (res.status === 401 && wasAuthed) {
-    if (await refreshSession()) {
+    // Never replay a request under another account's token (another tab signed
+    // in with a different account meanwhile): it keeps its 401.
+    if (await refreshSession() && tokenSubject(accessToken) === subject) {
       throwIfAborted(signal)
       res = await attempt()
     }
   }
-  return parseResponse<T>(res.status, res.status === 204 ? '' : await res.text())
+  return res
+}
+
+async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+  const res = await send(method, path, body, options)
+  return parseResponse<T>(res.status, res.status === 204 ? '' : await res.text(), res.headers.get('retry-after'))
+}
+
+/* ---------- authenticated file download (server exports) ---------- */
+
+export interface DownloadedFile {
+  blob: Blob
+  /** From `Content-Disposition: attachment; filename="…"`, else the caller's fallback. */
+  filename: string
+}
+
+/** Pure: the file name of a `Content-Disposition` header (plain or RFC 5987 `filename*`). */
+export function attachmentFilename(header: string | null | undefined, fallback: string): string {
+  if (!header) return fallback
+  const extended = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header)
+  if (extended?.[1]) {
+    try {
+      return sanitizeFilename(decodeURIComponent(extended[1].trim()), fallback)
+    } catch {
+      /* fall through to the plain parameter */
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/.exec(header)
+  return sanitizeFilename((plain?.[1] ?? plain?.[2] ?? '').trim(), fallback)
+}
+
+function sanitizeFilename(name: string, fallback: string): string {
+  const clean = Array.from(name, (char) => (char.charCodeAt(0) < 32 || '\\/:*?"<>|'.includes(char) ? '_' : char))
+    .join('')
+    .trim()
+  return clean && clean !== '.' && clean !== '..' ? clean : fallback
+}
+
+/**
+ * GET of a streamed attachment through the authenticated client (Bearer +
+ * refresh), read into a Blob. Exports are bounded server-side by the study size
+ * limits, so buffering one file is acceptable.
+ */
+async function download(path: string, fallbackName: string, options: RequestOptions = {}): Promise<DownloadedFile> {
+  const res = await send('GET', path, undefined, options)
+  if (!res.ok) throw errorFromBody(res.status, await res.text(), res.headers.get('retry-after'))
+  let blob: Blob
+  try {
+    blob = await res.blob()
+  } catch (err) {
+    throw isAbortError(err) ? abortError() : err
+  }
+  return { blob, filename: attachmentFilename(res.headers.get('content-disposition'), fallbackName) }
 }
 
 /* ---------- upload (XMLHttpRequest for progress events) ---------- */
@@ -396,7 +568,7 @@ function xhrAttempt(
   form: FormData,
   onProgress?: (percent: number) => void,
   signal?: AbortSignal,
-): Promise<{ status: number; body: string }> {
+): Promise<{ status: number; body: string; retryAfter: string | null }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', API_BASE + path)
@@ -406,7 +578,7 @@ function xhrAttempt(
         if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
       })
     }
-    xhr.addEventListener('load', () => resolve({ status: xhr.status, body: xhr.responseText }))
+    xhr.addEventListener('load', () => resolve({ status: xhr.status, body: xhr.responseText, retryAfter: xhr.getResponseHeader('retry-after') }))
     xhr.addEventListener('error', () => reject(new ApiError(0, 'NETWORK', 'Network error during upload')))
     xhr.addEventListener('abort', () => reject(abortError()))
     signal?.addEventListener('abort', () => xhr.abort(), { once: true })
@@ -427,14 +599,15 @@ async function upload<T>(
   const { signal } = options
   await ensureSession()
   throwIfAborted(signal)
+  const subject = tokenSubject(accessToken)
   let res = await xhrAttempt(path, form, onProgress, signal)
   if (res.status === 401 && accessToken !== null) {
-    if (await refreshSession()) {
+    if (await refreshSession() && tokenSubject(accessToken) === subject) {
       throwIfAborted(signal)
       res = await xhrAttempt(path, form, onProgress, signal)
     }
   }
-  return parseResponse<T>(res.status, res.body)
+  return parseResponse<T>(res.status, res.body, res.retryAfter)
 }
 
 /* ---------- URL helpers ---------- */
@@ -471,4 +644,5 @@ export const api = {
   put: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('PUT', path, body, options),
   del: <T = void>(path: string, options?: RequestOptions) => request<T>('DELETE', path, undefined, options),
   upload,
+  download,
 }

@@ -1,5 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react'
-import type { PublishedAlgorithmDetail } from '../../api/types.ts'
+import type { PublishedAlgorithmSnapshot } from '../../api/types.ts'
+import { PUBLISHED_ALGORITHM_LIMITS } from '../../lib/experimentContract.ts'
 import {
   BASELINE_ALGORITHMS,
   POST_FILTER_METHODS,
@@ -33,8 +34,8 @@ interface RecommenderStepProps {
   setCustomPreFilterCode: Dispatch<SetStateAction<string>>
   algorithms: string[]
   toggleAlgorithm: (id: string, checked: boolean) => void
-  publishedAlgorithms: PublishedAlgorithmDetail[]
-  setPublishedAlgorithms: Dispatch<SetStateAction<PublishedAlgorithmDetail[]>>
+  publishedAlgorithms: PublishedAlgorithmSnapshot[]
+  setPublishedAlgorithms: Dispatch<SetStateAction<PublishedAlgorithmSnapshot[]>>
   catalog: PublishedAlgorithmCatalogState
   customAlgorithmEnabled: boolean
   setCustomAlgorithmEnabled: Dispatch<SetStateAction<boolean>>
@@ -283,7 +284,7 @@ export default function RecommenderStep({
                       value={customAlgorithmDescription}
                       onChange={(event) => setCustomAlgorithmDescription(event.currentTarget.value)}
                       placeholder="Explain what this ranking method optimizes, the data it needs, and important limitations."
-                      maxLength={2000}
+                      maxLength={PUBLISHED_ALGORITHM_LIMITS.descriptionMaxLength}
                     />
                   </div>
                   {catalogMessage && <div className="builder-expression-status valid" role="status">{catalogMessage}</div>}

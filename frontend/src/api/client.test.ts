@@ -106,14 +106,8 @@ describe('api client session handling', () => {
     localStorage.clear()
   })
 
-  it('keeps the access token in memory only and deletes legacy localStorage tokens at startup', async () => {
-    localStorage.setItem('accessToken', 'legacy-access')
-    localStorage.setItem('refreshToken', 'legacy-refresh')
-
+  it('keeps the access token in memory only', async () => {
     const client = await loadClient()
-
-    expect(localStorage.getItem('accessToken')).toBeNull()
-    expect(localStorage.getItem('refreshToken')).toBeNull()
     expect(client.hasSession()).toBe(false)
 
     client.startSession('secret-token')
@@ -124,6 +118,48 @@ describe('api client session handling', () => {
       const key = localStorage.key(i) as string
       expect(localStorage.getItem(key)).not.toContain('secret-token')
     }
+  })
+
+  it('surfaces the error envelope and Retry-After on the thrown ApiError', async () => {
+    const client = await loadClient()
+    fetchMock.mockImplementation(async () => new Response(
+      JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'Too many rankings' } }),
+      { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '7' } },
+    ))
+    const error = await client.api.post('/research/experiments/code/X/rank', { limit: 1 }).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(client.ApiError)
+    expect(error).toMatchObject({ status: 429, code: 'RATE_LIMITED', message: 'Too many rankings', retryAfterSeconds: 7 })
+    expect(client.parseRetryAfter('2.2')).toBe(3)
+    expect(client.parseRetryAfter('soon')).toBeUndefined()
+    expect(client.parseRetryAfter(null)).toBeUndefined()
+  })
+
+  it('downloads a server export with the Bearer token and the attachment file name', async () => {
+    const client = await loadClient()
+    client.startSession('t-export')
+    fetchMock.mockImplementation(async () => new Response('\uFEFFvideoId\r\nv-1\r\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="TEST-videos.csv"' },
+    }))
+    const file = await client.api.download('/research/experiments/e1/export?format=csv&table=videos', 'videos.csv')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/v1/research/experiments/e1/export?format=csv&table=videos')
+    expect(header(init, 'Authorization')).toBe('Bearer t-export')
+    expect(init?.cache).toBeUndefined()
+    expect(file.filename).toBe('TEST-videos.csv')
+    expect(await file.blob.text()).toContain('v-1')
+
+    fetchMock.mockImplementation(async () => jsonResponse(400, { error: { code: 'VALIDATION', message: 'table: A CSV export needs a table' } }))
+    await expect(client.api.download('/research/experiments/e1/export?format=csv', 'x.csv')).rejects.toMatchObject({ status: 400, code: 'VALIDATION' })
+  })
+
+  it('reads attachment file names safely', async () => {
+    const client = await loadClient()
+    expect(client.attachmentFilename('attachment; filename="A-b.json"', 'f')).toBe('A-b.json')
+    expect(client.attachmentFilename("attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.csv", 'f')).toBe('résumé.csv')
+    expect(client.attachmentFilename('attachment; filename="../../etc/passwd"', 'f')).toBe('.._.._etc_passwd')
+    expect(client.attachmentFilename(null, 'fallback.csv')).toBe('fallback.csv')
+    expect(client.attachmentFilename('attachment; filename=""', 'fallback.csv')).toBe('fallback.csv')
   })
 
   it('attaches the Bearer header with same-origin credentials only when a session exists', async () => {
@@ -316,6 +352,43 @@ describe('api client session handling', () => {
     tab.postMessage({ type: 'token', accessToken: 'from-a-2' })
     expect(client.getAccessToken()).toBe('from-a-2')
     expect(sessions).toHaveBeenCalledTimes(1)
+  })
+
+  it('notices when another tab signed in with another account, and never replays a request under its token (REVIEW-3 risk 3)', async () => {
+    const jwt = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}.s`
+    const client = await loadClient()
+    const { tab } = otherTab()
+    const sessions = countEvents('auth:session')
+    client.startSession(jwt('account-1'))
+    // The same account refreshing elsewhere: no event.
+    tab.postMessage({ type: 'token', accessToken: jwt('account-1') })
+    expect(sessions).toHaveBeenCalledTimes(0)
+    // Another account signed in elsewhere (the cookie is shared): AuthContext must re-read the user.
+    tab.postMessage({ type: 'token', accessToken: jwt('account-2') })
+    expect(sessions).toHaveBeenCalledTimes(1)
+    expect(client.tokenSubject(client.getAccessToken())).toBe('account-2')
+
+    // A 401 whose refresh returns another account's token keeps its 401 (no replay under that account).
+    client.startSession(jwt('account-2'))
+    fetchMock.mockImplementation(async (url) => (
+      url.endsWith('/auth/refresh') ? jsonResponse(200, { accessToken: jwt('account-3') }) : unauthorized()
+    ))
+    await expect(client.api.post('/research/experiments/e/interactions', {})).rejects.toMatchObject({ status: 401 })
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/interactions'))).toHaveLength(1)
+    expect(sessions).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends a keepalive request synchronously with the session token, without a 401 refresh', async () => {
+    const client = await loadClient()
+    client.startSession('t-keep')
+    fetchMock.mockImplementation(async () => unauthorized())
+    const sent = client.api.post('/research/experiments/e/interactions', { x: 1 }, { keepalive: true })
+    // Issued in the same task (a page being unloaded runs no later one).
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ keepalive: true })
+    expect(header(fetchMock.mock.calls[0][1], 'Authorization')).toBe('Bearer t-keep')
+    await expect(sent).rejects.toMatchObject({ status: 401 })
+    expect(callsTo(fetchMock, '/auth/refresh')).toHaveLength(0)
   })
 
   it('restores the session at startup with a single refresh before the first request', async () => {

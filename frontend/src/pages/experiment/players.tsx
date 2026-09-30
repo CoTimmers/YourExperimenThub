@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { getVideo } from '../../api/endpoints.ts'
 import type { VideoFull } from '../../api/types.ts'
 import Spinner from '../../components/Spinner.tsx'
+import { useExperimentParticipant } from '../../lib/experimentParticipant.ts'
 import { youtubeEmbedUrl, type ExperimentDisplayVideoItem } from '../../lib/experiments.ts'
-import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime } from '../../lib/watchTime.ts'
+import { useParticipantStrings } from '../../lib/i18n/participant.ts'
+import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime, type WatchReport } from '../../lib/watchTime.ts'
 import { playerClassName } from './shared.ts'
 
 interface YouTubePlayer {
   destroy: () => void
   mute: () => void
   playVideo: () => void
+  getDuration?: () => number
 }
 
 interface YouTubePlayerEvent {
@@ -35,7 +38,7 @@ interface YouTubeIframeApi {
       }
     },
   ) => YouTubePlayer
-  PlayerState: { PLAYING: number }
+  PlayerState: { PLAYING: number; BUFFERING: number }
 }
 
 declare global {
@@ -102,7 +105,8 @@ interface TrackedExternalPlayerProps {
   trackingEnabled: boolean
   watchThresholdMs?: number
   onWatchThreshold: () => void
-  onWatchComplete: (watchTimeMs: number) => void
+  /** A cumulative watch-time report of the viewing (`watchEventMetadata` turns it into event metadata). */
+  onWatchComplete: (report: WatchReport) => void
   onUnavailable: (reason: string) => void
 }
 
@@ -124,11 +128,13 @@ function TrackedYouTubePlayer({
   onWatchComplete,
   onUnavailable,
 }: TrackedExternalPlayerProps) {
+  const t = useParticipantStrings()
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
-  const { onPlaying, onNotPlaying } = usePlaybackWatchTime({
+  const { onPlaying, onNotPlaying, onDuration } = usePlaybackWatchTime({
     videoId: item.id,
     enabled: trackingEnabled,
     thresholdMs: watchThresholdMs ?? IMPLICIT_WATCH_THRESHOLD_MS,
+    durationSeconds: item.durationSeconds,
     onThreshold: onWatchThreshold,
     onComplete: onWatchComplete,
   })
@@ -150,9 +156,14 @@ function TrackedYouTubePlayer({
               event.target.mute()
               event.target.playVideo()
             },
+            // Buffering (also after a seek), paused, ended, cued: not watching.
             onStateChange: (event) => {
-              if (event.data === api.PlayerState.PLAYING) onPlaying()
-              else onNotPlaying()
+              if (event.data === api.PlayerState.PLAYING) {
+                onDuration(event.target.getDuration?.() ?? 0)
+                onPlaying()
+              } else {
+                onNotPlaying()
+              }
             },
             onError: (event) => {
               onNotPlaying()
@@ -170,7 +181,7 @@ function TrackedYouTubePlayer({
       onNotPlaying()
       player?.destroy()
     }
-  }, [embedSrc, item.id, onNotPlaying, onPlaying, reportUnavailable])
+  }, [embedSrc, item.id, onDuration, onNotPlaying, onPlaying, reportUnavailable])
 
   useEffect(() => {
     if (!embedSrc) reportUnavailable('invalid-youtube-video-id')
@@ -180,8 +191,8 @@ function TrackedYouTubePlayer({
     return (
       <div className={playerClassName(variant)}>
         <div className="external-player__state">
-          <strong>Video unavailable</strong>
-          <span>This entry is not a valid YouTube video id.</span>
+          <strong>{t.player.unavailable}</strong>
+          <span>{t.player.cannotPlay}</span>
         </div>
       </div>
     )
@@ -210,10 +221,11 @@ function TrackedDirectVideo({
   onWatchComplete,
   onUnavailable,
 }: TrackedExternalPlayerProps) {
-  const { onPlaying, onNotPlaying } = usePlaybackWatchTime({
+  const { onNotPlaying, mediaHandlers } = usePlaybackWatchTime({
     videoId: item.id,
     enabled: trackingEnabled,
     thresholdMs: watchThresholdMs ?? IMPLICIT_WATCH_THRESHOLD_MS,
+    durationSeconds: item.durationSeconds,
     onThreshold: onWatchThreshold,
     onComplete: onWatchComplete,
   })
@@ -226,10 +238,7 @@ function TrackedDirectVideo({
         playsInline
         autoPlay
         muted
-        onPlaying={onPlaying}
-        onPause={onNotPlaying}
-        onWaiting={onNotPlaying}
-        onEnded={onNotPlaying}
+        {...mediaHandlers}
         onError={() => {
           onNotPlaying()
           onUnavailable('direct-video-load-error')
@@ -248,14 +257,16 @@ function TrackedPlatformVideo({
   onWatchComplete,
   onUnavailable,
 }: TrackedExternalPlayerProps) {
+  const t = useParticipantStrings()
   const [video, setVideo] = useState<VideoFull | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const reportUnavailable = useLatestCallback(onUnavailable)
-  const { onPlaying, onNotPlaying } = usePlaybackWatchTime({
+  const { onNotPlaying, mediaHandlers } = usePlaybackWatchTime({
     videoId: item.id,
     enabled: trackingEnabled && Boolean(video),
     thresholdMs: watchThresholdMs ?? IMPLICIT_WATCH_THRESHOLD_MS,
+    durationSeconds: video?.durationSec ?? item.durationSeconds,
     onThreshold: onWatchThreshold,
     onComplete: onWatchComplete,
   })
@@ -287,14 +298,14 @@ function TrackedPlatformVideo({
   if (loading) {
     return (
       <div className={playerClassName(variant)}>
-        <div className="external-player__state"><Spinner size={32} /><span>Loading video...</span></div>
+        <div className="external-player__state"><Spinner size={32} label={t.player.loading} /><span>{t.player.loading}</span></div>
       </div>
     )
   }
   if (loadError || !video?.streamUrl) {
     return (
       <div className={playerClassName(variant)}>
-        <div className="external-player__state"><strong>Video unavailable</strong><span>This study video could not be loaded.</span></div>
+        <div className="external-player__state"><strong>{t.player.unavailable}</strong><span>{t.player.loadFailed}</span></div>
       </div>
     )
   }
@@ -308,10 +319,7 @@ function TrackedPlatformVideo({
         playsInline
         autoPlay
         muted
-        onPlaying={onPlaying}
-        onPause={onNotPlaying}
-        onWaiting={onNotPlaying}
-        onEnded={onNotPlaying}
+        {...mediaHandlers}
         onError={() => {
           onNotPlaying()
           onUnavailable('platform-video-playback-error')
@@ -343,6 +351,9 @@ function UnsupportedExternalPlayer({
   onUnavailable,
   reason,
 }: TrackedExternalPlayerProps & { reason: string }) {
+  const t = useParticipantStrings()
+  // The raw dataset line is for the researcher's preview only.
+  const { researcher } = useExperimentParticipant()
   const reportUnavailable = useLatestCallback(onUnavailable)
   useEffect(() => {
     reportUnavailable(reason)
@@ -351,9 +362,9 @@ function UnsupportedExternalPlayer({
   return (
     <div className={playerClassName(variant)}>
       <div className="external-player__state">
-        <strong>Video unavailable</strong>
-        <span>This video cannot be displayed and will not require feedback.</span>
-        <code>{item.raw}</code>
+        <strong>{t.player.unavailable}</strong>
+        <span>{t.player.noFeedbackNeeded}</span>
+        {researcher && <code>{item.raw}</code>}
       </div>
     </div>
   )

@@ -12,12 +12,15 @@ import {
 import {
   ENVIRONMENT_IN_USE_MESSAGE,
   ENVIRONMENT_STATUS_LABELS,
+  experimentsUsingEnvironment,
   formatBytes,
   formatComputeSeconds,
   quotaUsage,
+  sandboxRequestErrorMessage,
 } from '../../lib/environments.ts'
 import { DEFAULT_ENVIRONMENT_BASE_ID, RESEARCH_ERROR_CODES, type EnvironmentStatus } from '../../lib/experimentContract.ts'
 import type { ExperimentDraft } from '../../lib/experiments.ts'
+import { usePolling } from '../../lib/polling.ts'
 import { PYTHON_PROJECTS_UNAVAILABLE_MESSAGE, type ResearchCapabilities } from '../../lib/researchCapabilities.ts'
 import EnvironmentCreateDialog from './EnvironmentCreateDialog.tsx'
 import EnvironmentLogDialog from './EnvironmentLogDialog.tsx'
@@ -70,7 +73,7 @@ function formatDateTime(value: string): string {
 interface EnvironmentsSectionProps {
   /** Null while capabilities load; `pythonProjects` false disables creation with an explanation. */
   capabilities: ResearchCapabilities | null
-  /** Used to explain ENVIRONMENT_IN_USE with the experiments that reference an environment. */
+  /** Used to explain ENVIRONMENT_IN_USE with the experiments that reference an environment (archived ones included, C18). */
   experiments: ExperimentDraft[]
 }
 
@@ -92,35 +95,29 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
   const [actionError, setActionError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  useEffect(() => {
-    let cancelled = false
-    let timer: number | undefined
-    const controller = new AbortController()
-    getResearchEnvironments({ signal: controller.signal })
-      .then((result) => {
-        if (cancelled) return
-        const nextItems = Array.isArray(result.items) ? result.items : []
-        setItems(nextItems)
-        setUsage(result.usage ?? null)
-        setError(null)
-        if (nextItems.some((item) => item.status === 'building')) {
-          timer = window.setTimeout(() => setRefreshTick((value) => value + 1), LIST_POLL_MS)
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load your environments.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [refreshTick])
+  // The list, then polled while a build runs (sequential, paused in a hidden
+  // tab, backing off after failures); any action bumps `refreshTick`.
+  usePolling(true, refreshTick, {
+    intervalMs: LIST_POLL_MS,
+    run: (signal) => getResearchEnvironments({ signal }),
+    onResult: (result) => {
+      const nextItems = Array.isArray(result.items) ? result.items : []
+      setItems(nextItems)
+      setUsage(result.usage ?? null)
+      setError(null)
+      setLoading(false)
+      return nextItems.some((item) => item.status === 'building')
+    },
+    onError: (reason) => {
+      setError(reason instanceof Error ? reason.message : 'Could not load your environments.')
+      setLoading(false)
+    },
+  })
 
+  // The bases only exist when the executor is enabled (`pythonProjects`); otherwise the call is a 400.
+  const projectsEnabled = capabilities?.pythonProjects === true
   useEffect(() => {
+    if (!projectsEnabled) return
     let cancelled = false
     const controller = new AbortController()
     getResearchEnvironmentBases({ signal: controller.signal })
@@ -134,7 +131,7 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
       cancelled = true
       controller.abort()
     }
-  }, [])
+  }, [projectsEnabled])
 
   const closeCreate = useCallback(() => setCreateOpen(false), [])
   const closeLog = useCallback(() => setLogTarget(null), [])
@@ -151,7 +148,7 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
   }
 
   function experimentsUsing(environment: ResearchEnvironment): ExperimentDraft[] {
-    return experiments.filter((experiment) => experiment.status !== 'archived' && experiment.customProjectEnvironmentId === environment.id)
+    return experimentsUsingEnvironment(experiments, environment.id)
   }
 
   async function rebuild(environment: ResearchEnvironment) {
@@ -165,7 +162,7 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
       setNotice(`Rebuilding “${environment.name}”.`)
       setRefreshTick((value) => value + 1)
     } catch (reason) {
-      setActionError(reason instanceof Error ? `“${environment.name}” could not be rebuilt: ${reason.message}` : 'The environment could not be rebuilt.')
+      setActionError(`“${environment.name}” could not be rebuilt: ${sandboxRequestErrorMessage(reason, 'the request failed.')}`)
     } finally {
       setBusyId(null)
     }
@@ -189,7 +186,8 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
       setRefreshTick((value) => value + 1)
     } catch (reason) {
       if (reason instanceof ApiError && reason.code === RESEARCH_ERROR_CODES.environmentInUse) {
-        setActionError(ENVIRONMENT_IN_USE_MESSAGE)
+        // The server knows every reference (other tabs, archived experiments this list may not show yet).
+        setActionError(`${ENVIRONMENT_IN_USE_MESSAGE} ${reason.message}`)
       } else {
         setActionError(reason instanceof Error ? `“${environment.name}” was not deleted: ${reason.message}` : 'The environment could not be deleted.')
       }

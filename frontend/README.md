@@ -32,8 +32,10 @@ at http://localhost:3001.
 - `src/pages/` contains route-level screens. Large screens are thin route
   components over a folder of their parts:
   - `ExperimentPage.tsx` (phase router) + `pages/experiment/` — players,
-    instructions, warmup, training, questionnaire, and one external sequence
-    view for long and short formats;
+    instructions, warmup, training, questionnaire, one external sequence
+    view for long and short formats, the platform shorts view and the
+    end-of-list screen (`NoPlayableVideosLeft`: the video phase ends only once
+    the server progress agrees);
   - `CreateExperimentPage.tsx` (state + save/publish) + `pages/create-experiment/`
     — one component per builder step, the Python method editor, prompt
     editor, published-algorithm catalog, and dialogs;
@@ -56,6 +58,18 @@ at http://localhost:3001.
   editor (`pages/create-experiment/PythonProjectEditor.tsx`) and the dashboard
   Environments section (`pages/dashboard/Environment*.tsx`);
   `researchCapabilities.ts` tells whether the server runs the executor.
+- Participant runtime (study pages): `src/lib/experiments/outbox.ts` delivers
+  every interaction and the final questionnaire (per-item back-off with jitter,
+  `Retry-After`, request timeouts, no head-of-line blocking, resume at startup
+  and on `online`, `keepalive` flush when the tab is hidden or unloaded, drop +
+  count of permanent 4xx); the questionnaire and the completion screen wait for
+  it to drain. `src/lib/i18n/` holds the participant dictionaries (`en` is the
+  reference; `fr`/`nl`/`de` implement `ParticipantStrings`, so a missing key
+  fails `tsc`) driven by `experiment.participantLanguage`; `lib/studyShell.ts`
+  marks the study routes whose platform chrome is hidden; `lib/studySlates.ts`
+  verifies the slate context a study card hands the watch page;
+  `lib/watchTime.ts` counts playback only while the page is visible and focused;
+  `lib/researchStorage.ts` purges every research key on logout / account switch.
 - `src/context/AuthContext.tsx` owns the current browser authentication state.
 - `src/index.css` contains the shared visual system.
 
@@ -71,7 +85,13 @@ at http://localhost:3001.
   YouTube keys are the researcher's own, kept in component state and sent once
   with the request that needs them.
 - Participants never see ranking diagnostics (fallbacks, warnings); show them
-  only in preview or to researchers.
+  only in preview or to researchers. A participant never gets a client-side
+  order either: a failed ranking shows a retry state (the owner preview may
+  show the flagged dataset order).
+- Every participant-facing string goes through `useParticipantStrings()`
+  (add the key to all four dictionaries); researcher-facing text (preview bar,
+  diagnostics) stays English. Study pages ignore query overrides (`?video=`,
+  `?rank=`) and never link to channels.
 - Add reusable UI to `components/`; keep route orchestration in `pages/` and
   domain logic in `lib/`.
 - Preserve lazy route imports in `App.tsx` when adding a page so the initial

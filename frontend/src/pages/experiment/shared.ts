@@ -1,10 +1,4 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ApiError } from '../../api/client.ts'
-import type { ExperimentDraft } from '../../lib/experiments.ts'
-
-export function errorMessage(err: unknown): string {
-  return err instanceof ApiError ? err.message : 'Could not reach the server. Check your connection and try again.'
-}
 
 /**
  * Inline replacement for blocking alerts: the message is shown next to the
@@ -25,18 +19,35 @@ export function metadataNumber(value: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+/** The items in slate order; ids the page does not show are dropped. */
 export function orderByRecommendationRank<T>(
-  items: T[],
-  recommendations: Array<{ videoId: string }>,
+  items: readonly T[],
+  rankedVideoIds: readonly string[],
   getId: (item: T) => string,
 ): T[] {
   const byId = new Map(items.map((item) => [getId(item), item]))
-  const ranked = recommendations.map((recommendation) => byId.get(recommendation.videoId)).filter((item): item is T => Boolean(item))
-  return ranked
+  return rankedVideoIds.map((videoId) => byId.get(videoId)).filter((item): item is T => Boolean(item))
 }
 
-export function experimentRecommendationLimit(experiment: ExperimentDraft, available: number): number {
-  return Math.max(0, Math.min(available, Math.max(1, experiment.recommendationLimit || 20)))
+/**
+ * Resume arithmetic of one list of study videos (contract C12): the videos
+ * still to show (completed ones removed), how many the participant should see
+ * in this list (`target`, at most `interactionDepth`) and how many of those
+ * they already completed (`done`).
+ */
+export function remainingStudyVideos<T>(
+  items: readonly T[],
+  resolved: ReadonlySet<string>,
+  interactionDepth: number,
+  getId: (item: T) => string,
+  /** Videos reported unavailable (part of `resolved`): not completable, so they lower the target (as on the server). */
+  skipped: ReadonlySet<string> = new Set(),
+): { remaining: T[]; target: number; done: number } {
+  const completable = items.filter((item) => !skipped.has(getId(item))).length
+  const target = Math.min(Math.max(1, interactionDepth), Math.max(1, completable))
+  const done = Math.min(target, items.filter((item) => resolved.has(getId(item)) && !skipped.has(getId(item))).length)
+  const remaining = items.filter((item) => !resolved.has(getId(item)))
+  return { remaining, target, done }
 }
 
 export function playerClassName(variant: 'long' | 'short'): string {

@@ -21,11 +21,57 @@ describe('experimentContract', () => {
     expect(isInvitationStatus('bounced')).toBe(false)
   })
 
+  it('exposes the dataset modes and video formats the API accepts', async () => {
+    const contract = await import('./experimentContract')
+    expect([...contract.DATASET_MODES]).toEqual(['existing', 'videoIds', 'interactions'])
+    expect([...contract.VIDEO_FORMATS]).toEqual(['long', 'short'])
+    expect(contract.isDatasetMode('interactions')).toBe(true)
+    expect(contract.isDatasetMode('platform')).toBe(false)
+    expect(contract.isVideoFormat('short')).toBe(true)
+    expect(contract.isVideoFormat('medium')).toBe(false)
+  })
+
   it('exposes the phase-2 enums and conflict codes', async () => {
     const contract = await import('./experimentContract')
     expect([...contract.RANKING_OUTCOMES]).toEqual(['python', 'fallback'])
-    expect([...contract.RANKING_REASONS]).toEqual(['', 'unavailable', 'unusable_result', 'capacity', 'stage_errors', 'project_error'])
+    expect([...contract.RANKING_REASONS]).toEqual(['', 'unavailable', 'unusable_result', 'capacity', 'stage_errors', 'project_error', 'no_candidates'])
     expect(contract.RESEARCH_ERROR_CODES).toMatchObject({ conflict: 'CONFLICT', codeTaken: 'CODE_TAKEN', experimentLocked: 'EXPERIMENT_LOCKED' })
+  })
+
+  it('exposes the audit-remediation contract (C12, C13, C15, C16, C18, C20)', async () => {
+    const contract = await import('./experimentContract')
+    expect([...contract.PARTICIPANT_SOURCES]).toEqual(['imported', 'open', 'invited', 'owner', 'synthetic'])
+    expect([...contract.PARTICIPANT_LANGUAGES]).toEqual(['en', 'fr', 'nl', 'de'])
+    expect(contract.DEFAULT_PARTICIPANT_LANGUAGE).toBe('en')
+    expect(contract.isParticipantLanguage('nl')).toBe(true)
+    expect(contract.isParticipantLanguage('es')).toBe(false)
+    expect([...contract.RESEARCH_TABLES]).toEqual([
+      'videos', 'users', 'interactions', 'questionnaireResponses', 'syntheticLlmCalls', 'rankingEvents', 'algorithms', 'feedbackQuestions',
+    ])
+    expect([...contract.SHARED_RESEARCH_TABLES]).toEqual(['videos', 'users', 'interactions', 'questionnaireResponses', 'algorithms', 'feedbackQuestions'])
+    expect(contract.TABLE_PAGE_LIMIT).toEqual({ min: 1, max: 500, default: 100 })
+    expect([...contract.EXPORT_FORMATS]).toEqual(['csv', 'json'])
+    expect(contract.PARTICIPANT_LIMITS).toMatchObject({ externalIdMaxLength: 500, submissionIdMaxLength: 120, interactionMetadataMaxLength: 4_000 })
+    expect(contract.RANKING_LIMITS).toMatchObject({ maxCandidates: 500, maxCandidateIds: 5_000, requestsPerMinute: 30 })
+    expect(contract.RESEARCH_ERROR_CODES).toMatchObject({
+      questionnaireAlreadySubmitted: 'QUESTIONNAIRE_ALREADY_SUBMITTED',
+      invitationQuotaExceeded: 'INVITATION_QUOTA_EXCEEDED',
+      rateLimited: 'RATE_LIMITED',
+      environmentInUse: 'ENVIRONMENT_IN_USE',
+    })
+    expect(contract.EXECUTOR_ERROR_CODES).toEqual({
+      executorBusy: 'EXECUTOR_BUSY',
+      runtimeUnverified: 'RUNTIME_UNVERIFIED',
+      executorUnavailable: 'EXECUTOR_UNAVAILABLE',
+      envStorageFull: 'ENV_STORAGE_FULL',
+    })
+    // Interaction sources (`?source=` of the interactions table) and the participant reference of submissions.
+    expect([...contract.INTERACTION_SOURCES]).toEqual(['imported', 'runtime', 'synthetic'])
+    expect([...contract.PARTICIPANT_REFERENCE_FIELDS]).toEqual(['experimentId', 'userId'])
+    expect(contract.YOUTUBE_VIDEO_ID_PATTERN.test('dQw4w9WgXcQ')).toBe(true)
+    expect(contract.YOUTUBE_VIDEO_ID_PATTERN.test('youtube:dQw4w9WgXcQ')).toBe(false)
+    // Removed with the reset (no v1 prompt format any more).
+    expect(contract.EXPERIMENT_LIMITS).not.toHaveProperty('syntheticPromptVersion')
   })
 
   it('exposes the Python project enums, limits and error codes (contract P1/P3/P5)', async () => {
@@ -55,6 +101,36 @@ describe('experimentContract', () => {
     expect(PROJECT_FILE_PATH_PATTERN.test('a/b/c/recommender.py')).toBe(true)
     expect(PROJECT_FILE_PATH_PATTERN.test('a/b/c/d/recommender.py')).toBe(false)
     expect(PROJECT_FILE_PATH_PATTERN.test('../recommender.py')).toBe(false)
+  })
+
+  it('exposes the FIX-BE rules: skipped videos, phase target, warm-up and duration precedence, save codes', async () => {
+    const contract = await import('./experimentContract')
+    expect(contract.STUDY_COMPLETION.skipEventType).toBe('video_unavailable')
+    // max(1, depth), lowered only when nothing else is left, by at most max(1, floor(depth / 4)) reported skips.
+    expect(contract.studyVideoPhaseComplete({ completedVideoCount: 1, skippedVideoCount: 1, interactionDepth: 2, remainingVideoCount: 0 })).toBe(true)
+    expect(contract.studyVideoPhaseComplete({ completedVideoCount: 1, skippedVideoCount: 1, interactionDepth: 2, remainingVideoCount: 3 })).toBe(false)
+    expect(contract.studyVideoPhaseComplete({ completedVideoCount: 1, skippedVideoCount: 0, interactionDepth: 2, remainingVideoCount: 5 })).toBe(false)
+    // Skipping every video never completes a study (REVIEW-1B B2).
+    expect(contract.studyVideoPhaseComplete({ completedVideoCount: 0, skippedVideoCount: 5, interactionDepth: 3, remainingVideoCount: 0 })).toBe(false)
+    expect(contract.studyVideoPhaseComplete({ completedVideoCount: 2, skippedVideoCount: 1, interactionDepth: 3, remainingVideoCount: 0 })).toBe(true)
+    expect(contract.studyVideoPhaseComplete({ completedVideoCount: 1, skippedVideoCount: 2, interactionDepth: 3, remainingVideoCount: 0 })).toBe(false)
+    expect(contract.studyMaxCountedSkips(8)).toBe(2)
+    expect(contract.studyVideoPhaseComplete({ completedVideoCount: 0, skippedVideoCount: 0, interactionDepth: 0, remainingVideoCount: 0 })).toBe(false)
+    // The larger of the warm-up watch time and the implicit requirement.
+    expect(contract.warmupWatchRequirementMs(1, ['implicit'])).toBe(1_500)
+    expect(contract.warmupWatchRequirementMs(1, ['rating'])).toBe(1_000)
+    expect(contract.warmupWatchRequirementMs(5, ['implicit'])).toBe(5_000)
+    // The dataset duration wins over the player's.
+    expect(contract.watchRequirementDurationMs(600, 1_000)).toBe(600_000)
+    expect(contract.watchRequirementDurationMs(0, 1_000)).toBe(1_000)
+    expect(contract.watchRequirementDurationMs(0, undefined)).toBeNull()
+    expect(contract.SYNC_LIMITS.maxBodyBytes).toBe(32 * 1024 * 1024)
+    expect(contract.RESEARCH_ERROR_CODES).toMatchObject({
+      questionnaireChanged: 'QUESTIONNAIRE_CHANGED',
+      syntheticRunActive: 'SYNTHETIC_RUN_ACTIVE',
+      saveBusy: 'SAVE_BUSY',
+    })
+    expect(contract.RESEARCH_SAVE_WARNING_CODES).toEqual({ guessableParticipantIds: 'GUESSABLE_PARTICIPANT_IDS' })
   })
 
   it('matches the canonical study-code pattern', () => {

@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { SyntheticRunStatus } from '@prisma/client';
 import * as contract from '../../frontend/src/lib/experimentContract.ts';
+import { BASELINE_ALGORITHMS } from '../../frontend/src/lib/experiments/catalog.ts';
+import {
+  COMPLETION_FEEDBACK_TYPES,
+  IMPLICIT_WATCH_THRESHOLD_MS,
+  MEDIA_DURATION_METADATA_KEY,
+  MINIMUM_WATCH_THRESHOLD_MS,
+  SKIP_EVENT_TYPE,
+  WATCH_DURATION_CAP_RATIO,
+  WATCH_DURATION_CAP_SLACK_MS,
+  maxCountedSkips,
+  videoPhaseComplete,
+  warmupWatchRequirementMs,
+  watchRequirementDurationMs,
+} from '../src/modules/research/completion.js';
 import { MAX_ENRICHMENT_BATCH_SIZE } from '../src/modules/research/enrichment.js';
 import {
   ENVIRONMENT_LIMITS,
@@ -17,6 +32,12 @@ import {
   PROJECT_LIMITS,
   PROJECT_VALIDATION_STAGES,
 } from '../src/modules/research/project-files.js';
+import {
+  ENV_STORAGE_FULL_CODE,
+  EXECUTOR_BUSY_CODE,
+  EXECUTOR_UNAVAILABLE_CODE,
+  RUNTIME_UNVERIFIED_CODE,
+} from '../src/modules/research/environments.js';
 import { INVITATION_STATUSES } from '../src/modules/research/invitations.js';
 import {
   MAX_EXPERIMENT_RANK_CANDIDATES,
@@ -25,35 +46,55 @@ import {
 } from '../src/modules/research/python-filter-client.js';
 import {
   AcceptInvitationSchema,
+  BUILT_IN_ALGORITHM_LABELS,
   BUILT_IN_EXPERIMENT_ALGORITHM_IDS,
   CreateEnvironmentSchema,
-  DatabaseSchema,
+  DATASET_MODES,
   EnrichVideosSchema,
   ExperimentDraftSchema,
-  InteractionRowSchema,
+  INTERACTION_SOURCES,
   MAX_ENVIRONMENT_ID_LENGTH,
   MAX_IMPORTED_INTERACTIONS_LENGTH,
   MAX_IMPORTED_METADATA_LENGTH,
+  EXPORT_FORMATS,
+  MAX_EXTERNAL_ID_LENGTH,
+  MAX_PARTICIPANT_ID_LENGTH,
+  MAX_QUESTIONS,
+  MAX_RANK_CANDIDATE_IDS,
   MAX_ROWS,
+  MAX_RUNTIME_INTERACTION_METADATA_LENGTH,
+  MAX_SYNC_BODY_BYTES,
   MAX_USER_IDS_LENGTH,
   MAX_VIDEO_IDS_LENGTH,
   MINE_PAGE_LIMIT,
+  PARTICIPANT_LANGUAGES,
+  PARTICIPANT_SOURCES,
   PageQuery,
   ParticipantAssignmentSchema,
   ParticipantExperimentRankSchema,
   ParticipantInteractionSchema,
   QuestionnaireSubmissionSchema,
   RESEARCH_ERROR_CODES,
+  RESEARCH_SAVE_WARNING_CODES,
+  RESEARCH_TABLES,
   RankingEventRowSchema,
+  SHARED_RESEARCH_TABLES,
   StartSyntheticRunSchema,
+  SyncDatabaseSchema,
+  SyncInteractionRowSchema,
+  SyncUserRowSchema,
+  SyncVideoRowSchema,
   SyntheticActivityQuery,
   SyntheticLlmCallRowSchema,
-  UserRowSchema,
+  TABLE_PAGE_LIMIT,
+  TablePageQuery,
+  VIDEO_FORMATS,
   ValidateProjectSchema,
-  VideoRowSchema,
 } from '../src/modules/research/schemas.js';
+import { NO_CANDIDATES_WARNING } from '../src/modules/research/participant-ranking.js';
+import { PublishAlgorithmSchema } from '../src/modules/research/published-algorithms.js';
+import { RANK_REQUESTS_PER_MINUTE } from '../src/modules/research/rank-guard.js';
 import {
-  MAX_RANKING_EVENTS_IN_PAYLOAD,
   MAX_RANKING_EVENT_WARNINGS,
   MAX_RANKING_EVENT_WARNING_LENGTH,
   RANKING_EVENT_SOURCES,
@@ -68,6 +109,7 @@ import {
   MAX_SYNTHETIC_PERSONA_RUNS,
   MAX_SYNTHETIC_PERSONA_RUN_COUNT,
 } from '../src/modules/research/synthetic-preconditions.js';
+import { YOUTUBE_VIDEO_ID_PATTERN } from '../src/modules/research/video-ids.js';
 
 // The frontend mirrors the backend Zod limits in one dependency-free module.
 // This test reads the limits straight out of the schemas so any drift between
@@ -156,6 +198,10 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     expect([...contract.EXPERIMENT_PURPOSES]).toEqual(enumValues(draft('experimentPurpose')));
     expect([...contract.TRAINING_VIDEO_SELECTIONS]).toEqual(enumValues(draft('trainingVideoSelection')));
     expect([...contract.PARTICIPANT_MODES]).toEqual(enumValues(draft('participantMode')));
+    expect([...contract.DATASET_MODES]).toEqual([...DATASET_MODES]);
+    expect([...contract.DATASET_MODES]).toEqual(enumValues(draft('datasetMode')));
+    expect([...contract.VIDEO_FORMATS]).toEqual([...VIDEO_FORMATS]);
+    expect([...contract.VIDEO_FORMATS]).toEqual(enumValues(draft('videoFormat')));
     expect([...contract.ALGORITHM_ASSIGNMENT_MODES]).toEqual(enumValues(draft('algorithmAssignmentMode')));
     expect([...contract.FEEDBACK_TYPES]).toEqual(enumValues(draft('feedbackTypes')));
     expect([...contract.QUESTION_TYPES]).toEqual(enumValues(draft('questions.[].type')));
@@ -164,7 +210,8 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     expect([...contract.POST_FILTER_METHOD_IDS]).toEqual([...PYTHON_POST_FILTER_METHODS]);
     expect([...contract.POST_FILTER_METHOD_IDS]).toEqual(enumValues(draft('postFilterMethods')));
     expect([...contract.BUILT_IN_ALGORITHM_IDS]).toEqual([...BUILT_IN_EXPERIMENT_ALGORITHM_IDS]);
-    expect([...contract.SYNTHETIC_RUN_STATUSES]).toEqual(enumValues(draft('syntheticRunStatus')));
+    // Run state is server-owned (not part of a save): the database enum.
+    expect([...contract.SYNTHETIC_RUN_STATUSES]).toEqual(Object.values(SyntheticRunStatus));
     expect([...contract.SYNTHETIC_CALL_TYPES]).toEqual(enumValues(field(SyntheticLlmCallRowSchema, 'callType')));
     expect([...contract.SYNTHETIC_CALL_PHASES]).toEqual(enumValues(field(SyntheticLlmCallRowSchema, 'phase')));
     expect([...contract.SYNTHETIC_CALL_STATUSES]).toEqual(enumValues(field(SyntheticLlmCallRowSchema, 'status')));
@@ -184,6 +231,88 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     for (const source of ['manual', 'roundRobin', 'single']) {
       expect(contract.ALGORITHM_ASSIGNMENT_SOURCES).toContain(source);
     }
+    // Contract C12: participant row sources the server writes.
+    expect([...contract.PARTICIPANT_SOURCES]).toEqual([...PARTICIPANT_SOURCES]);
+    // Contract C20: the participant interface language.
+    expect([...contract.PARTICIPANT_LANGUAGES]).toEqual([...PARTICIPANT_LANGUAGES]);
+    expect([...contract.PARTICIPANT_LANGUAGES]).toEqual(enumValues(draft('participantLanguage')));
+    expect(defaultOf(draft('participantLanguage'))).toBe(contract.DEFAULT_PARTICIPANT_LANGUAGE);
+    // Contract C15: tables and export formats.
+    expect([...contract.RESEARCH_TABLES]).toEqual([...RESEARCH_TABLES]);
+    expect([...contract.SHARED_RESEARCH_TABLES]).toEqual([...SHARED_RESEARCH_TABLES]);
+    expect([...contract.EXPORT_FORMATS]).toEqual([...EXPORT_FORMATS]);
+    // `?source=` of the interactions table and its exports.
+    expect([...contract.INTERACTION_SOURCES]).toEqual([...INTERACTION_SOURCES]);
+    expect([...contract.INTERACTION_SOURCES]).toEqual(enumValues(field(TablePageQuery, 'source')));
+  });
+
+  it('agrees on the video id form and the participant reference of submissions', () => {
+    // One canonical video id (API-CONTRACT.md "Video ids").
+    expect(contract.YOUTUBE_VIDEO_ID_PATTERN.source).toBe(YOUTUBE_VIDEO_ID_PATTERN.source);
+    // Contract C12: submissions name the participant only; row fields belong to the assignment.
+    for (const schema of [ParticipantInteractionSchema, QuestionnaireSubmissionSchema]) {
+      expect(Object.keys(shapeOf(field(schema, 'user')))).toEqual([...contract.PARTICIPANT_REFERENCE_FIELDS]);
+      expect(max(field(schema, 'user.userId'))).toBe(contract.PARTICIPANT_LIMITS.participantIdMaxLength);
+      expect(max(field(schema, 'user.experimentId'))).toBe(contract.EXPERIMENT_LIMITS.idMaxLength);
+    }
+  });
+
+  it('agrees on the completion rule (API-CONTRACT.md "Completion")', () => {
+    expect(contract.STUDY_COMPLETION).toEqual({
+      implicitWatchThresholdMs: IMPLICIT_WATCH_THRESHOLD_MS,
+      minimumWatchThresholdMs: MINIMUM_WATCH_THRESHOLD_MS,
+      durationCapRatio: WATCH_DURATION_CAP_RATIO,
+      durationCapSlackMs: WATCH_DURATION_CAP_SLACK_MS,
+      mediaDurationMetadataKey: MEDIA_DURATION_METADATA_KEY,
+      skipEventType: SKIP_EVENT_TYPE,
+    });
+    // Every configurable feedback type is a completion step.
+    expect([...COMPLETION_FEEDBACK_TYPES].sort()).toEqual([...contract.FEEDBACK_TYPES].sort());
+  });
+
+  it('agrees on the completion rule functions, not only on their constants', () => {
+    // Video phase target: max(1, depth), lowered only when nothing else is
+    // left, by at most max(1, floor(depth / 4)) reported skips.
+    for (const completedVideoCount of [0, 1, 2, 3, 5]) {
+      for (const skippedVideoCount of [0, 1, 2, 3, 6]) {
+        for (const interactionDepth of [0, 1, 2, 4, 8, 20]) {
+          for (const remainingVideoCount of [0, 1, 2, 3, 10]) {
+            const input = { completedVideoCount, skippedVideoCount, interactionDepth, remainingVideoCount };
+            expect(contract.studyVideoPhaseComplete(input), JSON.stringify(input)).toBe(videoPhaseComplete(input));
+          }
+        }
+        expect(contract.studyMaxCountedSkips(completedVideoCount * 4)).toBe(maxCountedSkips(completedVideoCount * 4));
+      }
+    }
+    // Warm-up watch requirement: the larger of the warm-up time and `implicit`.
+    for (const seconds of [1, 2, 5, 3_600]) {
+      for (const feedbackTypes of [[], ['implicit'], ['rating'], ['rating', 'implicit']]) {
+        expect(contract.warmupWatchRequirementMs(seconds, feedbackTypes)).toBe(warmupWatchRequirementMs(seconds, feedbackTypes));
+      }
+    }
+    // Duration precedence: the dataset duration, else the player's.
+    for (const dataset of [0, 1, 600]) {
+      for (const player of [null, undefined, 0, 1_000, 5_500.5, Number.NaN]) {
+        expect(contract.watchRequirementDurationMs(dataset, player)).toBe(watchRequirementDurationMs(dataset, player));
+      }
+    }
+  });
+
+  it('agrees on the no-candidates ranking warning', () => {
+    expect(contract.RANKING_NO_CANDIDATES_WARNING).toBe(NO_CANDIDATES_WARNING);
+  });
+
+  it('agrees on the arm labels the server derives for built-in arms', () => {
+    expect(Object.fromEntries(BASELINE_ALGORITHMS.map((algorithm) => [algorithm.id, algorithm.label])))
+      .toEqual(BUILT_IN_ALGORITHM_LABELS);
+  });
+
+  it('agrees on the catalog publication limits', () => {
+    const body = (name: string, description: string) => ({ name, description, source: 'def score_candidate(candidate, context):\n    return 1' });
+    const limits = contract.PUBLISHED_ALGORITHM_LIMITS;
+    expect(PublishAlgorithmSchema.safeParse(body('n'.repeat(limits.nameMaxLength), 'd'.repeat(limits.descriptionMaxLength))).success).toBe(true);
+    expect(PublishAlgorithmSchema.safeParse(body('n'.repeat(limits.nameMaxLength + 1), '')).success).toBe(false);
+    expect(PublishAlgorithmSchema.safeParse(body('name', 'd'.repeat(limits.descriptionMaxLength + 1))).success).toBe(false);
   });
 
   it('agrees on the study code rules', () => {
@@ -223,7 +352,6 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     for (const prompt of ['syntheticSystemPrompt', 'syntheticChoicePrompt', 'syntheticDecisionPrompt', 'syntheticQuestionnairePrompt']) {
       expect(limits.syntheticPromptMaxLength, prompt).toBe(max(draft(prompt)));
     }
-    expect(limits.syntheticPromptVersion).toEqual(range(draft('syntheticPromptVersion')));
     expect(limits.algorithmIdMaxLength).toBe(max(draft('algorithms.[]')));
     expect(limits.publishedAlgorithmsMax).toBe(max(draft('publishedAlgorithms')));
     expect(limits.customAlgorithmNameMaxLength).toBe(max(draft('customAlgorithmName')));
@@ -237,38 +365,60 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     expect(limits.filterMethodsMax).toBe(max(draft('postFilterMethods')));
     expect(limits.questionIdMaxLength).toBe(max(draft('questions.[].id')));
     expect(limits.questionTextMaxLength).toBe(max(draft('questions.[].text')));
-    expect(limits.participantCount).toEqual(range(draft('participantCount')));
     expect(limits.syncVersion).toEqual(range(draft('syncVersion')));
-    expect(limits.timestampMaxLength).toBe(max(draft('createdAt')));
-    expect(limits.timestampMaxLength).toBe(max(draft('updatedAt')));
+  });
+
+  it('accepts only the writable draft fields on a save (strict schema)', () => {
+    const shape = Object.keys(shapeOf(ExperimentDraftSchema));
+    for (const serverOwned of [
+      'researcherId', 'syntheticRunStatus', 'syntheticRunCompleted', 'syntheticRunTotal', 'syntheticRunError',
+      'participantCount', 'createdAt', 'updatedAt', 'shareData', 'shareAlgorithm',
+    ]) {
+      expect(shape, serverOwned).not.toContain(serverOwned);
+    }
+    // The client sends exactly these fields (EXPERIMENT_SAVE_FIELDS).
+    expect([...contract.EXPERIMENT_SAVE_FIELDS]).toEqual(shape);
+    expect(contract.SYNC_LIMITS.maxBodyBytes).toBe(MAX_SYNC_BODY_BYTES);
+    expect(contract.RESEARCH_SAVE_WARNING_CODES).toEqual(RESEARCH_SAVE_WARNING_CODES);
   });
 
   it('agrees on the database row limits', () => {
     const limits = contract.DATABASE_LIMITS;
     expect(limits.maxRowsPerTable).toBe(MAX_ROWS);
-    for (const table of ['videos', 'users', 'interactions', 'questionnaireResponses', 'syntheticLlmCalls', 'rankingEvents']) {
-      expect(max(field(DatabaseSchema, table)), table).toBe(MAX_ROWS);
+    for (const table of ['videos', 'users', 'interactions']) {
+      expect(max(field(SyncDatabaseSchema, table)), table).toBe(MAX_ROWS);
     }
-    expect(limits.algorithmsMax).toBe(max(field(DatabaseSchema, 'algorithms')));
-    expect(limits.feedbackQuestionsMax).toBe(max(field(DatabaseSchema, 'feedbackQuestions')));
-    expect(limits.videoIdMaxLength).toBe(max(field(VideoRowSchema, 'videoId')));
-    expect(limits.videoTitleMaxLength).toBe(max(field(VideoRowSchema, 'title')));
-    expect(limits.videoUrlMaxLength).toBe(max(field(VideoRowSchema, 'url')));
-    expect(limits.videoDescriptionMaxLength).toBe(max(field(VideoRowSchema, 'description')));
-    expect(limits.videoTagsMaxLength).toBe(max(field(VideoRowSchema, 'tags')));
-    expect(limits.videoMetadataJsonMaxLength).toBe(max(field(VideoRowSchema, 'metadataJson')));
-    expect(limits.userIdMaxLength).toBe(max(field(UserRowSchema, 'userId')));
-    expect(limits.userProfileMaxLength).toBe(max(field(UserRowSchema, 'profile')));
-    expect(limits.interactionIdMaxLength).toBe(max(field(InteractionRowSchema, 'interactionId')));
-    expect(limits.interactionTextFeedbackMaxLength).toBe(max(field(InteractionRowSchema, 'textFeedback')));
-    expect(limits.interactionMetadataMaxLength).toBe(max(field(InteractionRowSchema, 'metadata')));
-    expect(limits.recommendedVideoIdsMaxLength).toBe(max(field(InteractionRowSchema, 'recommendedVideoIds')));
-    expect(limits.recommendationSetIdMaxLength).toBe(max(field(InteractionRowSchema, 'recommendationSetId')));
+    expect(Object.keys(shapeOf(SyncDatabaseSchema))).toEqual(['videos', 'users', 'interactions']);
+    expect(limits.feedbackQuestionsMax).toBe(MAX_QUESTIONS);
+    expect(limits.feedbackQuestionsMax).toBe(max(draft('questions')));
+    expect(limits.videoIdMaxLength).toBe(max(field(SyncVideoRowSchema, 'videoId')));
+    expect(limits.videoTitleMaxLength).toBe(max(field(SyncVideoRowSchema, 'title')));
+    expect(limits.videoUrlMaxLength).toBe(max(field(SyncVideoRowSchema, 'url')));
+    expect(limits.videoDescriptionMaxLength).toBe(max(field(SyncVideoRowSchema, 'description')));
+    expect(limits.videoTagsMaxLength).toBe(max(field(SyncVideoRowSchema, 'tags')));
+    expect(limits.videoMetadataJsonMaxLength).toBe(max(field(SyncVideoRowSchema, 'metadataJson')));
+    expect(limits.userIdMaxLength).toBe(MAX_PARTICIPANT_ID_LENGTH);
+    expect(limits.userIdMaxLength).toBe(max(field(SyncUserRowSchema, 'userId')));
+    expect(limits.userProfileMaxLength).toBe(max(field(SyncUserRowSchema, 'profile')));
+    expect(limits.interactionIdMaxLength).toBe(max(field(SyncInteractionRowSchema, 'interactionId')));
+    expect(limits.interactionTextFeedbackMaxLength).toBe(max(field(SyncInteractionRowSchema, 'textFeedback')));
+    expect(limits.interactionMetadataMaxLength).toBe(max(field(SyncInteractionRowSchema, 'metadata')));
+    expect(limits.recommendedVideoIdsMaxLength).toBe(max(field(SyncInteractionRowSchema, 'recommendedVideoIds')));
+    expect(limits.recommendationSetIdMaxLength).toBe(max(field(SyncInteractionRowSchema, 'recommendationSetId')));
   });
 
   it('agrees on participant, synthetic, enrichment, paging, ranking and invitation limits', () => {
-    expect(contract.PARTICIPANT_LIMITS.participantIdMaxLength).toBe(max(field(ParticipantAssignmentSchema, 'participantId')));
+    expect(contract.PARTICIPANT_LIMITS.participantIdMaxLength).toBe(max(field(ParticipantExperimentRankSchema, 'participantId')));
+    expect(contract.PARTICIPANT_LIMITS.externalIdMaxLength).toBe(MAX_EXTERNAL_ID_LENGTH);
+    expect(contract.PARTICIPANT_LIMITS.externalIdMaxLength).toBe(max(field(ParticipantAssignmentSchema, 'externalId')));
+    // A manual-mode claim types an imported id: the same limit.
+    expect(contract.PARTICIPANT_LIMITS.externalIdMaxLength).toBe(contract.DATABASE_LIMITS.userIdMaxLength);
+    expect(contract.PARTICIPANT_LIMITS.submissionIdMaxLength).toBe(max(field(QuestionnaireSubmissionSchema, 'submissionId')));
     expect(contract.PARTICIPANT_LIMITS.profileMaxLength).toBe(max(field(ParticipantAssignmentSchema, 'profile')));
+    expect(contract.PARTICIPANT_LIMITS.interactionIdMaxLength).toBe(max(field(ParticipantInteractionSchema, 'interaction.interactionId')));
+    expect(contract.PARTICIPANT_LIMITS.textFeedbackMaxLength).toBe(max(field(ParticipantInteractionSchema, 'interaction.textFeedback')));
+    expect(contract.PARTICIPANT_LIMITS.interactionMetadataMaxLength).toBe(max(field(ParticipantInteractionSchema, 'interaction.metadata')));
+    expect(contract.PARTICIPANT_LIMITS.interactionMetadataMaxLength).toBe(MAX_RUNTIME_INTERACTION_METADATA_LENGTH);
     expect(contract.PARTICIPANT_LIMITS.questionnaireResponsesMax).toBe(max(field(QuestionnaireSubmissionSchema, 'responses')));
     expect(contract.PARTICIPANT_LIMITS.questionnaireAnswerTextMaxLength)
       .toBe(max(field(QuestionnaireSubmissionSchema, 'responses.[].answerText')));
@@ -298,15 +448,23 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     expect(contract.MY_EXPERIMENTS_PAGE_LIMIT.max).toBe(MINE_PAGE_LIMIT);
 
     expect(contract.RANKING_LIMITS.maxCandidates).toBe(MAX_EXPERIMENT_RANK_CANDIDATES);
-    expect(contract.RANKING_LIMITS.maxCandidates).toBe(max(field(ParticipantExperimentRankSchema, 'candidateIds')));
+    expect(contract.RANKING_LIMITS.maxCandidates).toBe(max(field(ParticipantExperimentRankSchema, 'limit')));
+    expect(contract.RANKING_LIMITS.maxCandidateIds).toBe(MAX_RANK_CANDIDATE_IDS);
+    expect(contract.RANKING_LIMITS.maxCandidateIds).toBe(max(field(ParticipantExperimentRankSchema, 'candidateIds')));
     expect(contract.RANKING_LIMITS.maxInteractions).toBe(MAX_EXPERIMENT_RANK_INTERACTIONS);
+    expect(contract.RANKING_LIMITS.requestsPerMinute).toBe(RANK_REQUESTS_PER_MINUTE);
+
+    expect(contract.TABLE_PAGE_LIMIT).toEqual(TABLE_PAGE_LIMIT);
+    expect(contract.TABLE_PAGE_LIMIT).toEqual({
+      ...range(field(TablePageQuery, 'limit')),
+      default: defaultOf(field(TablePageQuery, 'limit')),
+    });
 
     expect(contract.INVITATION_TOKEN_LENGTH).toEqual(range(field(AcceptInvitationSchema, 'token')));
 
     expect(contract.RANKING_EVENT_LIMITS).toEqual({
       warningsMax: MAX_RANKING_EVENT_WARNINGS,
       warningMaxLength: MAX_RANKING_EVENT_WARNING_LENGTH,
-      ownerPayloadMax: MAX_RANKING_EVENTS_IN_PAYLOAD,
     });
   });
 
@@ -354,5 +512,12 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     for (const key of Object.keys(backend)) {
       expect(frontend, `frontend RESEARCH_ERROR_CODES is missing "${key}" (= ${backend[key]})`).toHaveProperty(key);
     }
+    // Sandbox-executor failures the API forwards on environment builds and project validation.
+    expect(contract.EXECUTOR_ERROR_CODES).toEqual({
+      executorBusy: EXECUTOR_BUSY_CODE,
+      runtimeUnverified: RUNTIME_UNVERIFIED_CODE,
+      executorUnavailable: EXECUTOR_UNAVAILABLE_CODE,
+      envStorageFull: ENV_STORAGE_FULL_CODE,
+    });
   });
 });

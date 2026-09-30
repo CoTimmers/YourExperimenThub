@@ -103,7 +103,10 @@ filesystem (only `/tmp` and `/work` are writable, both tmpfs, discarded when the
 sandbox stops), 1 GB of memory, 1 CPU and hard time limits (import + init
 30 s, fit 120 s, rank 5 s). A call that overruns is killed and the sandbox is
 recreated on the next request — keep expensive work in `fit` or in module-level
-code, and `rank` cheap.
+code, and `rank` cheap. Output of background threads between calls goes to
+stderr and is discarded; more than 1 MiB of it between two calls, or any
+byte written straight to the agent's private protocol descriptor, kills the
+sandbox.
 
 ### Complete example project
 
@@ -214,13 +217,16 @@ and `yeh.user_item_triplets(interactions, weight=…)` →
 line on stdin and answers one JSON object per line on stdout:
 
 ```
-→ {"op": "load", "files": {...}}            ← {"ok": true, "op": "load", "stage": "init", "hasFit": true, "durationMs": 12.3, "output": ""}
-→ {"op": "fit", "dataset": {...}}           ← {"ok": true, "op": "fit", "stage": "fit", "skipped": false, ...}
-→ {"op": "rank", "request": {...}}          ← {"ok": true, "op": "rank", "stage": "rank", "scores": {"id": 1.0}, ...}
-→ {"op": "ping"}                            ← {"ok": true, "stage": "ping", ...}
+→ {"op": "load", "nonce": "…", "files": {...}}   ← {"ok": true, "op": "load", "stage": "init", "nonce": "…", "hasFit": true, "durationMs": 12.3, "output": ""}
+→ {"op": "fit", "nonce": "…", "dataset": {...}}  ← {"ok": true, "op": "fit", "stage": "fit", "nonce": "…", "skipped": false, ...}
+→ {"op": "rank", "nonce": "…", "request": {...}} ← {"ok": true, "op": "rank", "stage": "rank", "nonce": "…", "scores": {"id": 1.0}, ...}
+→ {"op": "ping", "nonce": "…"}                   ← {"ok": true, "stage": "ping", "nonce": "…", ...}
 ```
 
-The first line the agent writes is `{"ok": true, "stage": "boot", "protocol": 1, "python": "3.12.14", "envSite": bool}`.
+Every request carries a fresh random `nonce` (the executor generates 128
+bits per call) and every reply echoes it, binding each reply to its request.
+The first line the agent writes is `{"ok": true, "stage": "boot", "protocol": 2, "python": "3.12.14", "envSite": bool}`
+(no nonce: no request exists yet); the executor requires protocol 2.
 A failure is `{"ok": false, "stage": "load"|"init"|"fit"|"rank"|"output"|"protocol", "error": {"type", "message", "traceback", "location"}}`
 where `traceback` only contains frames from the project's own files and
 `location` is `{"file", "line", "function"}` of the last project frame.
@@ -229,9 +235,15 @@ The agent shares its process with researcher code, so it is **not** a
 security boundary (the container is). It only keeps the protocol channel
 usable — the real stdin/stdout are moved to private descriptors, fd 0 becomes
 `/dev/null`, fd 1 is redirected to stderr, `sys.stdout`/`sys.stderr` are
-bounded capture buffers — and reports precise stages. The executor treats
-every response as untrusted input (bounded lines, strict shapes, finite
-numbers, known candidate ids) and kills the sandbox on any violation.
+bounded capture buffers — and reports precise stages. Researcher code can
+still reach the private descriptors, so the executor treats every byte as
+untrusted: exactly one line per request (anything written while no request
+is in flight, a second line, or a line over 4 MiB kills the sandbox),
+strict shapes, finite numbers, known candidate ids, and the request's nonce
+(a reply prepared before the call is rejected). Code running *during* a call
+can read the nonce and forge its own reply — it can only affect its own
+experiment's ranking, which it controls anyway. See `executor/README.md`
+(Security model).
 
 `agent/build.py` is the environment build step: it reads
 `{"requirements": "..."}` on stdin, runs

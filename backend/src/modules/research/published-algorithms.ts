@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { requireResearcher } from '../../lib/authz.js';
 import { isTest } from '../../config.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
+import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import { prisma } from '../../lib/prisma.js';
 import {
   MAX_PYTHON_FILTER_CODE_LENGTH,
@@ -32,7 +33,7 @@ export const PublishedAlgorithmSnapshotSchema = z.object({
 
 export type PublishedAlgorithmSnapshot = z.infer<typeof PublishedAlgorithmSnapshotSchema>;
 
-const PublishAlgorithmSchema = z.object({
+export const PublishAlgorithmSchema = z.object({
   id: z.string().trim().min(1).max(120).optional(),
   name: z.string().trim().min(1).max(160),
   description: z.string().trim().max(5_000).default(''),
@@ -45,6 +46,7 @@ const DetailQuery = z.object({
 });
 const ListQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  cursor: z.string().max(500).optional(),
 });
 
 type PublicationWithLatest = Awaited<ReturnType<typeof loadPublications>>[number];
@@ -131,11 +133,22 @@ function publicDetail(publication: {
   };
 }
 
-async function loadPublications(limit: number) {
+/**
+ * One keyset page of the catalog, newest first on the immutable
+ * `(createdAt, id)` (an update never moves a publication across pages); one
+ * extra row tells whether more follow.
+ */
+async function loadPublications(limit: number, rawCursor?: string) {
+  const cursor = decodeCursor(rawCursor);
+  const after = cursor ? new Date(cursor.v) : null;
+  if (after && Number.isNaN(after.getTime())) throw badRequest('Invalid cursor');
   return prisma.publishedRecommenderAlgorithm.findMany({
-    where: { published: true },
-    orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-    take: limit,
+    where: {
+      published: true,
+      ...(after && cursor ? { OR: [{ createdAt: { lt: after } }, { createdAt: after, id: { lt: cursor.id } }] } : {}),
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: limit + 1,
     include: {
       versions: { orderBy: { version: 'desc' }, take: 1 },
     },
@@ -192,9 +205,14 @@ export async function resolvePublishedAlgorithmSnapshots(
 
 export default async function publishedAlgorithmRoutes(app: FastifyInstance) {
   app.get('/research/published-algorithms', { preHandler: [app.optionalAuth] }, async (req) => {
-    const { limit } = ListQuery.parse(req.query ?? {});
-    const rows = await loadPublications(limit);
-    return { items: rows.map((row) => publicSummary(row, req.user?.id)), nextCursor: null };
+    const { limit, cursor } = ListQuery.parse(req.query ?? {});
+    const rows = await loadPublications(limit, cursor);
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((row) => publicSummary(row, req.user?.id)),
+      nextCursor: rows.length > limit && last ? encodeCursor({ v: last.createdAt.toISOString(), id: last.id }) : null,
+    };
   });
 
   app.get('/research/published-algorithms/:id', { preHandler: [app.optionalAuth] }, async (req) => {
@@ -306,7 +324,7 @@ export default async function publishedAlgorithmRoutes(app: FastifyInstance) {
             where: { id: existing.id },
           });
           return { publication, version };
-        });
+        }, { maxWait: 5_000, timeout: 15_000 });
         return reply.status(201).send({ algorithm: publicDetail(updated.publication, updated.version, req.user!.id) });
       } catch (error) {
         if (error instanceof AppError) throw error;

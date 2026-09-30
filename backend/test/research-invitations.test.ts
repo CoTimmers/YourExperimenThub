@@ -1,7 +1,16 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
-import { createExperiment, jsonResponse, videoRow, type ExperimentDraft } from './helpers/research.js';
+import {
+  createExperiment,
+  experimentDatabase,
+  interactionRow,
+  jsonResponse,
+  participantRef,
+  putExperiment,
+  videoRow,
+  type ExperimentDraft,
+} from './helpers/research.js';
 
 type Delivery = { email: string; status: string; inviteUrl?: string; error?: string };
 type SendResult = { deliveryConfigured: boolean; invitations: Delivery[] };
@@ -97,6 +106,32 @@ describe('research invitations', () => {
     expect(expiresAt - Date.now()).toBeGreaterThan((config.INVITATION_TTL_DAYS - 1) * 86_400_000);
   });
 
+  it('carries the study language in the link (not the token) and returns it on acceptance', async () => {
+    config.RESEND_API_KEY = 'resend-test-key';
+    const fetchMock = vi.fn(async () => jsonResponse({ id: 'email-1' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const participant = await createTestUser({ accountType: 'participant', email: 'lingua@example.test' });
+    const draft = await emailExperiment(['lingua@example.test'], { participantLanguage: 'fr' });
+    const issued = (await send(draft.id)).json() as SendResult;
+    const url = new URL(issued.invitations[0]!.inviteUrl!);
+    expect(url.pathname).toBe('/participant/invite');
+    expect(url.search).toBe('?lang=fr');
+    expect(url.hash.length).toBeGreaterThan(20);
+    // The emailed link is the same one (the email text itself stays English).
+    await invitations.waitForInvitationDeliveries();
+    const emailed = String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body);
+    expect(emailed).toContain(`/participant/invite?lang=fr#${tokenFromUrl(url.toString())}`);
+
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/api/v1/research/invitations/accept',
+      headers: participant.headers,
+      payload: { token: tokenFromUrl(url.toString()) },
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(accepted.json()).toMatchObject({ code: draft.code, participantLanguage: 'fr' });
+  });
+
   it('answers immediately, delivers in the background, and applies the re-issue rules', async () => {
     config.RESEND_API_KEY = 'resend-test-key';
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -151,12 +186,13 @@ describe('research invitations', () => {
     const inviteeUrl = issued.invitations.find((item) => item.email === 'invitee@example.test')!.inviteUrl!;
     const token = tokenFromUrl(inviteeUrl);
 
-    const legacyPath = await app.inject({
+    // The token travels in the JSON body only: a URL path would leak it into logs.
+    const tokenInPath = await app.inject({
       method: 'POST',
       url: `/api/v1/research/invitations/${token}/accept`,
       headers: participant.headers,
     });
-    expect(legacyPath.statusCode).toBe(404);
+    expect(tokenInPath.statusCode).toBe(404);
 
     const wrongAccount = await app.inject({
       method: 'POST',
@@ -178,6 +214,7 @@ describe('research invitations', () => {
       participantId: expect.stringMatching(/^invite-/),
       code: draft.code,
       studyName: draft.name,
+      participantLanguage: 'en',
     });
 
     const study = await app.inject({
@@ -220,15 +257,9 @@ describe('research invitations', () => {
       url: `/api/v1/research/experiments/${draft.id}/database`,
       headers: owner.headers,
       payload: {
-        experiment: { ...draft, syncVersion: 1, participantEmails: ['invitee@example.test'] },
-        database: {
-          experiment: {
-            id: draft.id, code: draft.code, name: draft.name, status: draft.status,
-            datasetMode: draft.datasetMode, videoFormat: draft.videoFormat,
-            createdAt: draft.createdAt, updatedAt: draft.updatedAt,
-          },
-          videos: [], users: [], interactions: [], algorithms: [], feedbackQuestions: [],
-        },
+        // No status (a save keeps it) and no imports (the stored ones are kept).
+        experiment: { ...Object.fromEntries(Object.entries(draft).filter(([key]) => key !== 'status')), syncVersion: 1, participantEmails: ['invitee@example.test'] },
+        database: {},
       },
     });
     expect(trimmed.statusCode).toBe(200);
@@ -292,5 +323,99 @@ describe('research invitations', () => {
     const open = await createExperiment(app, owner, { status: 'published' });
     const wrongMode = await send(open.draft.id);
     expect(wrongMode.statusCode).toBe(400);
+  });
+
+  it('revokes access as soon as an email is removed from the study (C16)', async () => {
+    config.RESEND_API_KEY = '';
+    const invitee = await createTestUser({ accountType: 'participant', email: 'removed@example.test' });
+    const draft = await emailExperiment(['removed@example.test', 'stays@example.test']);
+    const issued = (await send(draft.id)).json() as SendResult;
+    const token = tokenFromUrl(issued.invitations.find((item) => item.email === 'removed@example.test')!.inviteUrl!);
+    expect((await app.inject({ method: 'POST', url: '/api/v1/research/invitations/accept', headers: invitee.headers, payload: { token } })).statusCode).toBe(200);
+    const joined = await app.inject({ method: 'POST', url: `/api/v1/research/experiments/${draft.id}/assignment`, headers: invitee.headers, payload: {} });
+    expect(joined.statusCode).toBe(200);
+    const participantId = joined.json().participantId as string;
+
+    // A non-structural save (invitee list) is allowed after participants joined.
+    const saved = await putExperiment(app, owner, { ...draft, syncVersion: 1, participantEmails: ['stays@example.test'] }, experimentDatabase(draft, {
+      videos: [videoRow(draft.id, 'video-1')],
+    }));
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect((await list(draft.id)).json().invitations.map((item: { email: string }) => item.email)).toEqual(['stays@example.test']);
+
+    const study = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${draft.code}`, headers: invitee.headers });
+    expect(study.statusCode).toBe(404);
+    const interaction = await app.inject({
+      method: 'POST',
+      url: `/api/v1/research/experiments/${draft.id}/interactions`,
+      headers: invitee.headers,
+      payload: { user: participantRef(draft.id, participantId), interaction: interactionRow(draft.id, participantId, { videoId: 'video-1' }) },
+    });
+    expect(interaction.statusCode).toBe(404);
+    const reaccept = await app.inject({ method: 'POST', url: '/api/v1/research/invitations/accept', headers: invitee.headers, payload: { token } });
+    expect(reaccept.statusCode).toBe(404);
+  });
+
+  it('sends a fixed subject from the platform with only the escaped study name (C16)', async () => {
+    config.RESEND_API_KEY = 'resend-test-key';
+    const fetchMock = vi.fn(async () => jsonResponse({ id: 'email-1' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await prisma.user.update({ where: { id: owner.id }, data: { displayName: 'Your Bank <security@bank.test>' } });
+    const draft = await emailExperiment(['target@example.test'], { name: 'Verify your account <a href="http://evil.test">now</a>' });
+    expect((await send(draft.id)).statusCode).toBe(200);
+    await invitations.waitForInvitationDeliveries();
+    const email = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as Record<string, string>;
+    expect(email.subject).toBe("You're invited to a research study");
+    expect(email.from).toBe(config.EMAIL_FROM);
+    expect(email.html).toContain('Verify your account &lt;a href=&quot;http://evil.test&quot;&gt;now&lt;/a&gt;');
+    expect(email.html).not.toContain('<a href="http://evil.test">');
+    expect(JSON.stringify(email)).not.toContain('Your Bank');
+    expect(email.text).toContain('/participant/invite#');
+  });
+
+  it('caps the invitation emails a researcher sends per day (C16)', async () => {
+    const previousCap = config.RESEARCH_MAX_INVITATION_EMAILS_PER_DAY;
+    config.RESEARCH_MAX_INVITATION_EMAILS_PER_DAY = 3;
+    const sender = await createTestUser({ accountType: 'researcher' });
+    try {
+      config.RESEND_API_KEY = '';
+      const unsent = (await createExperiment(app, sender, {
+        status: 'published', participantMode: 'emailInvites', participantEmails: ['a1@example.test', 'a2@example.test', 'a3@example.test', 'a4@example.test'],
+      })).draft;
+      const sendAs = (id: string, body: Record<string, unknown> = {}) => app.inject({
+        method: 'POST', url: `/api/v1/research/experiments/${id}/invitations/send`, headers: sender.headers, payload: body,
+      });
+      // Links returned without delivery do not count.
+      expect((await sendAs(unsent.id)).statusCode).toBe(200);
+
+      config.RESEND_API_KEY = 'resend-test-key';
+      vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ id: 'email' })));
+      const first = (await createExperiment(app, sender, {
+        status: 'published', participantMode: 'emailInvites', participantEmails: ['b1@example.test', 'b2@example.test'],
+      })).draft;
+      expect((await sendAs(first.id)).statusCode).toBe(200);
+      await invitations.waitForInvitationDeliveries();
+
+      const second = (await createExperiment(app, sender, {
+        status: 'published', participantMode: 'emailInvites', participantEmails: ['c1@example.test', 'c2@example.test'],
+      })).draft;
+      const refused = await sendAs(second.id);
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.code).toBe('INVITATION_QUOTA_EXCEEDED');
+      expect(refused.json().error.message).toMatch(/only 1 of your daily 3 remain/);
+      // Nothing was issued by the refused send.
+      expect((await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${second.id}/invitations`, headers: sender.headers })).json().invitations).toEqual([]);
+
+      // Re-sending one pending invitation still fits.
+      const resend = await sendAs(first.id, { resendPending: true });
+      expect(resend.statusCode).toBe(409);
+      await prisma.researchExperimentInvitation.updateMany({ where: { experimentId: first.id, email: 'b2@example.test' }, data: { acceptedAt: new Date() } });
+      expect((await sendAs(first.id, { resendPending: true })).statusCode).toBe(200);
+      await invitations.waitForInvitationDeliveries();
+      const usage = await prisma.researchInvitationUsage.findMany({ where: { ownerId: sender.id } });
+      expect(usage.map((row) => row.emailCount)).toEqual([3]);
+    } finally {
+      config.RESEARCH_MAX_INVITATION_EMAILS_PER_DAY = previousCap;
+    }
   });
 });

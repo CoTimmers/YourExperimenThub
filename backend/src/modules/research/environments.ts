@@ -33,8 +33,13 @@ export const ENVIRONMENT_QUOTA_EXCEEDED_CODE = 'ENVIRONMENT_QUOTA_EXCEEDED';
 export const ENVIRONMENT_IN_USE_CODE = 'ENVIRONMENT_IN_USE';
 export const EXECUTOR_UNAVAILABLE_CODE = 'EXECUTOR_UNAVAILABLE';
 export const EXECUTOR_BUSY_CODE = 'EXECUTOR_BUSY';
+/** The executor refuses researcher code until its sandbox runtime proved isolation (executor `503 RUNTIME_UNVERIFIED`). */
+export const RUNTIME_UNVERIFIED_CODE = 'RUNTIME_UNVERIFIED';
 export const ENV_STORAGE_FULL_CODE = 'ENV_STORAGE_FULL';
 export const PYTHON_PROJECTS_DISABLED_MESSAGE = 'Python projects are not enabled on this server';
+export const INSECURE_EXECUTOR_MESSAGE =
+  'Python projects are disabled: the sandbox executor runs researcher code without kernel isolation '
+  + '(its runtime did not prove gVisor isolation). The operator must install gVisor or set ALLOW_INSECURE_EXECUTOR=true.';
 export const BUILD_INTERRUPTED_MESSAGE = 'Build interrupted; start it again';
 /**
  * A creation reserves its row (building, no build id yet) before calling the
@@ -63,6 +68,11 @@ export function requirePythonProjects(): void {
   if (!executorConfigured()) throw pythonProjectsDisabled();
 }
 
+/** The executor's `Retry-After`, forwarded to the client (whole seconds). */
+function retryAfterHeader(error: ExecutorClientError): Record<string, string> {
+  return error.retryAfterMs ? { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1_000))) } : {};
+}
+
 /** Maps executor call failures on researcher-facing routes to API errors. */
 export function executorRouteError(error: unknown, action: string): AppError {
   if (error instanceof ExecutorClientError) {
@@ -72,7 +82,20 @@ export function executorRouteError(error: unknown, action: string): AppError {
       case 'validation':
         return new AppError(400, 'VALIDATION', error.message);
       case 'busy':
-        return new AppError(503, EXECUTOR_BUSY_CODE, `${action} could not start because the sandbox executor is busy. Try again shortly.`);
+        return new AppError(
+          503,
+          EXECUTOR_BUSY_CODE,
+          `${action} could not start because the sandbox executor is busy. Try again shortly.`,
+          retryAfterHeader(error),
+        );
+      case 'runtime-unverified':
+        return new AppError(
+          503,
+          RUNTIME_UNVERIFIED_CODE,
+          `${action} was refused: the sandbox executor has not yet verified that its sandbox runtime isolates researcher code. `
+            + 'Try again in a few minutes; if this persists, the operator must check the executor runtime.',
+          retryAfterHeader(error),
+        );
       case 'storage-full':
         return new AppError(507, ENV_STORAGE_FULL_CODE, `${action} was refused: the server's environment storage is full. Delete unused environments or ask the operator to raise the cap.`);
       case 'timeout':
@@ -139,11 +162,17 @@ export async function ownerEnvironmentUsage(
 
 let basesCache: { at: number; items: ExecutorBase[] } | null = null;
 let readinessCache: { at: number; ready: boolean } | null = null;
+/**
+ * Last known runtime verdict of the executor. Sticky across failed readiness
+ * calls (a busy executor may time out /readyz); unknown until first read.
+ */
+let lastInsecureRuntime: boolean | null = null;
 
 /** Drops the cached executor answers (tests, and after configuration changes). */
 export function resetExecutorCaches(): void {
   basesCache = null;
   readinessCache = null;
+  lastInsecureRuntime = null;
 }
 
 export async function listExecutorBasesCached(): Promise<ExecutorBase[]> {
@@ -154,19 +183,53 @@ export async function listExecutorBasesCached(): Promise<ExecutorBase[]> {
   return items;
 }
 
-/** `pythonProjects` capability: executor configured and reporting ready (cached briefly). */
-export async function pythonProjectsAvailable(): Promise<boolean> {
-  if (!executorConfigured()) return false;
+/**
+ * Whether researcher code may run on an executor reporting this runtime:
+ * always outside production; in production only when the executor proved
+ * kernel isolation (`insecureRuntime: false`) or ALLOW_INSECURE_EXECUTOR is set.
+ */
+export function executorRuntimeAcceptable(insecureRuntime: boolean | undefined): boolean {
+  if (insecureRuntime === false) return true;
+  return config.NODE_ENV !== 'production' || config.ALLOW_INSECURE_EXECUTOR;
+}
+
+async function refreshReadiness(): Promise<{ ready: boolean }> {
   const now = Date.now();
-  if (readinessCache && now - readinessCache.at < READINESS_CACHE_TTL_MS) return readinessCache.ready;
+  if (readinessCache && now - readinessCache.at < READINESS_CACHE_TTL_MS) return readinessCache;
   let ready = false;
   try {
-    ready = (await executorReadiness()).ready;
+    const readiness = await executorReadiness();
+    lastInsecureRuntime = readiness.insecureRuntime ?? true;
+    ready = readiness.ready && executorRuntimeAcceptable(lastInsecureRuntime);
   } catch {
     ready = false;
   }
   readinessCache = { at: now, ready };
-  return ready;
+  return readinessCache;
+}
+
+/** `pythonProjects` capability: executor configured, ready and running an acceptable runtime (cached briefly). */
+export async function pythonProjectsAvailable(): Promise<boolean> {
+  if (!executorConfigured()) return false;
+  return (await refreshReadiness()).ready;
+}
+
+/**
+ * Throws `400 VALIDATION` before researcher code is sent to an executor whose
+ * last known runtime is not acceptable (see `executorRuntimeAcceptable`).
+ * Unknown (never read) counts as unacceptable in production.
+ */
+export async function assertExecutorRuntimeAcceptable(): Promise<void> {
+  if (!(await executorRuntimeBlocked())) return;
+  throw new AppError(400, 'VALIDATION', INSECURE_EXECUTOR_MESSAGE);
+}
+
+/** True when researcher code must not be sent to the executor (see above). */
+export async function executorRuntimeBlocked(): Promise<boolean> {
+  if (!executorConfigured()) return false;
+  if (executorRuntimeAcceptable(undefined)) return false; // not production, or explicitly allowed
+  await refreshReadiness();
+  return lastInsecureRuntime !== false;
 }
 
 // ---- builds ----------------------------------------------------------------
@@ -192,7 +255,11 @@ export async function requestEnvironmentBuild(input: {
   normalizedRequirements: string;
   logger?: FastifyBaseLogger;
 }) {
-  const result = await createExecutorEnvironment({ baseId: input.baseId, requirements: input.normalizedRequirements });
+  const result = await createExecutorEnvironment({
+    tenantId: input.ownerId,
+    baseId: input.baseId,
+    requirements: input.normalizedRequirements,
+  });
   if (result.status === 'building') await recordComputeUsage(input.ownerId, BUILD_COMPUTE_CHARGE_MS, input.logger);
   return result;
 }
@@ -400,11 +467,12 @@ export async function assertExperimentProjectConfiguration(
 
 // ---- deletion --------------------------------------------------------------
 
-/** Non-archived experiments referencing the environment (`409 ENVIRONMENT_IN_USE`). */
-export function environmentInUseCount(environmentId: string): Promise<number> {
-  return prisma.researchExperiment.count({
-    where: { customProjectEnvironmentId: environmentId, status: { not: 'archived' } },
-  });
+/** Experiments (any status, archived included) referencing the environment (`409 ENVIRONMENT_IN_USE`, contract C18). */
+export function environmentInUseCount(
+  environmentId: string,
+  db: Pick<typeof prisma, 'researchExperiment'> = prisma,
+): Promise<number> {
+  return db.researchExperiment.count({ where: { customProjectEnvironmentId: environmentId } });
 }
 
 /**

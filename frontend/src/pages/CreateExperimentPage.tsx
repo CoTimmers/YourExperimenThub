@@ -1,47 +1,62 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useBlocker, useNavigate, useParams } from 'react-router-dom'
+import type { BlockerFunction } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import {
-  getSharedResearchDatasetDatabase,
-  getSharedResearchDatasets,
+  listAllSharedResearchDatasets,
   sendResearchExperimentInvitations,
   startResearchSyntheticRuns,
   type ResearchInvitationDelivery,
 } from '../api/endpoints.ts'
-import type { PublishedAlgorithmDetail, SharedResearchDatasetSummary } from '../api/types.ts'
+import type { PublishedAlgorithmSnapshot, SharedResearchDatasetSummary } from '../api/types.ts'
 import { useAuth } from '../context/useAuth.ts'
 import { DEFAULT_ALGORITHM_PYTHON } from '../lib/algorithmConfiguration.ts'
-import { DEFAULT_ENVIRONMENT_BASE_ID, RESEARCH_ERROR_CODES } from '../lib/experimentContract.ts'
+import {
+  DEFAULT_ENVIRONMENT_BASE_ID,
+  DEFAULT_PARTICIPANT_LANGUAGE,
+  RESEARCH_ERROR_CODES,
+  type ExperimentStatus,
+  type ParticipantLanguage,
+} from '../lib/experimentContract.ts'
+import { customizedPromptsOf, draftSnapshot, hasUnsavedChanges, type DraftSnapshot } from '../lib/draftChanges.ts'
 import { parseParticipantEmails, validateExperimentDraft } from '../lib/experimentDraftValidation.ts'
 import {
   ExperimentSyncConflictError,
   POST_FILTER_METHODS,
   PRE_FILTER_METHODS,
+  buildExperimentDatabase,
   countNonEmptyLines,
   createExperimentCode,
   createId,
   csvToVideoLines,
-  loadOwnedExperimentFromBackend,
+  SaveTooLargeError,
+  loadOwnedStudy,
+  loadSharedDatasetRows,
   type AlgorithmAssignmentMode,
   type CustomAlgorithmMode,
   type DatasetMode,
-  type ExperimentDatabase,
+  type ExistingDatasetSource,
   type ExperimentDraft,
   type ExperimentPurpose,
+  type ExperimentTableCounts,
   type FeedbackQuestion,
   type FeedbackType,
   type ParticipantMode,
   type PostFilterMethod,
   type PreFilterMethod,
+  type ResearchSaveWarning,
   type SyntheticPersona,
   type TrainingVideoSelection,
   type VideoFormat,
-  isExperimentDatabase,
-  normalizeExperimentDatabase,
+  readStudyVideoRows,
+  updateExperiment,
   upsertExperiment,
   validateInteractionImport,
 } from '../lib/experiments.ts'
+import { readDraftShareIntent, writeDraftShareIntent } from '../lib/experiments/storage.ts'
+import { registerLogoutGuard } from '../lib/logoutGuards.ts'
+import { experimentLockedExplanation, structureLockReason, syntheticRunActive, type KnownImports } from '../lib/structureLock.ts'
 import { DEFAULT_POST_FILTER_PYTHON, DEFAULT_PRE_FILTER_PYTHON } from '../lib/filterConfiguration.ts'
 import { useModalFocus } from '../lib/modalFocus.ts'
 import type { ProjectFiles } from '../lib/pythonProjects.ts'
@@ -65,8 +80,30 @@ import ReviewStep from './create-experiment/ReviewStep.tsx'
 import StudyStep from './create-experiment/StudyStep.tsx'
 import SyntheticReplaceDialog from './create-experiment/SyntheticReplaceDialog.tsx'
 import TrainingSelectionStep from './create-experiment/TrainingSelectionStep.tsx'
+import UnsavedChangesDialog from './create-experiment/UnsavedChangesDialog.tsx'
 import { BUILDER_STEPS, defaultPersona } from './create-experiment/options.ts'
 import { usePublishedAlgorithmCatalog } from './create-experiment/usePublishedAlgorithmCatalog.ts'
+
+/** What a save does: `save` keeps the stored status (a new study starts as a draft), `publish` publishes it. */
+type SaveIntent = 'save' | 'publish'
+
+/** The server state a save builds on (explicit, so a retry right after a reload does not read stale state). */
+interface SaveBase {
+  syncVersion: number
+  /** The stored status; null while the experiment was never saved. */
+  savedStatus: ExperimentStatus | null
+  /** The invitee list as stored, to invite only the new addresses of a published study. */
+  savedEmails: readonly string[]
+  /** The draft as stored (null while never saved): a save only sends the imports that changed since. */
+  savedDraft: ExperimentDraft | null
+  /** The stored `shareData` (changed by PATCH only). */
+  savedShareData: boolean
+}
+
+/** The draft was saved but a follow-up PATCH (publishing, the sharing choice) failed. */
+class PublishAfterSaveError extends Error {}
+
+const UNSAVED_EDITS_ON_SIGN_OUT = 'This experiment has changes that are not saved yet. If you sign out now, they are lost.'
 
 export default function CreateExperimentPage() {
   const navigate = useNavigate()
@@ -78,7 +115,18 @@ export default function CreateExperimentPage() {
   const [originalCreatedAt, setOriginalCreatedAt] = useState('')
   // Server optimistic-concurrency version (contract C2); 0 until the first save.
   const [syncVersion, setSyncVersion] = useState(0)
-  const [syncConflict, setSyncConflict] = useState<string | null>(null)
+  // The stored status: a save keeps it; only the explicit publish action (or the dashboard) changes it.
+  const [savedStatus, setSavedStatus] = useState<ExperimentStatus | null>(null)
+  const [savedEmails, setSavedEmails] = useState<readonly string[]>([])
+  const [savedDraft, setSavedDraft] = useState<ExperimentDraft | null>(null)
+  const [savedShareData, setSavedShareData] = useState(false)
+  /** Non-blocking notes of the last save (e.g. guessable participant ids): the page stays open to show them. */
+  const [saveWarnings, setSaveWarnings] = useState<ResearchSaveWarning[]>([])
+  /** The server is busy with other large saves: the save is retried (503 SAVE_BUSY). */
+  const [saveNotice, setSaveNotice] = useState<string | null>(null)
+  /** A save refused because the server copy moved on (409): the researcher decides what wins. */
+  const [conflict, setConflict] = useState<{ intent: SaveIntent } | null>(null)
+  const [resolvingConflict, setResolvingConflict] = useState(false)
   const [reloadAttempt, setReloadAttempt] = useState(0)
   const [syntheticReplaceTarget, setSyntheticReplaceTarget] = useState<string | null>(null)
   const [editingLoading, setEditingLoading] = useState(Boolean(editingExperimentId))
@@ -93,8 +141,16 @@ export default function CreateExperimentPage() {
   const [availableDatasetsLoading, setAvailableDatasetsLoading] = useState(true)
   const [availableDatasetsError, setAvailableDatasetsError] = useState<string | null>(null)
   const [selectedExistingDatasetId, setSelectedExistingDatasetId] = useState('')
-  const [selectedExistingDatabase, setSelectedExistingDatabase] = useState<ExperimentDatabase | null>(null)
+  /** Imported rows of an "existing dataset" study: a shared dataset's tables, or this study's own imports when editing. */
+  const [selectedExistingSource, setSelectedExistingSource] = useState<ExistingDatasetSource | null>(null)
   const [existingDatasetLoadingId, setExistingDatasetLoadingId] = useState<string | null>(null)
+  const [existingDatasetProgress, setExistingDatasetProgress] = useState<string | null>(null)
+  /** Row counts of the saved study (edit mode): tell whether data collection already started. */
+  const [savedCounts, setSavedCounts] = useState<ExperimentTableCounts | null>(null)
+  const [savedParticipantCount, setSavedParticipantCount] = useState(0)
+  const [savedSyntheticRunStatus, setSavedSyntheticRunStatus] = useState<ExperimentDraft['syntheticRunStatus']>('idle')
+  const [savedImports, setSavedImports] = useState<KnownImports | undefined>(undefined)
+  const [participantLanguage, setParticipantLanguage] = useState<ParticipantLanguage>(DEFAULT_PARTICIPANT_LANGUAGE)
   const existingDatasetRequest = useRef(0)
   const [videoIds, setVideoIds] = useState('')
   const [interactions, setInteractions] = useState('')
@@ -117,7 +173,7 @@ export default function CreateExperimentPage() {
     questionnaire: false,
   })
   const [algorithms, setAlgorithms] = useState<string[]>(['popularity', 'content-tags', 'python-http'])
-  const [publishedAlgorithms, setPublishedAlgorithms] = useState<PublishedAlgorithmDetail[]>([])
+  const [publishedAlgorithms, setPublishedAlgorithms] = useState<PublishedAlgorithmSnapshot[]>([])
   const [algorithmAssignmentMode, setAlgorithmAssignmentMode] = useState<AlgorithmAssignmentMode>('roundRobin')
   const [customAlgorithmEnabled, setCustomAlgorithmEnabled] = useState(false)
   const [customAlgorithmName, setCustomAlgorithmName] = useState('')
@@ -151,6 +207,10 @@ export default function CreateExperimentPage() {
   const [interactionImportMessage, setInteractionImportMessage] = useState<string | null>(null)
   const [activeStep, setActiveStep] = useState(0)
   const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  /** Bumped after a successful save: the saved draft becomes the new unsaved-changes baseline. */
+  const [rebaselineToken, setRebaselineToken] = useState(0)
+  const [baseline, setBaseline] = useState<DraftSnapshot | null>(null)
   const [invitationDeliveries, setInvitationDeliveries] = useState<ResearchInvitationDelivery[]>([])
   const [publishConfirmationOpen, setPublishConfirmationOpen] = useState(false)
   const [promptEditorOpen, setPromptEditorOpen] = useState(false)
@@ -181,7 +241,6 @@ export default function CreateExperimentPage() {
   const trainingVideoCount = trainingVideoSelection === 'predefined' ? countNonEmptyLines(trainingVideoIds) : 0
   const participantEmails = useMemo(() => parseParticipantEmails(participantEmailsText), [participantEmailsText])
   const syntheticRunCount = syntheticPersonas.reduce((sum, persona) => sum + persona.runCount, 0)
-  const syntheticUsers = participantMode === 'synthetic'
   const algorithmCount = algorithms.length + publishedAlgorithms.length + (customAlgorithmEnabled ? 1 : 0)
   const projectArm = experimentPurpose === 'recommender' && customAlgorithmEnabled && customAlgorithmMode === 'project'
   const { capabilities } = useResearchCapabilities(Boolean(user))
@@ -222,9 +281,9 @@ export default function CreateExperimentPage() {
     let cancelled = false
     setAvailableDatasetsLoading(true)
     setAvailableDatasetsError(null)
-    getSharedResearchDatasets()
-      .then((page) => {
-        if (!cancelled) setAvailableDatasets(page.items)
+    listAllSharedResearchDatasets()
+      .then((items) => {
+        if (!cancelled) setAvailableDatasets(items)
       })
       .catch((loadError: unknown) => {
         if (!cancelled) {
@@ -242,22 +301,44 @@ export default function CreateExperimentPage() {
   }, [])
 
   useEffect(() => {
-    if (!editingExperimentId || !user) {
+    // "Reload server version" after a conflict also works for a study created on this page.
+    const targetId = editingExperimentId || (reloadAttempt > 0 ? experimentId : '')
+    if (!targetId || !user) {
       setEditingLoading(false)
       return
     }
     let cancelled = false
     setEditingLoading(true)
     setError(null)
-    loadOwnedExperimentFromBackend(editingExperimentId, user.id)
-      .then((payload) => {
+    // The complete draft (raw imports included) — never a summary, or a save
+    // would drop the imports it does not carry (contract C15).
+    loadOwnedStudy(targetId, user.id)
+      .then(async (payload) => {
         if (cancelled) return
-        if (!payload || payload.experiment.id !== editingExperimentId) {
+        if (!payload || payload.experiment.id !== targetId) {
           throw new Error('The saved experiment has an invalid definition.')
         }
-        const { experiment } = payload
+        // A draft shows the sharing choice saved with it (applied when it is published).
+        const draftShareIntent = payload.experiment.status === 'draft' ? readDraftShareIntent(user.id, payload.experiment.id) : null
+        const experiment = draftShareIntent === null ? payload.experiment : { ...payload.experiment, shareData: draftShareIntent }
+        // An "existing dataset" study keeps its imported rows in its tables: a
+        // save leaves them out (the server keeps them), so nothing is read back here.
+        setSavedCounts(payload.counts)
+        setSavedParticipantCount(experiment.participantCount)
+        setSavedSyntheticRunStatus(experiment.syntheticRunStatus ?? 'idle')
+        if (experiment.datasetMode === 'existing') {
+          // Imported rows of an existing-dataset study are not counted here: collection is known from the other counts.
+          setSavedImports(undefined)
+        } else {
+          const derived = buildExperimentDatabase(experiment)
+          setSavedImports({ users: derived.users.length, interactions: derived.interactions.length })
+        }
         setSyncVersion(experiment.syncVersion)
-        setSyncConflict(null)
+        setSavedStatus(experiment.status)
+        setSavedEmails(experiment.participantEmails ?? [])
+        setSavedDraft(experiment)
+        setSavedShareData(Boolean(experiment.shareData))
+        setConflict(null)
         setLoadedCode(experiment.code ?? '')
         setOriginalCreatedAt(experiment.createdAt ?? '')
         setName(experiment.name)
@@ -280,6 +361,14 @@ export default function CreateExperimentPage() {
         setSyntheticChoicePrompt(experiment.syntheticChoicePrompt || DEFAULT_SYNTHETIC_PROMPTS.choice)
         setSyntheticDecisionPrompt(experiment.syntheticDecisionPrompt || DEFAULT_SYNTHETIC_PROMPTS.feedback)
         setSyntheticQuestionnairePrompt(experiment.syntheticQuestionnairePrompt || DEFAULT_SYNTHETIC_PROMPTS.questionnaire)
+        // Prompts the researcher wrote are kept; the others follow the configuration (generated defaults).
+        setCustomizedPrompts(customizedPromptsOf(experiment, createSyntheticPromptDefaults({
+          experimentPurpose: experiment.experimentPurpose === 'training' ? 'training' : 'recommender',
+          videoFormat: experiment.videoFormat === 'short' ? 'short' : 'long',
+          feedbackTypes: experiment.feedbackTypes ?? [],
+          endFormEnabled: Boolean(experiment.endFormEnabled),
+          questionCount: (experiment.questions ?? []).filter((question) => question.text.trim()).length,
+        })))
         setAlgorithms(experiment.algorithms ?? [])
         setPublishedAlgorithms(experiment.publishedAlgorithms ?? [])
         setAlgorithmAssignmentMode(experiment.algorithmAssignmentMode === 'manual' ? 'manual' : 'roundRobin')
@@ -308,13 +397,17 @@ export default function CreateExperimentPage() {
         setEndFormEnabled(Boolean(experiment.endFormEnabled))
         setQuestions(experiment.questions?.length ? experiment.questions : [{ id: createId(), text: '', type: 'text' }])
         setShareData(Boolean(experiment.shareData))
-        if (experiment.datasetMode === 'existing' && isExperimentDatabase(payload.database)) {
-          setSelectedExistingDatasetId(`saved:${editingExperimentId}`)
-          setSelectedExistingDatabase(payload.database)
+        setParticipantLanguage(experiment.participantLanguage)
+        if (experiment.datasetMode === 'existing') {
+          setSelectedExistingDatasetId(`saved:${targetId}`)
+          setSelectedExistingSource(null)
         }
       })
       .catch((loadError: unknown) => {
-        if (!cancelled) setError(loadError instanceof Error ? loadError.message : 'Could not load this draft.')
+        if (!cancelled) {
+          setExistingDatasetProgress(null)
+          setError(loadError instanceof Error ? loadError.message : 'Could not load this draft.')
+        }
       })
       .finally(() => {
         if (!cancelled) setEditingLoading(false)
@@ -322,7 +415,7 @@ export default function CreateExperimentPage() {
     return () => {
       cancelled = true
     }
-  }, [editingExperimentId, reloadAttempt, user])
+  }, [editingExperimentId, experimentId, reloadAttempt, user])
 
   const catalog = usePublishedAlgorithmCatalog({
     setPublishedAlgorithms,
@@ -356,14 +449,18 @@ export default function CreateExperimentPage() {
   async function chooseSharedDataset(dataset: SharedResearchDatasetSummary) {
     const request = ++existingDatasetRequest.current
     setSelectedExistingDatasetId(dataset.id)
-    setSelectedExistingDatabase(null)
+    setSelectedExistingSource(null)
     setExistingDatasetLoadingId(dataset.id)
+    setExistingDatasetProgress('Loading the videos…')
     setAvailableDatasetsError(null)
     setDatasetName(dataset.datasetName || dataset.name)
     try {
-      const payload = await getSharedResearchDatasetDatabase(dataset.id)
-      if (!isExperimentDatabase(payload.database)) throw new Error('The selected dataset has an invalid database.')
-      if (request === existingDatasetRequest.current) setSelectedExistingDatabase(normalizeExperimentDatabase(payload.database))
+      // The summary no longer carries result tables (contract C15): the rows
+      // this study imports are read page by page from the shared tables.
+      const source = await loadSharedDatasetRows(dataset.id, (message) => {
+        if (request === existingDatasetRequest.current) setExistingDatasetProgress(message)
+      })
+      if (request === existingDatasetRequest.current) setSelectedExistingSource(source)
     } catch (loadError) {
       if (request === existingDatasetRequest.current) {
         setAvailableDatasetsError(
@@ -371,7 +468,10 @@ export default function CreateExperimentPage() {
         )
       }
     } finally {
-      if (request === existingDatasetRequest.current) setExistingDatasetLoadingId(null)
+      if (request === existingDatasetRequest.current) {
+        setExistingDatasetLoadingId(null)
+        setExistingDatasetProgress(null)
+      }
     }
   }
 
@@ -495,7 +595,7 @@ export default function CreateExperimentPage() {
     }
   }
 
-  function buildExperimentDraft(status: 'draft' | 'published'): ExperimentDraft {
+  function buildExperimentDraft(status: ExperimentStatus, version: number = syncVersion): ExperimentDraft {
     const now = new Date().toISOString()
     return {
       id: experimentId,
@@ -516,7 +616,6 @@ export default function CreateExperimentPage() {
       userIds: participantMode === 'openCode' ? userIds : '',
       participantMode,
       participantEmails: participantMode === 'emailInvites' ? participantEmails : [],
-      syntheticUsers,
       openRouterModel,
       syntheticPersonas: participantMode === 'synthetic'
         ? syntheticPersonas.map((persona) => ({ ...persona, name: persona.name.trim(), description: persona.description.trim() }))
@@ -525,7 +624,6 @@ export default function CreateExperimentPage() {
       syntheticChoicePrompt: syntheticChoicePrompt.trim(),
       syntheticDecisionPrompt: syntheticDecisionPrompt.trim(),
       syntheticQuestionnairePrompt: syntheticQuestionnairePrompt.trim(),
-      syntheticPromptVersion: 2,
       syntheticRunStatus: 'idle',
       syntheticRunCompleted: 0,
       syntheticRunTotal: participantMode === 'synthetic' ? syntheticRunCount : 0,
@@ -540,6 +638,7 @@ export default function CreateExperimentPage() {
       customAlgorithmMode: projectArm ? 'project' : 'function',
       customProjectFiles: projectArm ? customProjectFiles : {},
       customProjectEnvironmentId: projectArm ? customProjectEnvironmentId : '',
+      participantLanguage,
       preFilterMethods: experimentPurpose === 'recommender' && preFilteringEnabled ? preFilterMethods : [],
       postFilterMethods: experimentPurpose === 'recommender' && postFilteringEnabled ? postFilterMethods : [],
       customPreFilterName: experimentPurpose === 'recommender' && preFilteringEnabled && customPreFilterEnabled ? customPreFilterName.trim() : '',
@@ -558,56 +657,140 @@ export default function CreateExperimentPage() {
       questions: endFormEnabled ? questions.filter((question) => question.text.trim()) : [],
       shareData,
       participantCount: 0,
-      syncVersion,
+      syncVersion: version,
       createdAt: originalCreatedAt || now,
       updatedAt: now,
     }
   }
 
   /**
-   * Saves through the server (contract C2) and keeps the returned syncVersion.
-   * A study-code collision on a never-saved experiment is retried once with a
-   * fresh code; a version conflict surfaces the reload banner instead of
-   * silently discarding the researcher's edits.
+   * Saves through the server (contract C2) and keeps the returned syncVersion
+   * and status. A save never changes the status of a saved study: the draft
+   * carries the stored status and the server keeps it anyway. `publish` then
+   * publishes explicitly (PATCH) unless the study is published already; a new
+   * study is created directly with the status of the action. A study-code
+   * collision on a never-saved experiment is retried once with a fresh code; a
+   * version conflict surfaces the conflict banner instead of silently
+   * discarding the researcher's edits.
    */
-  async function persistExperiment(status: 'draft' | 'published', researcherId: string): Promise<ExperimentDraft> {
-    const sourceDatabase = datasetMode === 'existing' ? selectedExistingDatabase ?? undefined : undefined
-    const draft = buildExperimentDraft(status)
-    try {
-      const saved = await upsertExperiment(draft, researcherId, sourceDatabase)
-      setSyncVersion(saved.syncVersion)
-      setLoadedCode(saved.code)
-      return saved
-    } catch (saveError) {
-      if (
-        saveError instanceof ExperimentSyncConflictError
-        && saveError.kind === 'code'
-        && !editingExperimentId
-        && syncVersion === 0
-      ) {
+  async function persistExperiment(intent: SaveIntent, researcherId: string, base: SaveBase): Promise<{ experiment: ExperimentDraft; warnings: ResearchSaveWarning[] }> {
+    const isNew = base.savedStatus === null
+    const draft = buildExperimentDraft(base.savedStatus ?? (intent === 'publish' ? 'published' : 'draft'), base.syncVersion)
+    const saveOptions = {
+      saved: isNew ? null : base.savedDraft,
+      // A shared dataset picked on this page (a saved study's own rows are never loaded: the server keeps them).
+      source: datasetMode === 'existing' ? selectedExistingSource ?? undefined : undefined,
+      readStoredVideos: () => readStudyVideoRows(experimentId),
+      onBusyRetry: (seconds: number) => setSaveNotice(`The server is busy saving other large studies (or the upload was interrupted). Retrying in ${seconds} s…`),
+    }
+    let saved: ExperimentDraft
+    let warnings: ResearchSaveWarning[] = []
+    // Nothing changed since the last save (e.g. publishing again after the
+    // publish step failed): the stored draft is current, only the PATCH remains.
+    const unchanged = !isNew && base.savedDraft !== null && !dirtyRef.current
+    if (unchanged) {
+      saved = { ...draft, status: base.savedStatus ?? draft.status }
+    } else {
+      try {
+        ;({ experiment: saved, warnings } = await upsertExperiment(draft, researcherId, saveOptions))
+      } catch (saveError) {
+        if (!(saveError instanceof ExperimentSyncConflictError && saveError.kind === 'code' && isNew)) throw saveError
         const freshCode = createExperimentCode(name)
         setRegeneratedCode(freshCode)
-        const saved = await upsertExperiment({ ...draft, code: freshCode }, researcherId, sourceDatabase)
-        setSyncVersion(saved.syncVersion)
-        setLoadedCode(saved.code)
-        return saved
+        ;({ experiment: saved, warnings } = await upsertExperiment({ ...draft, code: freshCode }, researcherId, saveOptions))
+      } finally {
+        setSaveNotice(null)
       }
-      throw saveError
+      // The edits are on the server now, whatever the follow-up PATCH does.
+      setRebaselineToken((value) => value + 1)
+      setSavedDraft(saved)
+    }
+    setSyncVersion(saved.syncVersion)
+    setSavedStatus(saved.status)
+    setSavedEmails(saved.participantEmails)
+    setLoadedCode(saved.code)
+    // The sharing choice is a PATCH (never part of a save) and needs a published study:
+    // it rides on the publish PATCH, or follows the save of a published study.
+    const publishing = intent === 'publish' && saved.status !== 'published'
+    const shareChange = shareData !== base.savedShareData
+    // A draft cannot share yet: its choice is kept in this browser and applied when it is published.
+    if (!publishing && saved.status === 'draft') writeDraftShareIntent(researcherId, saved.id, shareData)
+    if (!publishing && !(saved.status === 'published' && shareChange)) return { experiment: saved, warnings }
+    try {
+      const updated = await updateExperiment(researcherId, saved.id, publishing ? { status: 'published', shareData } : { shareData })
+      setSyncVersion(updated.syncVersion)
+      setSavedStatus(updated.status)
+      setSavedShareData(Boolean(updated.shareData))
+      const experiment = { ...saved, status: updated.status, syncVersion: updated.syncVersion, shareData: Boolean(updated.shareData) }
+      setSavedDraft(experiment)
+      return { experiment, warnings }
+    } catch (publishError) {
+      const reason = publishError instanceof Error ? publishError.message : 'the server request failed'
+      throw new PublishAfterSaveError(publishing
+        ? `Your changes were saved, but the study could not be published: ${reason}`
+        : `Your changes were saved, but the data sharing choice could not be applied: ${reason}`)
     }
   }
 
-  function reportSaveFailure(saveError: unknown, fallback: string) {
+  function reportSaveFailure(saveError: unknown, intent: SaveIntent, fallback: string) {
     if (saveError instanceof ExperimentSyncConflictError && saveError.kind === 'version') {
-      setSyncConflict(saveError.message)
+      setConflict({ intent })
+      return
+    }
+    if (saveError instanceof ExperimentSyncConflictError && saveError.kind === 'locked') {
+      setError(experimentLockedExplanation(saveError.message))
+      return
+    }
+    if (saveError instanceof SaveTooLargeError) {
+      setActiveStep(1)
+      setError(saveError.message)
       return
     }
     setError(saveError instanceof Error ? saveError.message : fallback)
   }
 
+  /** Conflict, choice 1: discard the edits of this page and load what the server has. */
   function reloadServerVersion() {
-    setSyncConflict(null)
+    setConflict(null)
     setError(null)
     setReloadAttempt((value) => value + 1)
+  }
+
+  /**
+   * Conflict, choice 2: keep the edits of this page and save them over the
+   * newer server copy — the same action again, on top of its current
+   * syncVersion (the structural lock and every server check still apply).
+   */
+  async function overwriteWithMyEdits() {
+    if (!conflict || !user || resolvingConflict) return
+    const { intent } = conflict
+    setResolvingConflict(true)
+    setError(null)
+    try {
+      const fresh = await loadOwnedStudy(experimentId, user.id)
+      if (!fresh) throw new Error('The server returned an invalid experiment.')
+      setSavedCounts(fresh.counts)
+      setSavedParticipantCount(fresh.experiment.participantCount)
+      setSavedSyntheticRunStatus(fresh.experiment.syntheticRunStatus ?? 'idle')
+      setConflict(null)
+      setSavedDraft(fresh.experiment)
+      setSavedShareData(Boolean(fresh.experiment.shareData))
+      await performSave(intent, {
+        syncVersion: fresh.experiment.syncVersion,
+        savedStatus: fresh.experiment.status,
+        savedEmails: fresh.experiment.participantEmails,
+        // Overwriting: every import is compared with the server copy just read.
+        savedDraft: fresh.experiment,
+        savedShareData: Boolean(fresh.experiment.shareData),
+      })
+    } catch (loadError) {
+      setConflict(null)
+      setError(loadError instanceof ApiError && loadError.status === 404
+        ? 'This experiment no longer exists on the server (it was deleted elsewhere). Your edits were not saved.'
+        : loadError instanceof Error ? loadError.message : 'Could not read the server version.')
+    } finally {
+      setResolvingConflict(false)
+    }
   }
 
   /** Returns false when the server asks for explicit confirmation to replace existing results (409 SYNTHETIC_RESULTS_EXIST). */
@@ -630,7 +813,7 @@ export default function CreateExperimentPage() {
     try {
       await startSyntheticRun(syntheticReplaceTarget, true)
       setSyntheticReplaceTarget(null)
-      navigate('/researcher')
+      leavePage('/researcher')
     } catch (startError) {
       setSyntheticReplaceTarget(null)
       setActiveStep(3)
@@ -640,23 +823,40 @@ export default function CreateExperimentPage() {
     }
   }
 
-  async function saveExperiment(e: FormEvent) {
+  function saveExperiment(e: FormEvent) {
     e.preventDefault()
-    if (saving) return
-    setError(null)
-    setSyncConflict(null)
-    setInvitationDeliveries([])
     const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
-    const publishNow = submitter?.value === 'publish'
-    if (publishNow) setPublishConfirmationOpen(false)
+    void performSave(submitter?.value === 'publish' ? 'publish' : 'save')
+  }
+
+  /**
+   * One save action: validation, the save (and publish), then the follow-ups
+   * — invitations for a newly published email study or for addresses added to
+   * a published one, the synthetic run of a newly published synthetic study —
+   * and back to the dashboard. `base` overrides the page's server state (the
+   * conflict "overwrite" path saves on top of the version it just read).
+   */
+  async function performSave(intent: SaveIntent, baseOverride?: SaveBase) {
+    if (savingRef.current) return
+    setError(null)
+    setConflict(null)
+    setInvitationDeliveries([])
+    setSaveWarnings([])
+    if (intent === 'publish') setPublishConfirmationOpen(false)
+    const base: SaveBase = baseOverride ?? { syncVersion, savedStatus, savedEmails, savedDraft, savedShareData }
+    const willBePublished = intent === 'publish' || base.savedStatus === 'published'
     const issue = validateExperimentDraft({
       name,
+      participantInstructions,
+      datasetName,
+      metadata,
       experimentPurpose,
       trainingVideoSelection,
       trainingVideoIds,
       datasetMode,
       selectedExistingDatasetId,
-      hasSelectedExistingDatabase: Boolean(selectedExistingDatabase),
+      // Editing an existing-dataset study: its rows are on the server already.
+      hasSelectedExistingDatabase: Boolean(selectedExistingSource) || (savedDraft?.datasetMode === 'existing' && selectedExistingDatasetId === `saved:${experimentId}`),
       videoIds,
       interactions,
       userIds,
@@ -696,79 +896,141 @@ export default function CreateExperimentPage() {
       recommendationLimit,
       endFormEnabled,
       questions,
-    }, { publish: publishNow })
+    }, { publish: willBePublished })
     if (issue) {
       setError(issue.message)
       setActiveStep(issue.step)
       if (issue.openPromptEditor) setPromptEditorOpen(true)
       return
     }
-    if (!publishNow) {
-      if (!user) {
-        setError('You need to be signed in as a researcher to save this draft.')
-        return
-      }
-      setSaving(true)
-      try {
-        await persistExperiment('draft', user.id)
-        navigate('/researcher')
-      } catch (saveError) {
-        reportSaveFailure(saveError, 'The draft could not be saved.')
-      } finally {
-        setSaving(false)
-      }
-      return
-    }
     if (!user) {
       setError('You need to be signed in as a researcher to save this experiment.')
       return
     }
+    savingRef.current = true
     setSaving(true)
-    let experiment: ExperimentDraft
     try {
-      experiment = await persistExperiment('published', user.id)
-    } catch (saveError) {
-      reportSaveFailure(saveError, 'The experiment could not be saved.')
-      setSaving(false)
-      return
-    }
-    try {
-      if (publishNow && participantMode === 'emailInvites') {
-        // Delivery is queued server-side (contract C4); links are returned only
-        // for invitations issued by this call and only need copying when the
-        // server could not send them itself.
-        const delivery = await sendResearchExperimentInvitations(experiment.id)
-        const needsAttention = delivery.invitations.filter(
-          (invitation) => invitation.status === 'failed' || invitation.status === 'not_configured' || invitation.status === 'expired',
-        )
-        if (needsAttention.length > 0) {
-          setInvitationDeliveries(delivery.invitations)
-          setActiveStep(3)
-          setError(
-            delivery.deliveryConfigured
-              ? `${needsAttention.length} invitation${needsAttention.length === 1 ? '' : 's'} could not be delivered. Copy the unique links below or resend them from the dashboard.`
-              : 'The study was published, but server email delivery is not configured. Set RESEND_API_KEY and EMAIL_FROM, or share the generated links below.',
+      let experiment: ExperimentDraft
+      let warnings: ResearchSaveWarning[]
+      try {
+        ;({ experiment, warnings } = await persistExperiment(intent, user.id, base))
+      } catch (saveError) {
+        reportSaveFailure(saveError, intent, intent === 'publish' ? 'The experiment could not be saved.' : 'The draft could not be saved.')
+        return
+      }
+      const newlyPublished = intent === 'publish' && base.savedStatus !== 'published'
+      try {
+        const newInvitees = experiment.participantEmails.filter((email) => !base.savedEmails.includes(email))
+        if (
+          participantMode === 'emailInvites'
+          && experiment.status === 'published'
+          && (newlyPublished || newInvitees.length > 0)
+        ) {
+          // Delivery is queued server-side (contract C4); links are returned only
+          // for invitations issued by this call (new addresses, failed or expired
+          // ones) and only need copying when the server could not send them itself.
+          const delivery = await sendResearchExperimentInvitations(experiment.id)
+          const needsAttention = delivery.invitations.filter(
+            (invitation) => invitation.status === 'failed' || invitation.status === 'not_configured' || invitation.status === 'expired',
           )
+          if (needsAttention.length > 0) {
+            setInvitationDeliveries(delivery.invitations)
+            setActiveStep(3)
+            setError(
+              delivery.deliveryConfigured
+                ? `${needsAttention.length} invitation${needsAttention.length === 1 ? '' : 's'} could not be delivered. Copy the unique links below or resend them from the dashboard.`
+                : 'The study was saved, but server email delivery is not configured. Set RESEND_API_KEY and EMAIL_FROM, or share the generated links below.',
+            )
+            return
+          }
+        }
+        if (newlyPublished && participantMode === 'synthetic') {
+          const started = await startSyntheticRun(experiment.id, false)
+          if (!started) {
+            setSyntheticReplaceTarget(experiment.id)
+            return
+          }
+        }
+        if (warnings.length > 0) {
+          // Saved — but the researcher should read these before leaving (e.g. guessable participant ids).
+          setSaveWarnings(warnings)
           return
         }
-      }
-      if (publishNow && participantMode === 'synthetic') {
-        const started = await startSyntheticRun(experiment.id, false)
-        if (!started) {
-          setSyntheticReplaceTarget(experiment.id)
-          return
+        leavePage('/researcher')
+      } catch (followUpError) {
+        setActiveStep(3)
+        if (followUpError instanceof ApiError && followUpError.code === RESEARCH_ERROR_CODES.invitationQuotaExceeded) {
+          setError(`The study was saved, but no invitation was sent: ${followUpError.message} Send them from the dashboard (Invitations) once your daily email allowance resets, or share fewer at a time.`)
+        } else {
+          setError(followUpError instanceof Error ? followUpError.message : 'The experiment was saved but the follow-up step failed.')
         }
       }
-      navigate('/researcher')
-    } catch (saveError) {
-      setActiveStep(3)
-      setError(saveError instanceof Error ? saveError.message : 'The experiment was saved but the follow-up step failed.')
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
 
-  if (editingLoading) return <div className="page-fallback" role="status">Loading experiment setup…</div>
+  // ---- unsaved changes -------------------------------------------------------
+  // The draft this page would save, compared with the one loaded or last saved.
+  const snapshot = draftSnapshot(buildExperimentDraft(savedStatus ?? 'draft'), {
+    customizedPrompts,
+    selectedDatasetId: selectedExistingDatasetId,
+  })
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
+  useEffect(() => {
+    // After the load (or at once for a new experiment) and after every save.
+    if (!editingLoading) setBaseline(snapshotRef.current)
+  }, [editingLoading, rebaselineToken])
+  const dirty = !editingLoading && hasUnsavedChanges(baseline, snapshot)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+  /** Set right before this page navigates away on purpose (after a save). */
+  const leavingRef = useRef(false)
+  const shouldBlock = useCallback<BlockerFunction>(
+    ({ currentLocation, nextLocation }) => dirtyRef.current
+      && !leavingRef.current
+      && currentLocation.pathname !== nextLocation.pathname,
+    [],
+  )
+  const blocker = useBlocker(shouldBlock)
+  // Signing out would discard the edits too: AuthContext asks first, then lets the page go.
+  useEffect(() => registerLogoutGuard({
+    reason: () => (dirtyRef.current && !leavingRef.current ? UNSAVED_EDITS_ON_SIGN_OUT : null),
+    onConfirmed: () => {
+      leavingRef.current = true
+    },
+  }), [])
+  useEffect(() => {
+    if (!dirty) return
+    // Reload, tab close, external links: the browser asks before discarding the edits.
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
+  const stayOnPage = useCallback(() => blocker.reset?.(), [blocker])
+
+  function leavePage(path: string) {
+    leavingRef.current = true
+    navigate(path)
+  }
+
+  if (editingLoading) {
+    return <div className="page-fallback" role="status">{existingDatasetProgress ?? 'Loading experiment setup…'}</div>
+  }
+
+  const lockReason = editingExperimentId
+    ? structureLockReason(
+        { participantCount: savedParticipantCount, syntheticRunStatus: savedSyntheticRunStatus },
+        savedCounts,
+        savedImports,
+      )
+    : null
+  const structureLocked = Boolean(lockReason) && !syntheticRunActive({ syntheticRunStatus: savedSyntheticRunStatus })
 
   return (
     <div className="builder-page">
@@ -796,14 +1058,33 @@ export default function CreateExperimentPage() {
             </button>
           ))}
         </nav>
+        {lockReason && <div id="builder-lock-reason" className="builder-warning builder-error" role="status">{lockReason}</div>}
         {error && <div className="form-error builder-error" role="alert">{error}</div>}
-        {syncConflict && (
+        {saveNotice && <div className="builder-warning builder-error" role="status">{saveNotice}</div>}
+        {saveWarnings.length > 0 && (
+          <div className="builder-warning builder-error" role="alert">
+            <strong>The study was saved. Please read before you continue:</strong>
+            {saveWarnings.map((warning) => <p key={warning.code}>{warning.message}</p>)}
+            <button type="button" className="btn btn-primary" onClick={() => leavePage('/researcher')}>Continue to the dashboard</button>
+          </div>
+        )}
+        {conflict && (
           <div className="builder-conflict" role="alert">
-            <strong>This experiment changed on the server since you opened it.</strong>
-            <span>{syncConflict} Your edits are still here. Reload the server version to discard them, or keep editing and save again after reviewing.</span>
+            <strong>This experiment changed on the server since you opened it (for example in another tab).</strong>
+            <span>
+              Your edits are still on this page and nothing was saved. Reload the server version to discard them, or
+              keep your edits and save them over the server version.
+            </span>
             <div className="builder-conflict__actions">
-              <button type="button" className="btn btn-primary" onClick={reloadServerVersion}>Reload server version</button>
-              <button type="button" className="btn" onClick={() => setSyncConflict(null)}>Keep my edits</button>
+              <button type="button" className="btn" onClick={reloadServerVersion} disabled={resolvingConflict}>
+                Reload server version
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => void overwriteWithMyEdits()} disabled={resolvingConflict || saving}>
+                {resolvingConflict ? 'Saving your edits…' : conflict.intent === 'publish' ? 'Keep my edits and publish them' : 'Keep my edits and overwrite'}
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={() => setConflict(null)} disabled={resolvingConflict}>
+                Decide later
+              </button>
             </div>
           </div>
         )}
@@ -819,6 +1100,9 @@ export default function CreateExperimentPage() {
               setVideoFormat={setVideoFormat}
               participantInstructions={participantInstructions}
               setParticipantInstructions={setParticipantInstructions}
+              participantLanguage={participantLanguage}
+              setParticipantLanguage={setParticipantLanguage}
+              structureLocked={structureLocked}
             />
           )}
 
@@ -832,6 +1116,8 @@ export default function CreateExperimentPage() {
               selectedExistingDatasetId={selectedExistingDatasetId}
               existingDatasetLoadingId={existingDatasetLoadingId}
               chooseSharedDataset={chooseSharedDataset}
+              existingDatasetProgress={existingDatasetProgress}
+              structureLocked={structureLocked}
               datasetName={datasetName}
               setDatasetName={setDatasetName}
               videoIds={videoIds}
@@ -853,6 +1139,7 @@ export default function CreateExperimentPage() {
           )}
 
           {activeStep === 2 && experimentPurpose === 'recommender' && (
+            <fieldset className="builder-lock" disabled={structureLocked} aria-describedby={structureLocked ? 'builder-lock-reason' : undefined}>
             <RecommenderStep
               preFilteringEnabled={preFilteringEnabled}
               setPreFilteringEnabled={setPreFilteringEnabled}
@@ -899,9 +1186,11 @@ export default function CreateExperimentPage() {
               customPostFilterCode={customPostFilterCode}
               setCustomPostFilterCode={setCustomPostFilterCode}
             />
+            </fieldset>
           )}
 
           {activeStep === 2 && experimentPurpose === 'training' && (
+            <fieldset className="builder-lock" disabled={structureLocked} aria-describedby={structureLocked ? 'builder-lock-reason' : undefined}>
             <TrainingSelectionStep
               trainingVideoSelection={trainingVideoSelection}
               setTrainingVideoSelection={setTrainingVideoSelection}
@@ -910,6 +1199,7 @@ export default function CreateExperimentPage() {
               datasetMode={datasetMode}
               trainingVideoCount={trainingVideoCount}
             />
+            </fieldset>
           )}
 
           {activeStep === 3 && (
@@ -933,6 +1223,7 @@ export default function CreateExperimentPage() {
               syntheticRunCount={syntheticRunCount}
               updateSyntheticPersona={updateSyntheticPersona}
               setPromptEditorOpen={setPromptEditorOpen}
+              structureLocked={structureLocked}
             />
           )}
 
@@ -955,6 +1246,7 @@ export default function CreateExperimentPage() {
               setRecommendationLimit={setRecommendationLimit}
               shareData={shareData}
               setShareData={setShareData}
+              shareDataTiming={savedStatus === 'published' ? 'published' : savedStatus === 'archived' ? 'archived' : 'onPublish'}
               feedbackTypes={feedbackTypes}
               toggleFeedback={toggleFeedback}
               endFormEnabled={endFormEnabled}
@@ -963,6 +1255,7 @@ export default function CreateExperimentPage() {
               setQuestions={setQuestions}
               updateQuestion={updateQuestion}
               removeQuestion={removeQuestion}
+              structureLocked={structureLocked}
             />
           )}
 
@@ -1001,9 +1294,15 @@ export default function CreateExperimentPage() {
               Previous
             </button>
             {activeStep === builderSteps.length - 1 ? (
-              <button type="button" className="btn btn-primary" disabled={saving} onClick={() => setPublishConfirmationOpen(true)}>
-                {participantMode === 'synthetic' ? 'Run experiment' : 'Publish study'}
-              </button>
+              savedStatus === 'published' ? (
+                <button type="submit" className="btn btn-primary" value="save" disabled={saving}>
+                  {saving ? 'Saving...' : 'Save changes'}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary" disabled={saving} onClick={() => setPublishConfirmationOpen(true)}>
+                  {participantMode === 'synthetic' ? 'Run experiment' : 'Publish study'}
+                </button>
+              )
             ) : (
               <button type="button" className="btn btn-primary" onClick={() => setActiveStep((step) => Math.min(builderSteps.length - 1, step + 1))}>
                 Next
@@ -1036,6 +1335,8 @@ export default function CreateExperimentPage() {
           existingDatasetLoadingId={existingDatasetLoadingId}
           setPublishConfirmationOpen={setPublishConfirmationOpen}
           editingExperimentId={editingExperimentId}
+          savedStatus={savedStatus}
+          dirty={dirty}
         />
 
         {promptEditorOpen && (
@@ -1064,6 +1365,10 @@ export default function CreateExperimentPage() {
             syntheticRunCount={syntheticRunCount}
             saving={saving}
           />
+        )}
+
+        {blocker.state === 'blocked' && (
+          <UnsavedChangesDialog onStay={stayOnPage} onLeave={() => blocker.proceed?.()} />
         )}
 
         {syntheticReplaceTarget && (

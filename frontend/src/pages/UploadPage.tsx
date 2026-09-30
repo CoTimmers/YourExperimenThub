@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ApiError } from '../api/client.ts'
 import { uploadVideo } from '../api/endpoints.ts'
 import type { Visibility } from '../api/types.ts'
+import { CLIENT_MAX_UPLOAD_MB, uploadErrorMessage } from '../lib/uploadErrors.ts'
 
-const MAX_UPLOAD_MB = 500
+const MAX_UPLOAD_MB = CLIENT_MAX_UPLOAD_MB
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 const MAX_TITLE_LEN = 100
 const MAX_DESCRIPTION_LEN = 5000
 const MAX_TAGS = 10
 const MAX_TAG_LEN = 30
+/** The server's `tags` field: one comma-separated string of at most 1 000 characters. */
+const MAX_TAGS_INPUT_LEN = 1000
 
 const VISIBILITY_OPTIONS: Array<{ value: Visibility; label: string; hint: string }> = [
   { value: 'public', label: 'Public', hint: 'Everyone can watch — appears in the home feed and search.' },
@@ -60,20 +62,6 @@ function tagsProblem(tags: string[]): string | null {
 
 function fileNameToTitle(name: string): string {
   return name.replace(/\.[^.]+$/, '').slice(0, MAX_TITLE_LEN)
-}
-
-function uploadErrorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 413) {
-      return err.code === 'QUOTA_EXCEEDED'
-        ? 'You have reached your storage quota. Delete some videos in Studio and try again.'
-        : 'The server rejected the file as too large.'
-    }
-    if (err.status === 429) return 'Upload limit reached (10 uploads per hour). Please wait a while and try again.'
-    if (err.status === 0) return `${err.message}. Check your connection and try again.`
-    return err.message
-  }
-  return 'Something went wrong during the upload. Please try again.'
 }
 
 function UploadGlyph() {
@@ -286,6 +274,7 @@ export default function UploadPage() {
                 id="up-tags-input"
                 className="input"
                 value={tagsInput}
+                maxLength={MAX_TAGS_INPUT_LEN}
                 disabled={uploading}
                 placeholder="gaming, tutorial, music"
                 onChange={(e) => setTagsInput(e.currentTarget.value)}

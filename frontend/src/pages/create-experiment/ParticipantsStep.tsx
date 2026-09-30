@@ -26,6 +26,8 @@ interface ParticipantsStepProps {
   syntheticRunCount: number
   updateSyntheticPersona: (id: string, patch: Partial<SyntheticPersona>) => void
   setPromptEditorOpen: Dispatch<SetStateAction<boolean>>
+  /** Data collection started: the participant mode and imported participants can no longer change (contract C14). */
+  structureLocked: boolean
 }
 
 export default function ParticipantsStep({
@@ -48,13 +50,14 @@ export default function ParticipantsStep({
   syntheticRunCount,
   updateSyntheticPersona,
   setPromptEditorOpen,
+  structureLocked,
 }: ParticipantsStepProps) {
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 4 of 6</div>
       <h2>Participants</h2>
       <p>Choose how participants enter the study and how their identity is recorded.</p>
-      <div className="builder-options">
+      <fieldset className="builder-lock builder-options" disabled={structureLocked}>
         {PARTICIPANT_MODE_OPTIONS.map((option) => (
           <label className="builder-option" key={option.value}>
             <input
@@ -69,10 +72,24 @@ export default function ParticipantsStep({
             </span>
           </label>
         ))}
-      </div>
+      </fieldset>
+
+      {participantMode !== 'synthetic' && (
+        <div className="builder-format" style={{ marginTop: 16 }}>
+          <strong>Participant identifiers</strong>
+          <span className="muted">
+            Participants sign up with an email and a password only; the platform assigns each of them a study-specific
+            participant id. To link a recruitment id (Prolific, SONA, a panel), append it to the study link as{' '}
+            <code>?PROLIFIC_PID=…</code>, <code>?participant=…</code> or <code>?pid=…</code> (for Prolific:{' '}
+            <code>?PROLIFIC_PID={'{{%PROLIFIC_PID%}}'}</code>). It is stored as the participant's <code>externalId</code> and
+            never becomes a public name. With manual arm assignment, the id must be one of the preassigned participant ids
+            below; participants without it in their link are asked to type it.
+          </span>
+        </div>
+      )}
 
       {participantMode === 'openCode' && (
-        <div className="field" style={{ marginTop: 16 }}>
+        <fieldset className="builder-lock field" style={{ marginTop: 16 }} disabled={structureLocked}>
           <label htmlFor="user-ids">Preassigned participant IDs (optional)</label>
           <textarea
             id="user-ids"
@@ -80,12 +97,15 @@ export default function ParticipantsStep({
             value={userIds}
             maxLength={EXPERIMENT_LIMITS.userIdsMaxLength}
             onChange={(event) => setUserIds(event.currentTarget.value)}
-            placeholder={`participant_id,algorithm_id\nP001,popularity\nP002,content-tags`}
+            placeholder={`participant_id,algorithm_id\n5f3c2a1b9e8d7c6b5a4f3e2d,popularity\n64b8f0e2c1a9d7e6f5b4a3c2,content-tags`}
           />
           <span className="muted">
-            Leave empty for open enrollment. Add algorithm_id only when using manual recommender assignment.
+            Leave empty for open enrollment. Add algorithm_id only when using manual recommender assignment. With
+            manual assignment a participant claims a row by typing its id, so anyone who guesses an id can take that
+            participant's place: use long random ids (your recruitment platform's participant ids, e.g. Prolific PIDs,
+            or UUIDs), never short or numbered ids such as P001, P002.
           </span>
-        </div>
+        </fieldset>
       )}
 
       {participantMode === 'emailInvites' && (
@@ -96,6 +116,7 @@ export default function ParticipantsStep({
               id="participant-emails"
               className="input"
               value={participantEmailsText}
+              maxLength={EXPERIMENT_LIMITS.participantEmailsMax * (EXPERIMENT_LIMITS.participantEmailMaxLength + 2)}
               onChange={(event) => {
                 setParticipantEmailsText(event.currentTarget.value)
                 setInvitationDeliveries([])

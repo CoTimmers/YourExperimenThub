@@ -5,7 +5,7 @@ clients, contexts, or shared components, and never call `fetch` directly.
 
 ## Pages App.tsx expects (default exports, exact file names)
 
-`src/pages/HomePage.tsx` (`/`) · `WatchPage.tsx` (`/watch/:id`) ·
+`src/pages/RoleLandingPage.tsx` (`/`) · `HomePage.tsx` (`/browse`) · `WatchPage.tsx` (`/watch/:id`) ·
 `SearchPage.tsx` (`/search?q=`) · `ChannelPage.tsx` (`/channel/:handle`) ·
 `UploadPage.tsx` (`/upload`) · `StudioPage.tsx` (`/studio`) ·
 `LoginPage.tsx` (`/login`) · `RegisterPage.tsx` (`/register`) ·
@@ -14,24 +14,32 @@ clients, contexts, or shared components, and never call `fetch` directly.
 
 - Each file `export default`s its component. They are lazy-loaded; `<Suspense>`
   already wraps the router outlet in `Layout` — no per-page Suspense needed.
-- `/upload /studio /subscriptions /history /liked` are already wrapped in
-  `RequireAuth` (redirects anonymous users to `/login` with
-  `state.from = pathname + search`). LoginPage should honor
-  `location.state?.from` after a successful login.
+- App.tsx is a **data router** (`createBrowserRouter` + `RouterProvider`), so
+  pages may block navigation with `useBlocker` (the experiment builder's
+  unsaved-changes guard). Page tests that use `useBlocker` render with
+  `createMemoryRouter` + `RouterProvider`; the others keep `MemoryRouter`.
+- `/subscriptions /history /liked` are wrapped in `RequireAuth`; `/upload` and
+  `/studio` are researcher-only (`RoleGate`). Both redirect anonymous users to
+  `lib/loginRedirect.ts` `loginPathFor()` = `/login?role&from=<pathname+search>`
+  (+ the page's `?lang=`), with `state.from` too. LoginPage/RegisterPage follow
+  `from` only through `lib/safeRedirect.ts` (`isLocalPath`, `redirectTarget`):
+  never build a redirect from `from`/`next` values without it.
 - 404 is an inline `NotFound` in App.tsx — nothing to build.
 
 ## src/api/client.ts
 
 ```ts
 api.get<T>(path, options?)            // path is relative to /api/v1, e.g. '/videos'
+api.download(path, fallbackName)      // authenticated GET of a streamed attachment → { blob, filename }
 api.post<T>(path, body?, options?)
 api.patch<T>(path, body?, options?)
 api.put<T>(path, body?, options?)
 api.del<T = void>(path, options?)
 api.upload<T>(path, formData, onProgress?, options?)  // onProgress(percent: 0–100 int)
-// options = { signal?: AbortSignal } — aborted calls reject with ApiError(0, 'ABORTED')
+// options = { signal?: AbortSignal; keepalive?: boolean } — aborted calls reject with ApiError(0, 'ABORTED');
+// keepalive issues fetch(…, { keepalive: true }) at once (single attempt, no 401 refresh) for pages going away
 
-class ApiError extends Error { status: number; code: string; message: string }
+class ApiError extends Error { status: number; code: string; message: string; retryAfterSeconds?: number }
 qs(params)            // '?a=1&b=2' from defined/non-empty values, else ''
 apiPath`/channels/${handle}`   // encodes every interpolated path segment — always use it
 getAccessToken() / hasSession() / startSession(token) / endSession()
@@ -41,7 +49,6 @@ refreshSession() / ensureSession()
 - The access token lives **in memory only**. The refresh token is an HttpOnly
   cookie (`yeh_refresh`, path `/api/v1/auth`) that JavaScript never sees;
   `/auth/refresh` and `/auth/logout` are sent with `X-YEH-Session: 1`.
-  Legacy `accessToken`/`refreshToken` localStorage keys are deleted at startup.
 - Startup: every `api.*` call first awaits `ensureSession()`, which runs one
   refresh when this browser has a session hint (`yeh.session`, not a
   credential), so a reload restores the session before the first request.
@@ -83,7 +90,7 @@ uploadVideo({ file, title, description?, tags?, visibility? }, onProgress?): Pro
   // tags = ONE comma-separated string ("a,b,c"), ≤10 tags, each ≤30 chars
 updateVideo(id, { title?, description?, tags?, visibility? }): Promise<VideoFull>
 deleteVideo(id): Promise<void>
-postView(id): Promise<void>       // fire on watch; when authed it also writes history
+postView(id): Promise<{ counted }> // fire on watch (outside studies); when authed it also writes history
 setReaction(id, 'like' | 'dislike' | 'none'): Promise<ReactionResult>
 
 // Comments
@@ -144,7 +151,9 @@ const { user, ready, login, register, logout, refreshUser } = useAuth()
 
 ```tsx
 <Layout />                       // used by App.tsx only (navbar + sidebar + outlet)
-<VideoCard video={VideoCard} variant?='grid'|'row' />   // 'row' for related/compact lists
+<VideoCard video={VideoCard} variant?='grid'|'row' experimentCode? rank? slateId? preview? />
+  // 'row' for related/compact lists; with experimentCode it is a study card: no channel links,
+  // counts in the study language, and { studySlate: { slateId, rank } } in the link's navigation state
 <VideoCardSkeleton />            // named export from VideoCard.tsx
 <VideoGrid videos={VideoCard[]} loading? hasMore? loadMore? skeletonCount? />
   // handles skeletons + infinite scroll (IntersectionObserver sentinel);
@@ -154,7 +163,7 @@ const { user, ready, login, register, logout, refreshUser } = useAuth()
                  onChange?={(subscribed, subscriberCount) => void} />
   // optimistic; redirects anon to /login; renders null on your own channel
 <EmptyState title={string} message?={string} icon?={ReactNode} action?={ReactNode} />
-<Spinner size?={number} />
+<Spinner size?={number} label?={string /* accessible name, default "Loading" */} />
 ```
 
 ## src/lib/format.ts
@@ -182,6 +191,16 @@ formatDuration(3723)   // '1:02:03'   (754 -> '12:34', 0 -> '0:00')
 
 Dark theme only; base font 14px Roboto stack; responsive breakpoints at
 1100px (sidebar → icon rail) and 640px (sidebar hidden, grid → 1 column).
+
+## Researcher-page helpers
+
+- `lib/polling.ts` — `usePolling(active, restartKey, { intervalMs, run(signal), onResult, onError? })`:
+  sequential (never overlapping), paused in a hidden tab, exponential back-off
+  with jitter after failures (Retry-After honoured), stops on permanent 4xx.
+  Use it for every poller instead of `setInterval`.
+- `lib/motion.ts` — `scrollIntoViewRespectingMotion(el)`: scripted smooth
+  scrolling that becomes instant under `prefers-reduced-motion` (the global
+  CSS rule cannot reach JavaScript scrolling).
 
 ## Conventions
 

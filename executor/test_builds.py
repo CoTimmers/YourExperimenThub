@@ -31,7 +31,7 @@ class BuildManagerTests(unittest.TestCase):
 
     def test_successful_build_lifecycle(self) -> None:
         manager, driver = self.manager()
-        status, body = manager.request(["tinypkg==0.1.0"])
+        status, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
         self.assertEqual((status, body["status"]), (202, "building"))
         tag = image_tag_for(content_hash("scientific-cpu-1", ["tinypkg==0.1.0"]))
         self.assertEqual(body["imageTag"], tag)
@@ -48,7 +48,7 @@ class BuildManagerTests(unittest.TestCase):
         self.assertIn("Dockerfile", driver.contexts[tag])
         self.assertIn("site-packages/tinypkg/__init__.py", driver.contexts[tag])
         # Content-addressed reuse.
-        status, body = manager.request(["tinypkg==0.1.0"])
+        status, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
         self.assertEqual((status, body["status"], body["imageTag"]), (200, "ready", tag))
         self.assertEqual(body["sizeBytes"], result["sizeBytes"])
         self.assertEqual(manager.image_info(tag)["packages"], result["packages"])
@@ -59,14 +59,14 @@ class BuildManagerTests(unittest.TestCase):
 
     def test_in_progress_build_is_shared(self) -> None:
         manager, _ = self.manager("hang", build_timeout_seconds=30.0)
-        _, first = manager.request(["x==1"])
-        status, second = manager.request(["x==1"])
+        _, first = manager.request(["x==1"], "tenant-1")
+        status, second = manager.request(["x==1"], "tenant-1")
         self.assertEqual((status, second["buildId"]), (202, first["buildId"]))
         manager.driver.kill(f"yeh-build-{first['buildId'][:12]}")
 
     def test_delete_image_cancels_running_build(self) -> None:
         manager, driver = self.manager("hang", build_timeout_seconds=30.0)
-        _, body = manager.request(["slow==1"])
+        _, body = manager.request(["slow==1"], "tenant-1")
         time.sleep(0.3)
         self.assertFalse(manager.delete_image(body["imageTag"]))
         result = self.wait(manager, body["buildId"], timeout=20)
@@ -75,7 +75,7 @@ class BuildManagerTests(unittest.TestCase):
         self.assertIn(f"yeh-build-{body['buildId'][:12]}", driver.killed)
         self.assertEqual(driver.images, {})
         # A new request for the same requirements starts a fresh build.
-        status, again = manager.request(["slow==1"])
+        status, again = manager.request(["slow==1"], "tenant-1")
         self.assertEqual(status, 202)
         self.assertNotEqual(again["buildId"], body["buildId"])
         manager.delete_image(again["imageTag"])
@@ -83,9 +83,9 @@ class BuildManagerTests(unittest.TestCase):
 
     def test_existing_image_reports_zero_cpu(self) -> None:
         manager, _ = self.manager()
-        _, body = manager.request(["tinypkg==0.1.0"])
+        _, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
         self.wait(manager, body["buildId"])
-        status, reused = manager.request(["tinypkg==0.1.0"])
+        status, reused = manager.request(["tinypkg==0.1.0"], "tenant-1")
         self.assertEqual(status, 200)
         record = manager.status(reused["buildId"])
         assert record is not None
@@ -93,7 +93,7 @@ class BuildManagerTests(unittest.TestCase):
 
     def test_pip_failure(self) -> None:
         manager, _ = self.manager("fail")
-        _, body = manager.request(["nope==1.0"])
+        _, body = manager.request(["nope==1.0"], "tenant-1")
         result = self.wait(manager, body["buildId"])
         self.assertEqual(result["status"], "failed")
         self.assertIn("pip could not install", result["error"])
@@ -102,19 +102,19 @@ class BuildManagerTests(unittest.TestCase):
 
     def test_size_cap_messages(self) -> None:
         manager, _ = self.manager("nospace")
-        _, body = manager.request(["torch==2.4.0"])
+        _, body = manager.request(["torch==2.4.0"], "tenant-1")
         result = self.wait(manager, body["buildId"])
         self.assertIn("16 MB size cap", result["error"])
         self.assertIn("torch", result["error"])
         manager, _ = self.manager("huge")
-        _, body = manager.request(["big==1"])
+        _, body = manager.request(["big==1"], "tenant-1")
         result = self.wait(manager, body["buildId"])
         self.assertEqual(result["status"], "failed")
         self.assertIn("size cap", result["error"])
 
     def test_base_conflict(self) -> None:
         manager, driver = self.manager("conflict")
-        _, body = manager.request(["oldnumpy-user==1"])
+        _, body = manager.request(["oldnumpy-user==1"], "tenant-1")
         result = self.wait(manager, body["buildId"])
         self.assertEqual(result["status"], "failed")
         self.assertIn("base image provides numpy 2.5.3", result["error"])
@@ -123,7 +123,7 @@ class BuildManagerTests(unittest.TestCase):
     def test_invalid_layers(self) -> None:
         for scenario in ("symlink", "traversal"):
             manager, driver = self.manager(scenario)
-            _, body = manager.request([f"{scenario}==1"])
+            _, body = manager.request([f"{scenario}==1"], "tenant-1")
             result = self.wait(manager, body["buildId"])
             self.assertEqual(result["status"], "failed", scenario)
             self.assertIn("invalid layer", result["error"])
@@ -133,7 +133,7 @@ class BuildManagerTests(unittest.TestCase):
         manager, driver = self.manager("hang", build_timeout_seconds=30.0)
         manager.config = test_config(build_timeout_seconds=30.0)
         object.__setattr__(manager.config, "build_timeout_seconds", 1.0)
-        _, body = manager.request(["slow==1"])
+        _, body = manager.request(["slow==1"], "tenant-1")
         result = self.wait(manager, body["buildId"], timeout=20)
         self.assertEqual(result["status"], "failed")
         self.assertIn("exceeded its 1 second limit", result["error"])
@@ -142,7 +142,7 @@ class BuildManagerTests(unittest.TestCase):
     def test_docker_build_failure(self) -> None:
         manager, driver = self.manager()
         driver.fail_docker_build = True
-        _, body = manager.request(["tinypkg==0.1.0"])
+        _, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
         result = self.wait(manager, body["buildId"])
         self.assertEqual(result["status"], "failed")
         self.assertIn("Assembling", result["error"])
@@ -150,14 +150,53 @@ class BuildManagerTests(unittest.TestCase):
     def test_storage_full(self) -> None:
         manager, _ = self.manager(env_total_max_gb=0.001, env_max_mb=16)
         with self.assertRaises(StorageFull):
-            manager.request(["x==1"])
+            manager.request(["x==1"], "tenant-1")
+
+    def test_a_failure_on_the_executor_side_never_leaks_a_build_container(self) -> None:
+        """REVIEW-2 P-3 (BuildContainerLeak): the scratch spool could not be
+        created (scratch full/unmounted, here a file) after the build
+        container was started: the build failed and released its slot while
+        the container kept running, beyond MAX_CONCURRENT_BUILDS."""
+        import os
+        import tempfile
+
+        handle, scratch_file = tempfile.mkstemp(prefix="yeh-not-a-dir-")
+        os.close(handle)
+        self.addCleanup(os.unlink, scratch_file)
+        manager, driver = self.manager("hang", scratch_dir=scratch_file, max_concurrent_builds=1, max_pending_builds=4,
+                                       max_builds_per_tenant=4, build_timeout_seconds=30.0)
+        builds = [manager.request(["tinypkg==0.1.0"], "tenant-1")[1], manager.request(["otherpkg==1.0.0"], "tenant-1")[1]]
+        results = [self.wait(manager, body["buildId"]) for body in builds]
+        self.assertEqual([result["status"] for result in results], ["failed", "failed"])
+        self.assertTrue(all("Build failed" in result["error"] for result in results), results)
+        alive = [name for name, process in driver.processes.items() if process.poll() is None]
+        self.assertEqual(alive, [], "a failed build left its container running")
+        # The spool is prepared before the container: none was even started.
+        self.assertEqual(driver.processes, {})
+
+    def test_a_failure_after_the_container_started_kills_it(self) -> None:
+        manager, driver = self.manager("hang", build_timeout_seconds=30.0)
+
+        def exploding_clean(*_args, **_kwargs):
+            raise OSError(28, "No space left on device")
+
+        import yeh_executor.builds as builds_module
+
+        original = builds_module.clean_overlay_tar
+        builds_module.clean_overlay_tar = exploding_clean
+        self.addCleanup(setattr, builds_module, "clean_overlay_tar", original)
+        _, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
+        result = self.wait(manager, body["buildId"])
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual([name for name, process in driver.processes.items() if process.poll() is None], [])
+        self.assertIn(f"yeh-build-{body['buildId'][:12]}", driver.killed)
 
     def test_unknown_build_and_prune(self) -> None:
         manager, _ = self.manager(build_history_size=2)
         self.assertIsNone(manager.status("0" * 32))
         ids = []
         for index in range(3):
-            build_id = manager.request([f"p{index}==1"])[1]["buildId"]
+            build_id = manager.request([f"p{index}==1"], "tenant-1")[1]["buildId"]
             ids.append(build_id)
             self.wait(manager, build_id)
         manager.prune()

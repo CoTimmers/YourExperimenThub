@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
+import json
 import os
 import queue
 import secrets
@@ -19,7 +20,7 @@ from typing import Any, Callable, Protocol
 
 from .config import Config
 from .dockercli import DockerCli, SandboxSpec, sandbox_run_args
-from .protocol import MAX_LINE_BYTES, AgentResponse, ProtocolViolation, encode_message, parse_response
+from .protocol import MAX_LINE_BYTES, AgentResponse, ProtocolViolation, new_nonce, parse_response
 
 STDERR_TAIL_BYTES = 4096
 
@@ -29,11 +30,26 @@ class SandboxError(Exception):
 
 
 class SandboxDied(SandboxError):
-    def __init__(self, message: str, *, exit_code: int | None, stderr_tail: str, killed: bool):
+    """The sandbox process is gone. ``before_call``: it was already dead (or
+    refused the request) before the request was written — the call never
+    started, so nothing of it can be blamed on the call itself."""
+
+    def __init__(self, message: str, *, exit_code: int | None, stderr_tail: str, killed: bool,
+                 before_call: bool = False):
         super().__init__(message)
         self.exit_code = exit_code
         self.stderr_tail = stderr_tail
         self.killed = killed
+        self.before_call = before_call
+
+
+class SandboxRevoked(SandboxError):
+    """The runtime lost its verification (the pool's generation moved on)
+    while this sandbox was being created or used (503 RUNTIME_UNVERIFIED,
+    never the researcher's fault)."""
+
+    def __init__(self) -> None:
+        super().__init__("The sandbox runtime lost its isolation verification; retry shortly.")
 
 
 class SandboxTimeout(SandboxError):
@@ -85,8 +101,12 @@ class DockerSandboxDriver:
             pass
 
 
-class _Oversized:
-    """Queue marker: the sandbox wrote a line longer than MAX_LINE_BYTES."""
+class _Violation:
+    """Queue marker: the sandbox broke the output discipline (see
+    ``SandboxProcess``); the reason is in ``SandboxProcess.violation``."""
+
+
+LINE_QUEUE_SIZE = 4
 
 
 def unique_name(prefix: str) -> str:
@@ -95,22 +115,73 @@ def unique_name(prefix: str) -> str:
 
 class SandboxProcess:
     """Reader threads around the attached `docker run -i` process plus a
-    serialized ``call``. Never trusts the peer: bounded lines, strict
-    parsing, kill on timeout or violation."""
+    serialized ``call``. Never trusts the peer.
 
-    def __init__(self, process: subprocess.Popen[bytes], name: str, driver: SandboxDriver):
+    Output discipline on stdout (the agent's protocol channel, which
+    researcher code can also write to — it shares the agent's process): a
+    *window* opens when a request is written (and at start, for the boot
+    line) and closes when exactly one line has arrived. Any byte on stdout
+    while no window is open, anything after the one line of a window, or a
+    line longer than MAX_LINE_BYTES is a protocol violation: the sandbox is
+    killed at once and its next/current call fails. The reader therefore
+    never buffers more than one line, whatever the sandbox writes, and the
+    line queue is bounded. stderr is kept as a 4 KiB tail; more than
+    ``idle_stderr_budget`` bytes written between calls, or more than
+    ``call_stderr_budget`` bytes during one call, is also a violation (a
+    sandbox cannot make the executor spin draining a flood)."""
+
+    def __init__(self, process: subprocess.Popen[bytes], name: str, driver: SandboxDriver, *,
+                 idle_stderr_budget: int = 1024 * 1024, call_stderr_budget: int = 8 * 1024 * 1024,
+                 on_violation: Callable[[str, str], None] | None = None):
         self.process = process
         self.name = name
         self.driver = driver
         self.killed = False
-        self._lines: queue.Queue[bytes | None | _Oversized] = queue.Queue()
+        # Set once kill() or close() ran: disposing twice is a no-op.
+        self.closed = False
+        self.violation: str | None = None
+        self.idle_stderr_budget = idle_stderr_budget
+        self.call_stderr_budget = call_stderr_budget
+        self.on_violation = on_violation
+        self._lines: queue.Queue[bytes | None | _Violation] = queue.Queue(maxsize=LINE_QUEUE_SIZE)
         self._stderr = bytearray()
         self._stderr_lock = threading.Lock()
         self._lock = threading.Lock()
+        # Window state, shared by the call thread and both readers.
+        self._window_lock = threading.Lock()
+        self._window_open = True  # the boot line is expected first
+        self._idle_stderr_bytes = 0
+        self._call_stderr_bytes = 0
         threading.Thread(target=self._read_stdout, name=f"{name}-stdout", daemon=True).start()
         threading.Thread(target=self._read_stderr, name=f"{name}-stderr", daemon=True).start()
 
     # -- readers ---------------------------------------------------------------
+
+    def _enqueue(self, item: bytes | None | _Violation) -> None:
+        try:
+            self._lines.put_nowait(item)
+        except queue.Full:  # cannot happen with one line per window; stay bounded regardless
+            pass
+
+    def _violate(self, reason: str) -> None:
+        """Record the first violation, wake a waiting call, kill the sandbox.
+
+        The kill runs on its own thread: the readers must keep draining (and
+        discarding) the attached streams meanwhile, otherwise a flooding
+        container fills the pipe to the `docker run` client and the daemon's
+        kill can stall behind the blocked attach stream."""
+        with self._window_lock:
+            if self.violation is not None:
+                return
+            self.violation = reason
+            self._window_open = False
+        self._enqueue(_Violation())
+        if self.on_violation is not None:
+            try:
+                self.on_violation(self.name, reason)
+            except Exception:  # noqa: BLE001 - logging must never break the reader
+                pass
+        threading.Thread(target=self.kill, name=f"{self.name}-kill", daemon=True).start()
 
     def _read_stdout(self) -> None:
         assert self.process.stdout is not None
@@ -123,23 +194,41 @@ class SandboxProcess:
                 except OSError:
                     chunk = b""
                 if not chunk:
-                    if buffer.strip():
-                        self._lines.put(bytes(buffer))
-                    self._lines.put(None)
+                    with self._window_lock:
+                        pending = bytes(buffer) if self._window_open and buffer.strip() else None
+                        stray = bool(buffer) and pending is None and self.violation is None
+                        if pending is not None:
+                            self._window_open = False
+                    if stray:
+                        self._violate("unsolicited output on the protocol channel")
+                    elif pending is not None:  # the agent exited right after an unterminated line
+                        self._enqueue(pending)
+                    self._enqueue(None)
                     return
-                buffer += chunk
-                while True:
-                    newline = buffer.find(b"\n")
-                    if newline < 0:
-                        break
-                    line = bytes(buffer[:newline])
-                    del buffer[: newline + 1]
-                    if line.strip():
-                        self._lines.put(line)
-                if len(buffer) > MAX_LINE_BYTES:
-                    self._lines.put(_Oversized())
-                    self._lines.put(None)
-                    return
+                violation: str | None = None
+                line: bytes | None = None
+                with self._window_lock:
+                    if self.violation is not None:
+                        continue  # being killed; drain without buffering
+                    if not self._window_open:
+                        violation = "unsolicited output on the protocol channel while no call was in flight"
+                    else:
+                        buffer += chunk
+                        newline = buffer.find(b"\n")
+                        if newline >= 0:
+                            if newline + 1 < len(buffer):
+                                violation = "more than one line on the protocol channel for one call"
+                            else:
+                                line = bytes(buffer[:newline])
+                                buffer.clear()
+                                self._window_open = False
+                        elif len(buffer) > MAX_LINE_BYTES:
+                            violation = f"a protocol line longer than {MAX_LINE_BYTES} bytes"
+                if violation is not None:
+                    buffer.clear()
+                    self._violate(violation)
+                elif line is not None:
+                    self._enqueue(line)
         finally:
             try:
                 self.process.stdout.close()
@@ -161,6 +250,18 @@ class SandboxProcess:
                     self._stderr += chunk
                     if len(self._stderr) > STDERR_TAIL_BYTES:
                         del self._stderr[: len(self._stderr) - STDERR_TAIL_BYTES]
+                flood: str | None = None
+                with self._window_lock:
+                    if self.violation is None and self._window_open:
+                        self._call_stderr_bytes += len(chunk)
+                        if self._call_stderr_bytes > self.call_stderr_budget:
+                            flood = f"more than {self.call_stderr_budget} bytes on stderr during one call"
+                    elif self.violation is None:
+                        self._idle_stderr_bytes += len(chunk)
+                        if self._idle_stderr_bytes > self.idle_stderr_budget:
+                            flood = f"more than {self.idle_stderr_budget} bytes on stderr while no call was in flight"
+                if flood is not None:
+                    self._violate(flood)
         finally:
             try:
                 self.process.stderr.close()
@@ -171,7 +272,7 @@ class SandboxProcess:
 
     @property
     def alive(self) -> bool:
-        return self.process.poll() is None
+        return self.violation is None and self.process.poll() is None
 
     def stderr_tail(self) -> str:
         with self._stderr_lock:
@@ -179,6 +280,7 @@ class SandboxProcess:
 
     def kill(self) -> None:
         self.killed = True
+        self.closed = True
         self.driver.kill(self.name)
         try:
             self.process.kill()
@@ -195,6 +297,7 @@ class SandboxProcess:
 
     def close(self, grace_seconds: float = 2.0) -> None:
         """Graceful: EOF on stdin makes the agent exit; kill after the grace."""
+        self.closed = True
         try:
             if self.process.stdin:
                 self.process.stdin.close()
@@ -210,7 +313,7 @@ class SandboxProcess:
 
     # -- protocol ----------------------------------------------------------------
 
-    def _died(self, default: str) -> SandboxDied:
+    def _died(self, default: str, *, before_call: bool = False) -> SandboxDied:
         try:
             exit_code = self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -224,42 +327,86 @@ class SandboxProcess:
             message = f"The sandbox could not be started: {tail[-300:] or 'docker run failed'}"
         else:
             message = default
-        return SandboxDied(message, exit_code=exit_code, stderr_tail=tail, killed=self.killed)
+        return SandboxDied(message, exit_code=exit_code, stderr_tail=tail, killed=self.killed, before_call=before_call)
+
+    def _violation_error(self) -> SandboxProtocolError:
+        return SandboxProtocolError(f"The sandbox violated the protocol: {self.violation}.")
 
     def wait_boot(self, timeout: float) -> AgentResponse:
-        return self._receive(timeout, expected_op="boot", stage_name="load")
+        return self._receive(timeout, expected_op="boot", stage_name="load", nonce=None)
 
     def call(self, message: dict[str, Any], timeout: float, *, stage_name: str,
              candidate_ids: list[str] | None = None) -> AgentResponse:
+        return self.send(lambda: encode_payload(message), op=str(message.get("op")), timeout=timeout,
+                         stage_name=stage_name, candidate_ids=candidate_ids)
+
+    def send(self, encode: Callable[[], bytes], *, op: str, timeout: float, stage_name: str,
+             candidate_ids: list[str] | None = None, on_sent: Callable[[], None] | None = None) -> AgentResponse:
+        """One request/reply. ``encode`` produces the request as a JSON
+        object WITHOUT the nonce and without the newline; the only reference
+        to those bytes is dropped once they are written (a large fit message
+        does not stay in memory while the project fits), and ``on_sent``
+        runs then."""
         with self._lock:
+            if self.violation is not None:
+                raise self._violation_error()
             if not self.alive:
-                raise self._died("The sandbox exited unexpectedly.")
+                raise self._died("The sandbox exited unexpectedly.", before_call=True)
+            nonce = new_nonce()
+            encoded = encode()  # an encoding error leaves the window closed
+            if not encoded.startswith(b"{") or encoded.startswith(b"{}"):
+                raise ValueError("a request must be a non-empty JSON object")
+            with self._window_lock:
+                if self.violation is not None:
+                    raise self._violation_error()
+                # Open the window before the request is written: the reply
+                # may arrive before write() returns.
+                self._window_open = True
+                self._idle_stderr_bytes = 0
+                self._call_stderr_bytes = 0
             try:
                 assert self.process.stdin is not None
-                self.process.stdin.write(encode_message(message))
+                self.process.stdin.write(b'{"nonce":"' + nonce.encode("ascii") + b'",')
+                self.process.stdin.write(memoryview(encoded)[1:])
+                self.process.stdin.write(b"\n")
                 self.process.stdin.flush()
             except (BrokenPipeError, OSError):
-                raise self._died("The sandbox exited before accepting the request.") from None
-            return self._receive(timeout, expected_op=str(message.get("op")), stage_name=stage_name,
-                                 candidate_ids=candidate_ids)
+                if self.violation is not None:
+                    raise self._violation_error() from None
+                raise self._died("The sandbox exited before accepting the request.", before_call=True) from None
+            finally:
+                del encoded
+            if on_sent is not None:
+                on_sent()
+            return self._receive(timeout, expected_op=op, stage_name=stage_name,
+                                 candidate_ids=candidate_ids, nonce=nonce)
 
     def _receive(self, timeout: float, *, expected_op: str, stage_name: str,
-                 candidate_ids: list[str] | None = None) -> AgentResponse:
+                 candidate_ids: list[str] | None = None, nonce: str | None) -> AgentResponse:
         try:
             item = self._lines.get(timeout=max(0.0, timeout))
         except queue.Empty:
             self.kill()
             raise SandboxTimeout(stage_name, timeout) from None
+        if isinstance(item, _Violation):
+            raise self._violation_error()
         if item is None:
+            if self.violation is not None:
+                raise self._violation_error()
             raise self._died("The sandbox exited unexpectedly.")
-        if isinstance(item, _Oversized):
-            self.kill()
-            raise SandboxProtocolError("The sandbox produced an oversized response.")
         try:
-            return parse_response(item, expected_op=expected_op, candidate_ids=candidate_ids)
+            return parse_response(item, expected_op=expected_op, candidate_ids=candidate_ids, expected_nonce=nonce)
         except ProtocolViolation as error:
-            self.kill()
+            self._violate(str(error))
             raise SandboxProtocolError(f"The sandbox violated the protocol: {error}") from None
+
+
+def encode_payload(message: dict[str, Any]) -> bytes:
+    """A request as compact JSON bytes, no newline (``SandboxProcess.send``
+    adds the nonce and the newline without copying the payload). The
+    intermediate str is dropped before the bytes are returned."""
+    text = json.dumps(message, separators=(",", ":"), allow_nan=False, ensure_ascii=False)
+    return text.encode("utf-8")
 
 
 def raise_for_failure(response: AgentResponse, *, output: str) -> None:
@@ -274,19 +421,30 @@ def raise_for_failure(response: AgentResponse, *, output: str) -> None:
 
 # --- warm pool -----------------------------------------------------------------
 
-SandboxKey = tuple[str, str, str, str]  # experimentId, projectHash, imageTag|"base", datasetVersion
+# tenantId, experimentId, projectHash, imageTag|"base", datasetVersion
+SandboxKey = tuple[str, str, str, str, str]
 
 
 @dataclass
 class Sandbox:
     key: SandboxKey
+    tenant_id: str
     experiment_id: str
     image: str
     process: SandboxProcess
     created_at: float
     last_used: float
     fit_ms: float = 0.0
+    # Serializes the calls of the requests that share this sandbox.
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # The pool generation (runtime verification epoch) it was created under.
+    generation: int = 0
+    # Guarded by the pool lock: requests holding it between acquire() and
+    # release(). A checked-out sandbox is never evicted, reaped or closed
+    # under its user; removed from the pool meanwhile it is ``retired`` and
+    # closed by the last release().
+    checkouts: int = 0
+    retired: bool = False
 
     @property
     def name(self) -> str:
@@ -297,14 +455,78 @@ class PoolBusy(SandboxError):
     """No free warm slot / the sandbox is busy (503 EXECUTOR_BUSY)."""
 
 
+class ColdPayload:
+    """The project files and dataset of a sandbox start, handed over once:
+    each part is encoded, written to the sandbox and dropped, so the parsed
+    request does not stay in memory while the project loads and fits.
+    ``on_sent`` runs once both were written, or when the payload is
+    discarded unused (the HTTP layer shrinks the request's body reservation)."""
+
+    def __init__(self, files: dict[str, str], dataset: dict[str, Any], on_sent: Callable[[], None] | None = None):
+        self._files: dict[str, str] | None = files
+        self._dataset: dict[str, Any] | None = dataset
+        self._on_sent = on_sent
+
+    @property
+    def consumed(self) -> bool:
+        return self._files is None and self._dataset is None
+
+    def encoded_load(self) -> bytes:
+        files, self._files = self._files, None
+        if files is None:
+            raise RuntimeError("the project files were already sent")
+        return encode_payload({"op": "load", "files": files})
+
+    def encoded_fit(self) -> bytes:
+        dataset, self._dataset = self._dataset, None
+        if dataset is None:
+            raise RuntimeError("the dataset was already sent")
+        return encode_payload({"op": "fit", "dataset": dataset})
+
+    def sent(self) -> None:
+        callback, self._on_sent = self._on_sent, None
+        if callback is not None:
+            callback()
+
+    def discard(self) -> None:
+        self._files = self._dataset = None
+        self.sent()
+
+
 class SandboxPool:
-    def __init__(self, config: Config, driver: SandboxDriver, clock: Callable[[], float] = time.monotonic):
+    """Warm sandboxes, one per experiment, LRU-ordered.
+
+    Capacity is shared fairly: a tenant (researcher) holds at most
+    ``max_warm_sandboxes_per_tenant`` of the ``max_warm_sandboxes`` slots
+    (sandboxes being created count). A tenant at its cap replaces its own
+    least recently used idle sandbox; only a tenant below its cap may evict
+    another tenant's (the global LRU idle one) when the pool is full, so one
+    researcher can displace at most that many foreign sandboxes.
+
+    Only idle sandboxes are eviction or reaping candidates: ``acquire``
+    checks a sandbox out atomically under the pool lock (P-1). Containers are
+    closed outside the pool lock (a graceful close waits up to its grace).
+
+    ``generation`` is bumped when the runtime loses its verification
+    (``close_all(revoke=True)``): every process started through the pool is
+    killed, and a sandbox created or acquired under an older generation is
+    rejected (P-2)."""
+
+    def __init__(self, config: Config, driver: SandboxDriver, clock: Callable[[], float] = time.monotonic,
+                 log: Callable[..., None] | None = None):
         self.config = config
         self.driver = driver
         self.clock = clock
+        self.log = log or (lambda *_args, **_kwargs: None)
         self._items: OrderedDict[SandboxKey, Sandbox] = OrderedDict()
+        # Sandboxes checked out right now (by id), retired ones included.
+        self._checked_out: dict[int, Sandbox] = {}
         self._creating: dict[SandboxKey, threading.Event] = {}
+        # Every process started through the pool and not closed yet: warm
+        # sandboxes, sandboxes being created and validation runs.
+        self._live: set[SandboxProcess] = set()
         self._lock = threading.Lock()
+        self.generation = 0
 
     # -- queries ----------------------------------------------------------------
 
@@ -312,18 +534,47 @@ class SandboxPool:
         with self._lock:
             return len(self._items)
 
+    def tenant_count(self, tenant_id: str) -> int:
+        with self._lock:
+            return sum(1 for s in self._items.values() if s.tenant_id == tenant_id)
+
+    def live_processes(self) -> int:
+        with self._lock:
+            return len(self._live)
+
     def acquire(self, key: SandboxKey) -> Sandbox | None:
-        """The warm sandbox for ``key`` (moved to most-recently-used), or None."""
+        """The warm sandbox for ``key``, checked out (moved to most recently
+        used), or None. Every successful acquire needs a ``release``."""
+        dead: Sandbox | None = None
         with self._lock:
             sandbox = self._items.get(key)
             if sandbox is None:
                 return None
-            if not sandbox.process.alive:
+            if not sandbox.process.alive or sandbox.generation != self.generation:
                 del self._items[key]
-                return None
-            self._items.move_to_end(key)
-            sandbox.last_used = self.clock()
-            return sandbox
+                sandbox.retired = True
+                dead = sandbox if sandbox.checkouts == 0 else None
+                sandbox = None
+            else:
+                sandbox.checkouts += 1
+                self._checked_out[id(sandbox)] = sandbox
+                self._items.move_to_end(key)
+                sandbox.last_used = self.clock()
+        if dead is not None:
+            self._dispose_later(dead.process, graceful=False)
+        return sandbox
+
+    def release(self, sandbox: Sandbox) -> None:
+        """Checks a sandbox back in; the last user of a retired one closes it."""
+        with self._lock:
+            sandbox.checkouts = max(0, sandbox.checkouts - 1)
+            if sandbox.checkouts == 0:
+                self._checked_out.pop(id(sandbox), None)
+            close = sandbox.retired and sandbox.checkouts == 0
+        if close and sandbox.process.closed:
+            self.forget(sandbox.process)  # already killed (discard, revocation)
+        elif close:
+            self._dispose_later(sandbox.process, graceful=True)
 
     def wait_for_creation(self, key: SandboxKey, timeout: float) -> Sandbox | None:
         with self._lock:
@@ -339,44 +590,118 @@ class SandboxPool:
 
     # -- lifecycle ----------------------------------------------------------------
 
-    def start_process(self, spec: SandboxSpec) -> SandboxProcess:
-        process = self.driver.start(spec)
-        return SandboxProcess(process, spec.name, self.driver)
+    def _on_violation(self, name: str, reason: str) -> None:
+        self.log("sandbox_protocol_violation", level="warning", sandbox=name, reason=reason)
 
-    def create(self, key: SandboxKey, image: str, files: dict[str, str], dataset: dict[str, Any],
-               *, deadline: float) -> Sandbox:
-        """Start, load and fit a sandbox for ``key``. Replaces any sandbox of
-        the same experiment; evicts the least recently used free sandbox when
-        the pool is full (PoolBusy when none is free)."""
-        experiment_id = key[0]
+    def process_for(self, raw: subprocess.Popen[bytes], name: str) -> SandboxProcess:
+        return SandboxProcess(raw, name, self.driver, idle_stderr_budget=self.config.idle_stderr_budget_bytes,
+                              call_stderr_budget=self.config.call_stderr_budget_bytes,
+                              on_violation=self._on_violation)
+
+    def check_generation(self, generation: int) -> None:
+        if generation != self.generation:
+            raise SandboxRevoked()
+
+    def start_process(self, spec: SandboxSpec, *, generation: int) -> SandboxProcess:
+        """Starts a container under ``generation`` and tracks it until it is
+        closed (``forget``). The container is killed when anything fails
+        before its reader threads run (e.g. no thread can be started)."""
+        self.check_generation(generation)
+        raw = self.driver.start(spec)
+        try:
+            process = self.process_for(raw, spec.name)
+        except BaseException:
+            self.driver.kill(spec.name)
+            try:
+                raw.kill()
+            except OSError:
+                pass
+            raise
         with self._lock:
+            self._live.add(process)
+            revoked = generation != self.generation
+        if revoked:
+            self._dispose(process, graceful=False)
+            raise SandboxRevoked()
+        return process
+
+    def forget(self, process: SandboxProcess) -> None:
+        with self._lock:
+            self._live.discard(process)
+
+    def _dispose(self, process: SandboxProcess, *, graceful: bool) -> None:
+        if process.closed:
+            self.forget(process)
+            return
+        try:
+            if graceful:
+                process.close(grace_seconds=0.5)
+            else:
+                process.kill()
+        finally:
+            self.forget(process)
+
+    def _dispose_later(self, process: SandboxProcess, *, graceful: bool) -> None:
+        """Closes a container off the request path (a graceful close can
+        take its grace period, a kill a docker CLI round trip)."""
+        threading.Thread(target=self._dispose, args=(process,), kwargs={"graceful": graceful},
+                         name=f"{process.name}-close", daemon=True).start()
+
+    def create(self, key: SandboxKey, image: str, payload: ColdPayload, *, deadline: float,
+               generation: int) -> Sandbox:
+        """Start, load and fit a sandbox for ``key``; returned checked out.
+        Replaces any sandbox of the same experiment; makes room under the
+        tenant and global caps (PoolBusy when every candidate for eviction is
+        busy). SandboxRevoked when the runtime lost its verification since
+        ``generation`` was read."""
+        tenant_id, experiment_id = key[0], key[1]
+        with self._lock:
+            if generation != self.generation:
+                raise SandboxRevoked()
             if key in self._creating:
                 event = self._creating[key]
             else:
                 event = None
                 self._creating[key] = threading.Event()
         if event is not None:
+            payload.discard()
             event.wait(max(0.0, deadline - self.clock()))
             existing = self.acquire(key)
             if existing is not None:
                 return existing
             raise PoolBusy("The sandbox for this experiment is being prepared; retry shortly.")
         try:
-            self._make_room(experiment_id)
+            self._make_room(key)
             spec = SandboxSpec(name=unique_name("yeh-sandbox"), image=image, experiment_label=experiment_id, kind="rank")
-            process = self.start_process(spec)
+            process = self.start_process(spec, generation=generation)
             try:
-                fit_ms = self._load_and_fit(process, files, dataset, deadline)
-            except BaseException:
-                process.kill()
+                fit_ms = self._load_and_fit(process, payload, deadline, generation)
+            except BaseException as error:
+                self._dispose(process, graceful=False)
+                if isinstance(error, SandboxError) and generation != self.generation:
+                    raise SandboxRevoked() from None
                 raise
-            sandbox = Sandbox(key=key, experiment_id=experiment_id, image=image, process=process,
-                              created_at=self.clock(), last_used=self.clock(), fit_ms=fit_ms)
+            finally:
+                payload.discard()
+            sandbox = Sandbox(key=key, tenant_id=tenant_id, experiment_id=experiment_id, image=image,
+                              process=process, created_at=self.clock(), last_used=self.clock(), fit_ms=fit_ms,
+                              generation=generation, checkouts=1)
+            stale: list[Sandbox] = []
             with self._lock:
-                stale = [k for k, s in self._items.items() if s.experiment_id == experiment_id]
-                for stale_key in stale:
-                    self._items.pop(stale_key).process.close()
-                self._items[key] = sandbox
+                revoked = generation != self.generation
+                if not revoked:
+                    for stale_key in [k for k, s in self._items.items() if s.experiment_id == experiment_id]:
+                        old = self._items.pop(stale_key)
+                        old.retired = True
+                        if old.checkouts == 0:
+                            stale.append(old)
+                    self._items[key] = sandbox
+                    self._checked_out[id(sandbox)] = sandbox
+            if revoked:
+                self._dispose(process, graceful=False)
+                raise SandboxRevoked()
+            for old in stale:
+                self._dispose_later(old.process, graceful=True)
             return sandbox
         finally:
             with self._lock:
@@ -384,67 +709,128 @@ class SandboxPool:
             if finished is not None:
                 finished.set()
 
-    def _make_room(self, experiment_id: str) -> None:
-        """Called before starting a container so the container count never
-        exceeds MAX_WARM_SANDBOXES."""
-        with self._lock:
-            for stale_key in [k for k, s in self._items.items() if s.experiment_id == experiment_id]:
-                self._items.pop(stale_key).process.close()
-            while len(self._items) >= self.config.max_warm_sandboxes:
-                victim_key = next((k for k, s in self._items.items() if not s.lock.locked()), None)
-                if victim_key is None:
-                    raise PoolBusy("Every warm sandbox is busy; retry shortly.")
-                self._items.pop(victim_key).process.close()
+    def _make_room(self, key: SandboxKey) -> None:
+        """Called before starting a container so neither the tenant's count
+        nor the pool's (warm + being created) exceeds its cap. Only idle
+        sandboxes are evicted; the victims are closed outside the pool lock
+        (a replaced sandbox of the same experiment that is in use is retired
+        and closed by its last user)."""
+        tenant_id, experiment_id = key[0], key[1]
+        victims: list[Sandbox] = []
+        try:
+            with self._lock:
+                for stale_key in [k for k, s in self._items.items() if s.experiment_id == experiment_id]:
+                    old = self._items.pop(stale_key)
+                    old.retired = True
+                    if old.checkouts == 0:
+                        victims.append(old)
+                others_creating = [k for k in self._creating if k != key]
+                # Retired sandboxes still checked out are live containers
+                # (closed by their last user): they count against the caps.
+                retired_busy = [s for s in self._checked_out.values() if s.retired]
 
-    def _load_and_fit(self, process: SandboxProcess, files: dict[str, str], dataset: dict[str, Any],
-                      deadline: float) -> float:
+                def idle(sandbox: Sandbox) -> bool:
+                    return sandbox.checkouts == 0 and not sandbox.lock.locked()
+
+                tenant_total = (sum(1 for s in self._items.values() if s.tenant_id == tenant_id)
+                                + sum(1 for k in others_creating if k[0] == tenant_id)
+                                + sum(1 for s in retired_busy if s.tenant_id == tenant_id))
+                # Plan every eviction first (least recently used first): when
+                # the request is refused anyway, no warm sandbox is lost for it.
+                tenant_need = tenant_total - (self.config.max_warm_sandboxes_per_tenant - 1)
+                tenant_idle = [k for k, s in self._items.items() if s.tenant_id == tenant_id and idle(s)]
+                if tenant_need > len(tenant_idle):
+                    raise PoolBusy("Every warm sandbox of this researcher is busy; retry shortly.")
+                chosen = tenant_idle[:max(0, tenant_need)]
+                pool_need = (len(self._items) + len(others_creating) + len(retired_busy) - len(chosen)
+                             - (self.config.max_warm_sandboxes - 1))
+                other_idle = [k for k, s in self._items.items() if idle(s) and k not in chosen]
+                if pool_need > len(other_idle):
+                    raise PoolBusy("Every warm sandbox is busy; retry shortly.")
+                chosen += other_idle[:max(0, pool_need)]
+                victims.extend(self._items.pop(victim_key) for victim_key in chosen)
+                for victim in victims:
+                    victim.retired = True
+        finally:
+            for victim in victims:
+                self._dispose(victim.process, graceful=True)
+
+    def _load_and_fit(self, process: SandboxProcess, payload: ColdPayload, deadline: float, generation: int) -> float:
         config = self.config
         boot_deadline = min(deadline, self.clock() + config.load_timeout_seconds)
         response = process.wait_boot(boot_deadline - self.clock())
         raise_for_failure(response, output="")
-        response = process.call({"op": "load", "files": files}, boot_deadline - self.clock(), stage_name="load")
+        self.check_generation(generation)
+        response = process.send(payload.encoded_load, op="load", timeout=boot_deadline - self.clock(),
+                                stage_name="load")
         raise_for_failure(response, output=response.output)
+        self.check_generation(generation)
         fit_started = self.clock()
         fit_deadline = min(deadline, fit_started + config.fit_timeout_seconds)
-        response = process.call({"op": "fit", "dataset": dataset}, fit_deadline - self.clock(), stage_name="fit")
+        response = process.send(payload.encoded_fit, op="fit", timeout=fit_deadline - self.clock(), stage_name="fit",
+                                on_sent=payload.sent)
         raise_for_failure(response, output=response.output)
         return round((self.clock() - fit_started) * 1000, 3) if response.skipped is False else 0.0
 
     def discard(self, sandbox: Sandbox) -> None:
+        """Drops a broken sandbox from the pool and kills it now (its user
+        still calls ``release``)."""
         with self._lock:
             if self._items.get(sandbox.key) is sandbox:
                 del self._items[sandbox.key]
-        sandbox.process.kill()
+            sandbox.retired = True
+        self._dispose(sandbox.process, graceful=False)
 
-    def remove_where(self, predicate: Callable[[Sandbox], bool]) -> int:
+    def remove_where(self, predicate: Callable[[Sandbox], bool], *, kill_in_use: bool = False) -> int:
+        """Removes the matching sandboxes: idle ones are closed now, those in
+        use are killed now with ``kill_in_use`` (runtime revoked, shutdown)
+        or else retired (closed when their call ends)."""
         with self._lock:
-            victims = [k for k, s in self._items.items() if predicate(s)]
-            removed = [self._items.pop(k) for k in victims]
-        for sandbox in removed:
-            sandbox.process.close(grace_seconds=0.5)
+            removed = [self._items.pop(k) for k in [k for k, s in self._items.items() if predicate(s)]]
+            idle: list[Sandbox] = []
+            busy: list[Sandbox] = []
+            for sandbox in removed:
+                sandbox.retired = True
+                (busy if sandbox.checkouts else idle).append(sandbox)
+        for sandbox in idle:
+            self._dispose(sandbox.process, graceful=True)
+        if kill_in_use:
+            for sandbox in busy:
+                self._dispose(sandbox.process, graceful=False)
         return len(removed)
 
     def remove_experiment(self, experiment_id: str) -> int:
         return self.remove_where(lambda s: s.experiment_id == experiment_id)
 
     def remove_using_image(self, image: str) -> int:
-        return self.remove_where(lambda s: s.image == image)
+        # The image is deleted right after: no container may keep using it.
+        return self.remove_where(lambda s: s.image == image, kill_in_use=True)
 
     def reap_idle(self) -> int:
         now = self.clock()
         idle = self.config.sandbox_idle_seconds
         return self.remove_where(
-            lambda s: ((now - s.last_used) > idle and not s.lock.locked()) or not s.process.alive
+            lambda s: (s.checkouts == 0 and not s.lock.locked() and (now - s.last_used) > idle) or not s.process.alive
         )
 
-    def close_all(self) -> None:
-        self.remove_where(lambda _s: True)
+    def close_all(self, *, revoke: bool = False) -> None:
+        """Every container now — warm (in use or not), being created, and
+        validation runs (shutdown, runtime revoked). ``revoke`` (the runtime
+        lost its verification) also bumps the generation first."""
+        with self._lock:
+            if revoke:
+                self.generation += 1
+        self.remove_where(lambda _s: True, kill_in_use=True)
+        with self._lock:
+            others = list(self._live)
+        for process in others:
+            self._dispose(process, graceful=False)
 
     def snapshot(self) -> list[dict[str, Any]]:
         with self._lock:
             return [
-                {"experimentId": s.experiment_id, "image": s.image, "name": s.name,
-                 "idleSeconds": round(self.clock() - s.last_used, 1), "busy": s.lock.locked()}
+                {"tenantId": s.tenant_id, "experimentId": s.experiment_id, "image": s.image, "name": s.name,
+                 "idleSeconds": round(self.clock() - s.last_used, 1), "busy": s.checkouts > 0 or s.lock.locked()}
                 for s in self._items.values()
             ]
 
@@ -470,13 +856,18 @@ def _join_output(parts: list[str], limit: int = 16 * 1024 + 256) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def run_validation(config: Config, driver: SandboxDriver, *, image: str, files: dict[str, str],
-                   dataset: dict[str, Any], request: dict[str, Any], sort: Callable[..., list[dict[str, Any]]],
-                   clock: Callable[[], float] = time.monotonic) -> ValidationResult:
+def run_validation(config: Config, pool: SandboxPool, *, image: str, payload: ColdPayload, rank_message: bytes,
+                   candidate_ids: list[str], limit: int, sort: Callable[..., list[dict[str, Any]]], generation: int,
+                   clock: Callable[[], float] = time.monotonic,
+                   guard: Callable[[], None] | None = None) -> ValidationResult:
+    """load -> fit -> rank in an ephemeral sandbox started through ``pool``
+    (so a runtime revocation kills it). ``guard`` runs right before every
+    call and after a failure; it raises to abort (the runtime was revoked)."""
+    check = guard or (lambda: None)
     started = clock()
     deadline = started + config.validation_timeout_seconds
     spec = SandboxSpec(name=unique_name("yeh-validate"), image=image, experiment_label="validation", kind="validate")
-    process = SandboxProcess(driver.start(spec), spec.name, driver)
+    process = pool.start_process(spec, generation=generation)
     outputs: list[str] = []
     stage = "load"
     booted_at = started
@@ -485,22 +876,24 @@ def run_validation(config: Config, driver: SandboxDriver, *, image: str, files: 
         booted_at = clock()
         raise_for_failure(response, output="")
         load_deadline = min(deadline, booted_at + config.load_timeout_seconds)
-        response = process.call({"op": "load", "files": files}, load_deadline - clock(), stage_name="load")
+        check()
+        response = process.send(payload.encoded_load, op="load", timeout=load_deadline - clock(), stage_name="load")
         outputs.append(response.output)
         raise_for_failure(response, output=_join_output(outputs))
         stage = "fit"
-        response = process.call({"op": "fit", "dataset": dataset},
-                                min(deadline, clock() + config.fit_timeout_seconds) - clock(), stage_name="fit")
+        check()
+        response = process.send(payload.encoded_fit, op="fit", on_sent=payload.sent,
+                                timeout=min(deadline, clock() + config.fit_timeout_seconds) - clock(), stage_name="fit")
         outputs.append(response.output)
         raise_for_failure(response, output=_join_output(outputs))
         stage = "rank"
-        candidate_ids = [c["videoId"] for c in request["candidates"]]
-        response = process.call({"op": "rank", "request": request},
-                                min(deadline, clock() + config.rank_timeout_seconds) - clock(),
+        check()
+        response = process.send(lambda: rank_message, op="rank",
+                                timeout=min(deadline, clock() + config.rank_timeout_seconds) - clock(),
                                 stage_name="rank", candidate_ids=candidate_ids)
         outputs.append(response.output)
         raise_for_failure(response, output=_join_output(outputs))
-        ranking = sort(response.scores or {}, candidate_ids, int(request["limit"]))
+        ranking = sort(response.scores or {}, candidate_ids, limit)
         finished = clock()
         return ValidationResult(True, None, None, None, None, ranking, _join_output(outputs),
                                 round((finished - started) * 1000, 3),
@@ -512,11 +905,13 @@ def run_validation(config: Config, driver: SandboxDriver, *, image: str, files: 
                                 round((finished - started) * 1000, 3),
                                 round((finished - booted_at) * 1000 * config.sandbox_cpus, 3))
     except SandboxTimeout as timeout:
+        check()
         finished = clock()
         return ValidationResult(False, timeout.stage, str(timeout), None, None, None, _join_output(outputs),
                                 round((finished - started) * 1000, 3),
                                 round((finished - booted_at) * 1000 * config.sandbox_cpus, 3))
     except (SandboxDied, SandboxProtocolError) as error:
+        check()  # killed because the runtime was revoked: not the project's fault
         finished = clock()
         detail = str(error)
         if isinstance(error, SandboxDied) and error.exit_code in (125, 126, 127):
@@ -528,4 +923,8 @@ def run_validation(config: Config, driver: SandboxDriver, *, image: str, files: 
                                 round((finished - started) * 1000, 3),
                                 round((finished - booted_at) * 1000 * config.sandbox_cpus, 3))
     finally:
-        process.close(grace_seconds=1.0)
+        payload.discard()
+        try:
+            process.close(grace_seconds=1.0)
+        finally:
+            pool.forget(process)

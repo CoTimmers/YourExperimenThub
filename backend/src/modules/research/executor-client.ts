@@ -27,6 +27,7 @@ export type ExecutorErrorKind =
   | 'timeout'
   | 'unauthorized'
   | 'busy'
+  | 'runtime-unverified'
   | 'sandbox-cold'
   | 'project-error'
   | 'validation'
@@ -41,7 +42,7 @@ export class ExecutorClientError extends Error {
   readonly code: string | undefined;
   /** Researcher-code failure stage (`project-error` only). */
   readonly stage: string | undefined;
-  /** Suggested wait before retrying (`busy` only). */
+  /** Suggested wait before retrying (`busy`, `runtime-unverified`). */
   readonly retryAfterMs: number | undefined;
   readonly requestId: string;
 
@@ -95,7 +96,9 @@ const RankedEntrySchema = z.object({
 export const ExecutorReadinessSchema = z.object({
   ready: z.boolean(),
   runtime: z.string().max(80).optional(),
+  // True unless the executor's runtime canary proved kernel isolation.
   insecureRuntime: z.boolean().optional(),
+  runtimeVerified: z.boolean().optional(),
   bases: z.array(z.object({ id: z.string().max(120), ready: z.boolean() })).max(50).optional(),
   envBytes: z.number().nonnegative().optional(),
   envLimitBytes: z.number().nonnegative().optional(),
@@ -241,6 +244,14 @@ function mapErrorStatus(
       retryAfterMs: retryAfterMs(response),
     });
   }
+  // The executor refuses all work until its runtime canary proved kernel
+  // isolation (executor/README.md); the detail is operator diagnostics.
+  if (status === 503 && code === 'RUNTIME_UNVERIFIED') {
+    return new ExecutorClientError('runtime-unverified', `The sandbox executor has not verified its runtime isolation${suffix}`, {
+      ...details,
+      retryAfterMs: retryAfterMs(response),
+    });
+  }
   if (status === 504 || code === 'TIMEOUT') {
     return new ExecutorClientError('timeout', `The sandbox execution timed out${suffix}`, details);
   }
@@ -258,6 +269,8 @@ async function executorRequest<T>(input: {
   timeoutMs: number;
   /** Treat these statuses as an empty success (204 / idempotent 404). */
   emptyStatuses?: readonly number[];
+  /** Non-2xx statuses whose body is still the expected shape (readiness 503). */
+  bodyStatuses?: readonly number[];
 }): Promise<T> {
   const url = executorEndpoint(input.path);
   const requestId = randomUUID();
@@ -283,7 +296,7 @@ async function executorRequest<T>(input: {
       return input.schema.parse(undefined);
     }
     const text = await readExternalResponseText(response, MAX_EXECUTOR_RESPONSE_BODY_BYTES);
-    if (!response.ok) {
+    if (!response.ok && !input.bodyStatuses?.includes(response.status)) {
       let detail = '';
       let code = '';
       let stage: string | undefined;
@@ -332,12 +345,14 @@ async function executorRequest<T>(input: {
   }
 }
 
+/** `GET /readyz`; a `503` (busy, base image building, runtime not verified) still reports its body. */
 export function executorReadiness(options: { timeoutMs?: number } = {}): Promise<ExecutorReadiness> {
   return executorRequest({
     method: 'GET',
     path: '/readyz',
     schema: ExecutorReadinessSchema,
     timeoutMs: options.timeoutMs ?? Math.min(2_000, config.EXECUTOR_TIMEOUT_MS),
+    bodyStatuses: [503],
   });
 }
 
@@ -351,11 +366,16 @@ export async function listExecutorBases(): Promise<ExecutorBase[]> {
   return result.items;
 }
 
-export function createExecutorEnvironment(input: { baseId: string; requirements: string }): Promise<ExecutorEnvironmentCreateResult> {
+/**
+ * Contract C19: calls that run or build researcher code carry `tenantId` (the
+ * experiment owner's / researcher's user id); the executor requires it and
+ * caps executions, warm sandboxes and builds per tenant.
+ */
+export function createExecutorEnvironment(input: { tenantId: string; baseId: string; requirements: string }): Promise<ExecutorEnvironmentCreateResult> {
   return executorRequest({
     method: 'POST',
     path: '/environments',
-    payload: { baseId: input.baseId, requirements: input.requirements },
+    payload: { tenantId: input.tenantId, baseId: input.baseId, requirements: input.requirements },
     schema: ExecutorEnvironmentCreateSchema,
     timeoutMs: config.EXECUTOR_TIMEOUT_MS,
   });
@@ -391,6 +411,7 @@ export async function deleteExecutorImage(imageTag: string): Promise<void> {
 }
 
 export function validateExecutorProject(input: ExecutorProjectTarget & {
+  tenantId: string;
   files: Record<string, string>;
   dataset: ExecutorDataset;
   request: ExecutorRankRequest;
@@ -399,6 +420,7 @@ export function validateExecutorProject(input: ExecutorProjectTarget & {
     method: 'POST',
     path: '/projects/validate',
     payload: {
+      tenantId: input.tenantId,
       imageTag: input.imageTag,
       baseId: input.baseId,
       files: input.files,
@@ -411,6 +433,8 @@ export function validateExecutorProject(input: ExecutorProjectTarget & {
 }
 
 export interface ExecutorRankInput extends ExecutorProjectTarget {
+  /** The experiment owner's user id (contract C19). */
+  tenantId: string;
   experimentId: string;
   projectHash: string;
   datasetVersion: string;
@@ -429,6 +453,7 @@ export function rankWithExecutor(input: ExecutorRankInput, options: { timeoutMs:
     method: 'POST',
     path: '/rank',
     payload: {
+      tenantId: input.tenantId,
       experimentId: input.experimentId,
       projectHash: input.projectHash,
       imageTag: input.imageTag,

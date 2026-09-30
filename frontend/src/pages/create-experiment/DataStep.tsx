@@ -10,6 +10,7 @@ import {
   type TrainingVideoSelection,
 } from '../../lib/experiments.ts'
 import { DATASET_OPTIONS } from './options.ts'
+import TruncatedListNotice from '../../components/TruncatedListNotice.tsx'
 
 interface DataStepProps {
   datasetMode: DatasetMode
@@ -20,6 +21,10 @@ interface DataStepProps {
   selectedExistingDatasetId: string
   existingDatasetLoadingId: string | null
   chooseSharedDataset: (dataset: SharedResearchDatasetSummary) => Promise<void>
+  /** Progress of reading the chosen dataset's tables page by page. */
+  existingDatasetProgress: string | null
+  /** Data collection started: the dataset, video list and imports can no longer change (contract C14). */
+  structureLocked: boolean
   datasetName: string
   setDatasetName: Dispatch<SetStateAction<string>>
   videoIds: string
@@ -48,6 +53,8 @@ export default function DataStep({
   selectedExistingDatasetId,
   existingDatasetLoadingId,
   chooseSharedDataset,
+  existingDatasetProgress,
+  structureLocked,
   datasetName,
   setDatasetName,
   videoIds,
@@ -71,6 +78,7 @@ export default function DataStep({
       <div className="builder-section__label">Step 2 of 6</div>
       <h2>Dataset</h2>
       <p>Use a shared dataset, provide external video IDs, or import user-item feedback in any supported format.</p>
+      <fieldset className="builder-lock" disabled={structureLocked}>
       <div className="builder-options">
         {DATASET_OPTIONS.map((option) => (
           <label className="builder-option" key={option.value}>
@@ -111,11 +119,12 @@ export default function DataStep({
               ))}
             </select>
           </div>
+          <TruncatedListNotice list={availableDatasets} what="shared datasets" />
           {!availableDatasetsLoading && availableDatasets.length === 0 && !availableDatasetsError && (
             <div className="builder-dataset-state">No shared datasets are available yet.</div>
           )}
           {existingDatasetLoadingId && (
-            <div className="builder-dataset-state" role="status">Loading the selected dataset...</div>
+            <div className="builder-dataset-state" role="status">{existingDatasetProgress ?? 'Loading the selected dataset...'}</div>
           )}
           {availableDatasetsError && (
             <div className="form-error" role="alert" style={{ marginTop: 10 }}>
@@ -250,9 +259,10 @@ export default function DataStep({
           )}
         </div>
       )}
+      </fieldset>
       <div className="field">
         <label htmlFor="metadata">Additional video metadata</label>
-        <textarea id="metadata" className="input" value={metadata} maxLength={EXPERIMENT_LIMITS.importedMetadataMaxLength} onChange={(e) => setMetadata(e.currentTarget.value)} placeholder="JSON, CSV columns, tags, creator labels, duration, topic, language" />
+        <textarea id="metadata" className="input" disabled={structureLocked} value={metadata} maxLength={EXPERIMENT_LIMITS.importedMetadataMaxLength} onChange={(e) => setMetadata(e.currentTarget.value)} placeholder="JSON, CSV columns, tags, creator labels, duration, topic, language" />
       </div>
       {needsRatings && (
         <div className="builder-warning">

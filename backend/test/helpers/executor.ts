@@ -48,6 +48,8 @@ export class FakeExecutor {
   readonly images = new Map<string, { sizeBytes: number; packages: Array<{ name: string; version: string }> }>();
   readonly warm = new Set<string>();
   ready = true;
+  /** What the executor's runtime canary concluded (`insecureRuntime` in /readyz). */
+  insecureRuntime = false;
   bases = [
     {
       id: 'scientific-cpu-1',
@@ -115,7 +117,16 @@ export class FakeExecutor {
     if (method === 'GET' && path === '/readyz') {
       if (this.overrides.readyz) return this.overrides.readyz(body, call);
       const envBytes = [...this.images.values()].reduce((sum, image) => sum + image.sizeBytes, 0);
-      return { ready: this.ready, runtime: 'runsc', insecureRuntime: false, bases: this.bases.map((base) => ({ id: base.id, ready: true })), envBytes, envLimitBytes: 20 * 1024 ** 3 };
+      // Like the real executor: 503 (with the same body) while not ready.
+      return jsonResponse({
+        ready: this.ready,
+        runtime: 'runsc',
+        insecureRuntime: this.insecureRuntime,
+        runtimeVerified: !this.insecureRuntime,
+        bases: this.bases.map((base) => ({ id: base.id, ready: true })),
+        envBytes,
+        envLimitBytes: 20 * 1024 ** 3,
+      }, this.ready ? 200 : 503);
     }
     if (method === 'GET' && path === '/bases') {
       if (this.overrides.bases) return this.overrides.bases(body, call);

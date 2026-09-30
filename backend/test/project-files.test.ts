@@ -58,11 +58,10 @@ describe('project files (contract P1)', () => {
       code: 'STUDY1',
       name: 'Study',
       status: 'draft',
-      datasetMode: 'platform',
+      datasetMode: 'existing',
       videoFormat: 'long',
       algorithms: [],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      syncVersion: 0,
     };
     const paths = (value: Record<string, unknown>) => {
       const result = ExperimentDraftSchema.safeParse({ ...base, ...value });

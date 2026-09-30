@@ -2,34 +2,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import {
+  downloadResearchExperimentExport,
+  clearResearchSyntheticResults,
   getResearchSyntheticActivity,
-  getSharedResearchDatasets,
+  listAllSharedResearchDatasets,
   startResearchSyntheticRuns,
   type ResearchSyntheticActivity,
 } from '../api/endpoints.ts'
 import type { SharedResearchDatasetSummary } from '../api/types.ts'
 import { useAuth } from '../context/useAuth.ts'
-import { DATABASE_PAGE_SIZE, paginateDatabaseRows } from '../lib/databasePagination.ts'
-import { DATABASE_TABLE_COLUMNS, databaseTableCounts, scrollDatabaseTableIntoView } from '../lib/databaseTables.ts'
-import { downloadText } from '../lib/download.ts'
-import { RESEARCH_ERROR_CODES } from '../lib/experimentContract.ts'
+import { downloadBlob } from '../lib/download.ts'
+import { RESEARCH_ERROR_CODES, type ExperimentStatus, type ResearchTableName } from '../lib/experimentContract.ts'
 import {
   enrichExperimentVideosFromBackend,
   type ExperimentDraft,
-  type ExperimentDatabase,
-  type ExperimentTableName,
+  type ExperimentVideoRow,
+  type OwnedStudy,
   type VideoEnrichmentProgress,
   deleteExperiment,
-  experimentDatabaseJson,
-  experimentTableRows,
-  loadExperimentDatabase,
-  loadExperimentDatabaseFromBackend,
   loadExperiments,
   loadExperimentsFromBackend,
-  recordsToCsv,
+  loadRecentExperimentsFromBackend,
+  mergeRecentExperiments,
+  loadOwnedStudy,
   updateExperiment,
 } from '../lib/experiments.ts'
 import { useModalFocus } from '../lib/modalFocus.ts'
+import { usePolling } from '../lib/polling.ts'
+import { scrollIntoViewRespectingMotion } from '../lib/motion.ts'
 import {
   OPENROUTER_KEY_REQUIRED_MESSAGE,
   isMissingOpenRouterKey,
@@ -59,13 +59,15 @@ export default function ResearcherDashboardPage() {
   const { user } = useAuth()
   const [experiments, setExperiments] = useState<ExperimentDraft[]>([])
   const [databaseOpen, setDatabaseOpen] = useState(false)
-  const [showRawDatabase, setShowRawDatabase] = useState(false)
+  const [showRawJson, setShowRawJson] = useState(false)
   const [selectedExperimentId, setSelectedExperimentId] = useState<string | null>(null)
-  const [selectedTable, setSelectedTable] = useState<ExperimentTableName>('videos')
-  const [selectedPage, setSelectedPage] = useState(1)
-  const [selectedPageSize, setSelectedPageSize] = useState(DATABASE_PAGE_SIZE)
+  const [selectedTable, setSelectedTable] = useState<ResearchTableName>('videos')
   const [databaseRevision, setDatabaseRevision] = useState(0)
-  const [selectedDatabase, setSelectedDatabase] = useState<ExperimentDatabase | null>(null)
+  const [clearingSyntheticId, setClearingSyntheticId] = useState<string | null>(null)
+  const [syntheticMessage, setSyntheticMessage] = useState<string | null>(null)
+  const [selectedStudy, setSelectedStudy] = useState<OwnedStudy | null>(null)
+  const [updatedVideos, setUpdatedVideos] = useState<ExperimentVideoRow[]>([])
+  const [exporting, setExporting] = useState(false)
   const [databaseLoading, setDatabaseLoading] = useState(false)
   const [databaseError, setDatabaseError] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -76,6 +78,7 @@ export default function ResearcherDashboardPage() {
   const [sharedLoading, setSharedLoading] = useState(false)
   const [sharedError, setSharedError] = useState<string | null>(null)
   const [sharingExperimentId, setSharingExperimentId] = useState<string | null>(null)
+  const [statusChangingExperimentId, setStatusChangingExperimentId] = useState<string | null>(null)
   const [sharingError, setSharingError] = useState<string | null>(null)
   const [enrichingExperimentId, setEnrichingExperimentId] = useState<string | null>(null)
   const [enrichmentTarget, setEnrichmentTarget] = useState<ExperimentDraft | null>(null)
@@ -90,16 +93,10 @@ export default function ResearcherDashboardPage() {
   const [syntheticLiveLoading, setSyntheticLiveLoading] = useState(false)
   const [syntheticLiveError, setSyntheticLiveError] = useState<string | null>(null)
   const databasePreviewRef = useRef<HTMLElement | null>(null)
-  const selectedTableRef = useRef<HTMLDivElement | null>(null)
   const enrichmentDialogRef = useRef<HTMLFormElement | null>(null)
   const syntheticRunDialogRef = useRef<HTMLFormElement | null>(null)
-  const experimentsRef = useRef<ExperimentDraft[]>([])
   const researcherId = user?.id ?? ''
   const { capabilities } = useResearchCapabilities(Boolean(user))
-
-  useEffect(() => {
-    experimentsRef.current = experiments
-  }, [experiments])
 
   const openRouterKeyRule = OPENROUTER_KEY_REQUIREMENT
 
@@ -122,8 +119,8 @@ export default function ResearcherDashboardPage() {
       }
 
       try {
-        const page = await getSharedResearchDatasets()
-        if (!cancelled) setSharedDatasets(page.items)
+        const items = await listAllSharedResearchDatasets()
+        if (!cancelled) setSharedDatasets(items)
       } catch (error) {
         if (!cancelled) setSharedError(error instanceof Error ? error.message : 'Could not load shared datasets.')
       } finally {
@@ -141,60 +138,42 @@ export default function ResearcherDashboardPage() {
     (experiment) => experiment.syntheticRunStatus === 'queued' || experiment.syntheticRunStatus === 'running',
   )
 
-  useEffect(() => {
-    if (!user || !syntheticRunsActive) return
-    let cancelled = false
-    const timer = window.setInterval(() => {
-      loadExperimentsFromBackend(user.id)
-        .then((items) => {
-          if (!cancelled) setExperiments(items)
-        })
-        .catch(() => {
-          /* The next poll retries transient status failures. */
-        })
-    }, 3_000)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [syntheticRunsActive, user])
+  // Run status while a synthetic run is queued or running: one request at a
+  // time, paused in a hidden tab, backing off after failures.
+  // Only the most recently updated page is read (a run bumps its experiment's
+  // updatedAt); the whole list again only when a live run is not on it.
+  usePolling(Boolean(user) && syntheticRunsActive, researcherId, {
+    intervalMs: 3_000,
+    delayFirst: true,
+    run: async (signal) => {
+      const recent = await loadRecentExperimentsFromBackend(researcherId, { signal })
+      const recentIds = new Set(recent.map((experiment) => experiment.id))
+      const liveRunMissing = experiments.some((experiment) => (
+        (experiment.syntheticRunStatus === 'queued' || experiment.syntheticRunStatus === 'running') && !recentIds.has(experiment.id)
+      ))
+      return liveRunMissing
+        ? { full: await loadExperimentsFromBackend(researcherId, { signal }), recent }
+        : { full: null, recent }
+    },
+    onResult: ({ full, recent }) => {
+      setExperiments((current) => full ?? mergeRecentExperiments(current, recent, researcherId))
+    },
+  })
 
-  useEffect(() => {
-    if (!syntheticLiveTarget) return
-    const experimentId = syntheticLiveTarget.id
-    let cancelled = false
-    let timer: number | undefined
-    const controller = new AbortController()
-    setSyntheticLiveLoading(true)
-    setSyntheticLiveError(null)
-
-    async function refreshActivity() {
-      if (cancelled) return
-      try {
-        const activity = await getResearchSyntheticActivity(experimentId, undefined, { signal: controller.signal })
-        if (!cancelled) {
-          setSyntheticLiveActivity(activity)
-          setSyntheticLiveError(null)
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setSyntheticLiveError(error instanceof Error ? error.message : 'Could not load live bot activity.')
-        }
-      } finally {
-        if (!cancelled) {
-          setSyntheticLiveLoading(false)
-          timer = window.setTimeout(refreshActivity, 2_000)
-        }
-      }
-    }
-
-    void refreshActivity()
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [syntheticLiveTarget])
+  // Live bot activity while its panel is open.
+  usePolling(Boolean(syntheticLiveTarget), syntheticLiveTarget?.id ?? null, {
+    intervalMs: 2_000,
+    run: (signal) => getResearchSyntheticActivity(syntheticLiveTarget?.id ?? '', undefined, { signal }),
+    onResult: (activity) => {
+      setSyntheticLiveActivity(activity)
+      setSyntheticLiveError(null)
+      setSyntheticLiveLoading(false)
+    },
+    onError: (error) => {
+      setSyntheticLiveError(error instanceof Error ? error.message : 'Could not load live bot activity.')
+      setSyntheticLiveLoading(false)
+    },
+  })
 
   useEffect(() => {
     if (experiments.length === 0) {
@@ -210,43 +189,35 @@ export default function ResearcherDashboardPage() {
 
   useEffect(() => {
     if (!databaseOpen || !selectedExperimentId) return
-    window.requestAnimationFrame(() => {
-      databasePreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    })
+    window.requestAnimationFrame(() => scrollIntoViewRespectingMotion(databasePreviewRef.current))
   }, [databaseOpen, selectedExperimentId])
 
-  // The database view is loaded into state once per (experiment, revision):
-  // the cached copy renders immediately, then the server copy replaces it.
-  // Rebuilding it during render made every poll tick and keystroke re-parse
-  // the whole CSV/JSON payload.
+  // The study summary (contract C15: draft, definition tables, row counts) is
+  // loaded once per (experiment, revision); result tables are paged by the
+  // viewer and exported by the server, never loaded whole.
   useEffect(() => {
     if (!databaseOpen || !selectedExperimentId) {
-      setSelectedDatabase(null)
+      setSelectedStudy(null)
       return
     }
-    const experiment = experimentsRef.current.find((item) => item.id === selectedExperimentId)
-    if (!experiment) {
-      setSelectedDatabase(null)
-      return
-    }
-    let cancelled = false
-    setSelectedDatabase(loadExperimentDatabase(experiment))
+    const controller = new AbortController()
     setDatabaseLoading(true)
     setDatabaseError(null)
-    loadExperimentDatabaseFromBackend(experiment)
-      .then((database) => {
-        if (!cancelled && database) setSelectedDatabase(database)
+    loadOwnedStudy(selectedExperimentId, researcherId || undefined, { signal: controller.signal })
+      .then((study) => {
+        if (controller.signal.aborted) return
+        if (!study) throw new Error('The server returned an invalid study summary.')
+        setSelectedStudy(study)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setDatabaseError(err instanceof Error ? err.message : 'Could not load the central experiment database.')
+        if (controller.signal.aborted || (err instanceof ApiError && err.code === 'ABORTED')) return
+        setDatabaseError(err instanceof Error ? err.message : 'Could not load the experiment database.')
       })
       .finally(() => {
-        if (!cancelled) setDatabaseLoading(false)
+        if (!controller.signal.aborted) setDatabaseLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
-  }, [databaseOpen, databaseRevision, selectedExperimentId])
+    return () => controller.abort()
+  }, [databaseOpen, databaseRevision, researcherId, selectedExperimentId])
 
   const stats = useMemo(() => {
     const active = experiments.filter((item) => item.status === 'published').length
@@ -256,48 +227,19 @@ export default function ResearcherDashboardPage() {
     return { active, participants, sharedData, sharedAlgorithms }
   }, [experiments])
 
-  const selectedExperiment = experiments.find((experiment) => experiment.id === selectedExperimentId) ?? null
-  const selectedRows = useMemo(
-    () => (selectedDatabase ? experimentTableRows(selectedDatabase, selectedTable) : []),
-    [selectedDatabase, selectedTable],
-  )
-  const selectedTableCounts = useMemo(
-    () => databaseTableCounts(selectedDatabase),
-    [selectedDatabase],
-  )
-  const rawDatabaseJson = useMemo(
-    () => (showRawDatabase && selectedDatabase ? experimentDatabaseJson(selectedDatabase) : ''),
-    [selectedDatabase, showRawDatabase],
-  )
-  const selectedPagination = useMemo(
-    () => paginateDatabaseRows(selectedRows, selectedPage, selectedPageSize),
-    [selectedPage, selectedPageSize, selectedRows],
-  )
-
-  function moveToSelectedPage(page: number) {
-    setSelectedPage(page)
-    scrollDatabaseTableIntoView(selectedTableRef.current)
-  }
-
-  function changeSelectedPageSize(pageSize: number) {
-    setSelectedPageSize(pageSize)
-    moveToSelectedPage(1)
-  }
-
-  function selectDatabaseTable(table: ExperimentTableName) {
+  function selectDatabaseTable(table: ResearchTableName) {
     setSelectedTable(table)
-    setSelectedPage(1)
   }
 
   function selectDatabaseExperiment(experimentId: string) {
     setSelectedExperimentId(experimentId)
-    setSelectedPage(1)
-    setShowRawDatabase(false)
+    setShowRawJson(false)
+    setUpdatedVideos([])
   }
 
   function closeDatabase() {
     setDatabaseOpen(false)
-    setShowRawDatabase(false)
+    setShowRawJson(false)
   }
 
   async function toggleShare(id: string, key: 'shareData' | 'shareAlgorithm', value: boolean) {
@@ -309,8 +251,7 @@ export default function ResearcherDashboardPage() {
       if (!updated) throw new Error('Experiment not found in this browser.')
       setExperiments((items) => items.map((item) => (item.id === id ? updated : item)))
       if (key === 'shareData') {
-        const page = await getSharedResearchDatasets()
-        setSharedDatasets(page.items)
+        setSharedDatasets(await listAllSharedResearchDatasets())
       }
     } catch (error) {
       setSharingError(error instanceof Error ? error.message : 'Could not update dataset sharing.')
@@ -321,6 +262,42 @@ export default function ResearcherDashboardPage() {
 
   function toggleDataSharing(experiment: ExperimentDraft) {
     void toggleShare(experiment.id, 'shareData', !experiment.shareData)
+  }
+
+  /**
+   * Explicit lifecycle change (PATCH): unpublish (back to draft), archive,
+   * restore. Only a published study can share its dataset, so leaving
+   * "published" also withdraws a shared dataset from the library.
+   */
+  async function changeStatus(experiment: ExperimentDraft, status: ExperimentStatus) {
+    if (!researcherId || statusChangingExperimentId || experiment.status === status) return
+    const withdrawsDataset = experiment.shareData && status !== 'published'
+    const consequence = status === 'archived'
+      ? 'Participants can no longer open it; its data is kept.'
+      : experiment.status === 'published'
+        ? 'Participants can no longer open it until you publish it again; its data is kept.'
+        : 'It becomes an editable draft again; participants cannot open it until you publish it.'
+    const verb = status === 'archived' ? 'Archive' : experiment.status === 'published' ? 'Unpublish' : 'Restore'
+    const ok = window.confirm(
+      `${verb} "${experiment.name}"? ${consequence}${withdrawsDataset ? ' Its shared dataset is removed from the library.' : ''}`,
+    )
+    if (!ok) return
+    setStatusChangingExperimentId(experiment.id)
+    setSharingError(null)
+    try {
+      const updated = await updateExperiment(researcherId, experiment.id, {
+        status,
+        ...(withdrawsDataset ? { shareData: false } : {}),
+      })
+      setExperiments((items) => items.map((item) => (item.id === experiment.id ? updated : item)))
+      if (withdrawsDataset) {
+        setSharedDatasets(await listAllSharedResearchDatasets())
+      }
+    } catch (error) {
+      setSharingError(`"${experiment.name}" was not updated: ${error instanceof Error ? error.message : 'the server request failed'}.`)
+    } finally {
+      setStatusChangingExperimentId(null)
+    }
   }
 
   async function removeExperiment(experiment: ExperimentDraft) {
@@ -335,7 +312,7 @@ export default function ResearcherDashboardPage() {
       if (selectedExperimentId === experiment.id) {
         setSelectedExperimentId(null)
         setDatabaseOpen(false)
-        setShowRawDatabase(false)
+        setShowRawJson(false)
       }
       setExperiments((items) => items.filter((item) => item.id !== experiment.id))
     } catch (error) {
@@ -347,28 +324,54 @@ export default function ResearcherDashboardPage() {
     }
   }
 
-  function exportDatabaseJson() {
-    if (!selectedDatabase) return
-    downloadText(`${selectedDatabase.experiment.code.toLowerCase()}-database.json`, experimentDatabaseJson(selectedDatabase), 'application/json')
-  }
-
-  function exportTableCsv() {
-    if (!selectedDatabase) return
-    downloadText(
-      `${selectedDatabase.experiment.code.toLowerCase()}-${selectedTable}.csv`,
-      recordsToCsv(selectedRows, DATABASE_TABLE_COLUMNS[selectedTable]),
-      'text/csv',
-    )
+  /** Server export (contract C15): streamed by the API, read through the authenticated client, saved as a file. */
+  async function runExport(input: { format: 'csv' | 'json'; table?: ResearchTableName }) {
+    if (!selectedStudy || exporting) return
+    setExporting(true)
+    setDatabaseError(null)
+    try {
+      const file = await downloadResearchExperimentExport(selectedStudy.experiment.id, input)
+      downloadBlob(file.filename, file.blob)
+    } catch (error) {
+      setDatabaseError(error instanceof Error ? `Export failed: ${error.message}` : 'The export failed.')
+    } finally {
+      setExporting(false)
+    }
   }
 
   function showDatabase(experiment: ExperimentDraft) {
     setSelectedExperimentId(experiment.id)
     setSelectedTable('videos')
-    setSelectedPage(1)
-    setShowRawDatabase(false)
+    setShowRawJson(false)
     setDatabaseError(null)
     setEnrichmentMessage(null)
+    setUpdatedVideos([])
     setDatabaseOpen(true)
+  }
+
+  async function clearSyntheticResults(experiment: ExperimentDraft) {
+    const confirmed = window.confirm(
+      `Delete every synthetic result of “${experiment.name}” (synthetic participants, their interactions and answers, LLM calls and ranking events)? This cannot be undone. The study can then be edited and run again.`,
+    )
+    if (!confirmed) return
+    setClearingSyntheticId(experiment.id)
+    setSyntheticMessage(null)
+    try {
+      const result = await clearResearchSyntheticResults(experiment.id)
+      const removed = result.deleted.users + result.deleted.interactions + result.deleted.questionnaireResponses
+        + result.deleted.syntheticLlmCalls + result.deleted.rankingEvents
+      setSyntheticMessage(`${removed.toLocaleString()} synthetic rows were deleted.${result.locked
+        ? ' The structure stays locked because the study has other data.'
+        : ' The study structure can be edited again.'}`)
+      setExperiments(await loadExperimentsFromBackend(researcherId))
+      setDatabaseRevision((value) => value + 1)
+    } catch (error) {
+      setSyntheticMessage(error instanceof ApiError && error.code === RESEARCH_ERROR_CODES.syntheticRunActive
+        ? 'A synthetic run is queued or running: wait until it has finished, then clear its results.'
+        : `The synthetic results were not deleted: ${error instanceof Error ? error.message : 'the server request failed'}.`)
+    } finally {
+      setClearingSyntheticId(null)
+    }
   }
 
   function viewDatabase(experiment: ExperimentDraft) {
@@ -394,13 +397,20 @@ export default function ResearcherDashboardPage() {
     setEnrichingExperimentId(experiment.id)
     setEnrichmentTarget(null)
     setEnrichmentApiKey('')
-    enrichExperimentVideosFromBackend(experiment, youtubeApiKey, (progress) => {
+    enrichExperimentVideosFromBackend(experiment, youtubeApiKey, (progress, videos) => {
       setEnrichmentMessage(enrichmentLabel(progress))
-      // The lib refreshed the local cache after this batch; show it right away.
-      setSelectedDatabase(loadExperimentDatabase(experiment))
+      // Each batch answers with the rows it enriched: show them in place right away.
+      if (videos.length > 0) {
+        setUpdatedVideos((current) => {
+          const byId = new Map(current.map((video) => [video.videoId, video]))
+          for (const video of videos) byId.set(video.videoId, video)
+          return Array.from(byId.values())
+        })
+      }
     })
       .then((summary) => {
         setEnrichmentMessage(enrichmentLabel({ ...summary, done: true }))
+        setUpdatedVideos([])
         setDatabaseRevision((value) => value + 1)
       })
       .catch((err: unknown) => {
@@ -535,32 +545,36 @@ export default function ResearcherDashboardPage() {
         </div>
       </section>
 
-      {selectedDatabase && (
+      {databaseOpen && databaseLoading && !selectedStudy && (
+        <div className="dash-db-empty" role="status" style={{ marginBottom: 16 }}>Loading the experiment database…</div>
+      )}
+      {databaseOpen && databaseError && !selectedStudy && (
+        <div className="form-error" role="alert" style={{ marginBottom: 16 }}>{databaseError}</div>
+      )}
+      {selectedStudy && (
         <ExperimentDatabaseSection
           databasePreviewRef={databasePreviewRef}
-          selectedDatabase={selectedDatabase}
-          selectedExperiment={selectedExperiment}
+          study={selectedStudy}
           experiments={experiments}
           enrichingExperimentId={enrichingExperimentId}
           openEnrichmentDialog={openEnrichmentDialog}
-          exportDatabaseJson={exportDatabaseJson}
-          exportTableCsv={exportTableCsv}
-          showRawDatabase={showRawDatabase}
-          setShowRawDatabase={setShowRawDatabase}
+          exportStudyJson={() => void runExport({ format: 'json' })}
+          exportTable={(format) => void runExport({ format, table: selectedTable })}
+          exporting={exporting}
+          showRawJson={showRawJson}
+          setShowRawJson={setShowRawJson}
           closeDatabase={closeDatabase}
           selectDatabaseExperiment={selectDatabaseExperiment}
           databaseLoading={databaseLoading}
           databaseError={databaseError}
           enrichmentMessage={enrichmentMessage}
-          selectedTableCounts={selectedTableCounts}
           selectedTable={selectedTable}
           selectTable={selectDatabaseTable}
-          selectedRows={selectedRows}
-          selectedTableRef={selectedTableRef}
-          selectedPagination={selectedPagination}
-          onPageChange={moveToSelectedPage}
-          changeSelectedPageSize={changeSelectedPageSize}
-          rawDatabaseJson={rawDatabaseJson}
+          reloadKey={databaseRevision}
+          updatedVideos={updatedVideos}
+          clearSyntheticResults={(experiment) => void clearSyntheticResults(experiment)}
+          clearingSynthetic={clearingSyntheticId !== null}
+          syntheticMessage={syntheticMessage}
         />
       )}
 
@@ -594,6 +608,8 @@ export default function ResearcherDashboardPage() {
             openEnrichmentDialog={openEnrichmentDialog}
             toggleDataSharing={toggleDataSharing}
             removeExperiment={removeExperiment}
+            changeStatus={(experiment, status) => void changeStatus(experiment, status)}
+            statusChangingExperimentId={statusChangingExperimentId}
           />
         </>
       )}

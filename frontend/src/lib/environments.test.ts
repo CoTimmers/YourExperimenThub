@@ -126,3 +126,31 @@ describe('environment helpers', () => {
     expect(quotaUsage(5, 0)).toEqual({ used: 5, limit: 0, percent: 0, exhausted: false })
   })
 })
+
+describe('sandbox request errors and environment references', () => {
+  it('explains executor, quota and rate-limit failures', async () => {
+    const { sandboxRequestErrorMessage } = await import('./environments')
+    expect(sandboxRequestErrorMessage({ status: 503, code: 'EXECUTOR_BUSY', message: 'busy', retryAfterSeconds: 12 }, 'x')).toContain('in 12 s')
+    expect(sandboxRequestErrorMessage({ status: 503, code: 'EXECUTOR_UNAVAILABLE', message: 'down' }, 'x')).toMatch(/unavailable right now.*down$/)
+    // Its own code (the executor refuses work until its runtime is verified), with the Retry-After wait.
+    const unverified = sandboxRequestErrorMessage({ status: 503, code: 'RUNTIME_UNVERIFIED', message: 'Project validation was refused', retryAfterSeconds: 30 }, 'x')
+    expect(unverified).toContain('has not yet verified that its sandbox runtime isolates researcher code')
+    expect(unverified).toContain('in 30 s')
+    expect(sandboxRequestErrorMessage({ status: 503, code: 'RUNTIME_UNVERIFIED', message: '' }, 'x')).toContain('in a moment')
+    expect(sandboxRequestErrorMessage({ status: 507, code: 'ENV_STORAGE_FULL', message: 'Storage is full.' }, 'x')).toBe('Storage is full.')
+    expect(sandboxRequestErrorMessage({ status: 409, code: 'COMPUTE_QUOTA_EXCEEDED', message: 'Spent.' }, 'x')).toContain('midnight UTC')
+    expect(sandboxRequestErrorMessage({ status: 429, code: 'RATE_LIMITED', message: 'Slow' }, 'x')).toContain('Too many requests')
+    expect(sandboxRequestErrorMessage({ status: 400, code: 'VALIDATION', message: 'line 2: bad' }, 'x')).toBe('line 2: bad')
+    expect(sandboxRequestErrorMessage(null, 'fallback')).toBe('fallback')
+  })
+
+  it('counts archived experiments as references (contract C18)', async () => {
+    const { experimentsUsingEnvironment } = await import('./environments')
+    const experiments = [
+      { id: 'a', status: 'archived', customProjectEnvironmentId: 'env-1' },
+      { id: 'b', status: 'published', customProjectEnvironmentId: 'env-2' },
+    ]
+    expect(experimentsUsingEnvironment(experiments, 'env-1').map((item) => item.id)).toEqual(['a'])
+  })
+})
+
