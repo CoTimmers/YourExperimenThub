@@ -263,6 +263,10 @@ services:
       PRIVACY_OPERATOR_NAME: ${PRIVACY_OPERATOR_NAME:-}
       PRIVACY_CONTACT_EMAIL: ${PRIVACY_CONTACT_EMAIL:-}
       PRIVACY_POLICY_URL: ${PRIVACY_POLICY_URL:-}
+      # How long backups keep data, stated by the notice: at least the backup
+      # retention of scripts/backup.sh + one day (29 with its defaults) and
+      # any longer off-site retention (OPERATIONS.md "Retention and GDPR").
+      PRIVACY_BACKUP_RETENTION_DAYS: ${PRIVACY_BACKUP_RETENTION_DAYS:-30}
       # Schema sync is owned by the one-shot migrate service above.
       RUN_MIGRATIONS: "false"
     volumes:

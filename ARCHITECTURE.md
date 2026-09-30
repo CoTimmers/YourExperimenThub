@@ -111,7 +111,9 @@ infra/nginx.conf, infra/templates/   # static + proxy + CSP + limit_req + option
 docker-compose.yml          # postgres + one-shot migrate + recommender + API + frontend
 docker-compose.executor.yml # opt-in overlay: executor + egress proxy + API wiring
 docker-compose.dev.yml      # development PostgreSQL only (127.0.0.1:55432)
-scripts/                    # setup, dev, checks (incl. db-check.sh), e2e journeys, dependency pinning
+scripts/                    # setup, dev, checks (incl. db-check.sh), e2e journeys, dependency pinning,
+                            # backup.sh / restore.sh / backup-verify.sh (+ their e2e test)
+infra/backup/               # systemd timers + cron alternative for backups and verification (OPERATIONS.md)
 ```
 
 ## Key decisions & scalability rationale
@@ -428,9 +430,27 @@ production behaviour.
   supervisor (boot + every 10 min) finishes deletions that a crash or a failed
   step interrupted.
 - **Privacy notice:** `PRIVACY_OPERATOR_NAME` / `PRIVACY_CONTACT_EMAIL` /
-  `PRIVACY_POLICY_URL` reach the web app through `GET /capabilities`; a
-  production API warns at startup while the notice cannot name the operator
-  (README.md "Privacy / GDPR").
+  `PRIVACY_POLICY_URL` and the backup retention it states
+  (`PRIVACY_BACKUP_RETENTION_DAYS`) reach the web app through
+  `GET /capabilities`; a production API warns at startup while the notice
+  cannot name the operator (README.md "Privacy / GDPR").
+- **Backups** ([OPERATIONS.md](OPERATIONS.md)): state lives in exactly two
+  volumes, `pgdata` and `media`; everything else is rebuilt (images from the
+  repository, executor environments from the requirements in the database)
+  or transient. `scripts/backup.sh` dumps the database from one exported
+  `REPEATABLE READ` snapshot (`pg_dump --snapshot`, which also gives the
+  manifest's exact row counts), then archives the media volume in a
+  throwaway read-only container — database first, because uploads write
+  files before rows and deletions remove rows before files, so the only
+  possible gap is a video deleted during the archive. Optional age
+  encryption to public keys, daily/weekly retention bounded by the notice's
+  stated retention, an off-site hook, one lock shared with restore and
+  verification. `scripts/backup-verify.sh` restores into isolated containers
+  and compares migration, per-table row counts, media index and the
+  database's media references; `scripts/restore.sh` stops every writer and
+  cache holder (api, recommender, executor), recreates the database, checks
+  `prisma migrate status`, marks executor environments whose image is
+  missing as failed, and restarts the stack.
 
 ## Dev vs prod
 

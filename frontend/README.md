@@ -43,7 +43,9 @@ at http://localhost:3001.
   - `ResearcherDashboardPage.tsx` + `pages/dashboard/` — experiment table,
     live synthetic activity, invitations, enrichment, ranking outcomes;
   - `PrivacyPage.tsx` (`/privacy`: the notice, its texts in
-    `lib/i18n/privacy/`, lazy per language) and `AccountSettingsPage.tsx`
+    `lib/i18n/privacy/`, lazy per language; the operator block and the
+    backup retention — `{backupDays}` in the texts — come from
+    `GET /capabilities`) and `AccountSettingsPage.tsx`
     (`/account`: contact consent, "Download my data", account deletion;
     constants in `lib/accountContract.ts`, drift-tested).
 - `src/components/` contains reusable interface elements, including the

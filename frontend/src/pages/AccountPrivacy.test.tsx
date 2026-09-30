@@ -32,7 +32,7 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '' }
+const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null }
 
 function account(accountType: 'participant' | 'researcher', overrides: Partial<User> = {}): User {
   return {
@@ -143,12 +143,15 @@ describe('PrivacyPage', () => {
   it('names the operator and speaks the language of the link, with <html lang>', async () => {
     vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({
       videoUploads: false,
-      privacy: { operatorName: 'Université Exemple', contactEmail: 'dpo@example.org', policyUrl: '' },
+      privacy: { operatorName: 'Université Exemple', contactEmail: 'dpo@example.org', policyUrl: '', backupRetentionDays: 45 },
     })
     await renderAt('/privacy?lang=fr', null)
     expect(container!.querySelector('h1')?.textContent).toBe('Politique de confidentialité')
     expect(document.documentElement.lang).toBe('fr')
     expect(text()).toContain('Université Exemple')
+    // The backup retention the operator configured (PRIVACY_BACKUP_RETENTION_DAYS).
+    expect(text()).toContain('pendant au plus 45 jours')
+    expect(text()).not.toContain('{backupDays}')
     expect(container!.querySelector('a[href="mailto:dpo@example.org"]')?.textContent).toBe('dpo@example.org')
     expect(text()).toContain('le cookie de connexion (« yeh_refresh »)')
     // The account settings keep the language; the other languages are one click away.
@@ -167,12 +170,16 @@ describe('PrivacyPage', () => {
     resetPlatformCapabilitiesForTests()
     vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({
       videoUploads: false,
-      privacy: { operatorName: '', contactEmail: '', policyUrl: 'https://example.org/privacy' },
+      privacy: { operatorName: '', contactEmail: '', policyUrl: 'https://example.org/privacy', backupRetentionDays: null },
     })
     await renderAt('/privacy', null)
     const policy = container!.querySelector<HTMLAnchorElement>('a[href="https://example.org/privacy"]')!
     expect(policy.textContent).toBe('Read the operator’s full privacy policy')
     expect(policy.rel).toContain('noopener')
+    // No retention from the server: the backups item names the operator's rules instead of a number.
+    const { en } = await import('../lib/i18n/privacy/en')
+    expect(text()).toContain(en.backupRetentionUnknown)
+    expect(text()).not.toContain('{backupDays}')
   })
 })
 

@@ -18,6 +18,7 @@ development and tests, a Docker Compose stack in production.
 | Work on the React application | [frontend/README.md](frontend/README.md) |
 | Work on ranking or Python filters | [recommender/README.md](recommender/README.md) |
 | Deploy the complete stack | [Production deployment](#production-deployment-docker-compose) |
+| Back up, restore, recover from a lost server | [OPERATIONS.md](OPERATIONS.md) |
 | Run it for real participants (GDPR) | [Privacy / GDPR](#privacy--gdpr) |
 
 ## Features
@@ -322,6 +323,16 @@ the executor — project features are simply hidden.
 
 Operational notes:
 
+- **Backups** — the stateful parts are the `pgdata` (database) and `media`
+  volumes. `scripts/backup.sh` backs both up (a consistent `pg_dump`
+  snapshot, then the media volume; optional [age](https://age-encryption.org)
+  encryption, retention, off-site hook), `scripts/backup-verify.sh` proves a
+  backup restores, `scripts/restore.sh` restores one; `infra/backup/` has the
+  systemd timers (nightly backup, weekly verification, failure alerts).
+  [OPERATIONS.md](OPERATIONS.md) is the guide: installation, encryption keys,
+  off-site copies, restore, the disaster-recovery runbook for a new server,
+  and what backups mean for GDPR. Keep a copy of `.env` (above all
+  `JWT_SECRET`) in your password manager: it is not in the backups.
 - **Schema migrations** — the `migrate` service runs `prisma migrate deploy`
   against the committed `backend/prisma/migrations/` (the same history
   development and CI use) and refuses to start without one;
@@ -400,10 +411,15 @@ notice links it.
 
 **What you must check.** The notice describes what this software stores and
 does (below). Read it in the four languages and make sure it matches your
-installation: your retention of backups and server logs, your email
-provider (Resend, if you configured invitations), the countries your servers
-are in, your legal basis and supervisory authority. Where it does not fit,
-publish your own policy and link it with `PRIVACY_POLICY_URL` — the texts live
+installation: your retention of server logs, your email provider (Resend,
+if you configured invitations), the countries your servers and backups are
+in, your legal basis and supervisory authority. The notice states how long
+backups keep data — deleted data included — from
+`PRIVACY_BACKUP_RETENTION_DAYS` (default 30, which covers the default
+retention of `scripts/backup.sh` and its off-site hook); keep it in step
+with your backup settings ([OPERATIONS.md](OPERATIONS.md#retention-and-gdpr)).
+Where it does not fit, publish your own policy and link it with
+`PRIVACY_POLICY_URL` — the texts live
 in `frontend/src/lib/i18n/privacy/`. Researchers remain responsible for their
 studies: each study's informed-consent text (builder, step 1) must say who
 runs it, why, what is collected, how long it is kept and how to withdraw.
@@ -437,10 +453,12 @@ runs it, why, what is collected, how long it is kept and how to withdraw.
   kept ≤ 24 h.
 
 **What it does not do**: it does not know your legal basis, keep a register
-of processing activities, sign data processing agreements, handle requests
-that arrive by email, or delete data from your backups — those are yours.
-Account deletion removes data from the live database and media store only;
-backups age out on your own schedule.
+of processing activities, sign data processing agreements or handle requests
+that arrive by email — those are yours. Account deletion removes data from the
+live database and media store at once; backups keep it until they expire
+(the retention the notice states), and a restore brings back what was
+deleted after the backup was taken — [OPERATIONS.md](OPERATIONS.md#after-a-restore)
+says what to do then.
 
 ## Testing
 
@@ -466,6 +484,15 @@ node scripts/e2e-python-project.mjs http://localhost:8080
 
 CI runs the same checks plus an `e2e` job that builds the Compose stack (with
 `VIDEO_UPLOADS_ENABLED=true`) and runs both journeys.
+
+The backup tools have their own end-to-end test on a throwaway Compose project
+(data through the API, backup, verification, a disaster restore onto empty
+volumes, encrypted backups when `age` is installed, damaged backups, the
+retention; it removes everything it created):
+
+```bash
+scripts/test-backup-restore.sh
+```
 
 ## API overview
 

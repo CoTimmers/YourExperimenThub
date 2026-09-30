@@ -1,0 +1,27 @@
+# Daily backup of the YourExperimenThub stack (database + media): runs
+# scripts/backup.sh with the settings of /etc/yeh-backup.env. Started by
+# yeh-backup.timer. OPERATIONS.md "Backups" (installation, variables).
+#
+# Paths assume the repository is checked out in /opt/yourexperimenthub; adapt
+# them (and YEH_DIR in /etc/yeh-backup.env) otherwise.
+
+[Unit]
+Description=YourExperimenThub backup (PostgreSQL + media)
+Documentation=file:///opt/yourexperimenthub/OPERATIONS.md
+Wants=docker.service network-online.target
+After=docker.service network-online.target
+OnFailure=yeh-backup-alert@%n.service
+
+[Service]
+Type=oneshot
+# root: the job drives Docker (root-equivalent anyway) and BACKUP_DIR is root-only.
+User=root
+EnvironmentFile=/etc/yeh-backup.env
+ExecStart=/bin/bash /opt/yourexperimenthub/scripts/backup.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=6h
+# Exit 4 = the local backup is stored but the off-site copy failed: still a
+# failure (alert), the backup is kept.

@@ -29,6 +29,9 @@ const PRIVACY_CSS = `
 .privacy-page__operator dd { margin: 0 0 8px; overflow-wrap: anywhere; }
 `
 
+/** Placeholder of the notice texts replaced by the server's backup retention. */
+const BACKUP_DAYS = '{backupDays}'
+
 /**
  * The privacy notice (all visitors, `?lang=` like the participant pages,
  * else the browser's language): who runs this installation (from `GET
@@ -50,6 +53,11 @@ export default function PrivacyPage() {
 
   if (!notice || !dictionary) return <ParticipantLoading />
   const named = Boolean(operator.operatorName || operator.contactEmail)
+  // The backup retention comes from the server (PRIVACY_BACKUP_RETENTION_DAYS);
+  // while it is unknown the item says "the operator's retention rules".
+  const days = operator.backupRetentionDays
+  const withFacts = (item: string) =>
+    !item.includes(BACKUP_DAYS) ? item : days === null ? notice.backupRetentionUnknown : item.replaceAll(BACKUP_DAYS, String(days))
   return (
     <article className="privacy-page" lang={language}>
       <style>{PRIVACY_CSS}</style>
@@ -94,7 +102,7 @@ export default function PrivacyPage() {
           {section.paragraphs?.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
           {section.items && (
             <ul>
-              {section.items.map((item) => <li key={item}>{item}</li>)}
+              {section.items.map((item) => <li key={item}>{withFacts(item)}</li>)}
             </ul>
           )}
         </Fragment>

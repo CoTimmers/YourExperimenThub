@@ -16,10 +16,13 @@ export function platformCapabilities() {
     // Who runs this installation and how to reach them about personal data,
     // for the privacy notice (/privacy); "" when the operator did not say.
     // `policyUrl`: the operator's own full privacy policy, linked by the notice.
+    // `backupRetentionDays`: the longest time a backup keeps data (deleted
+    // data included), stated by the notice (PRIVACY_BACKUP_RETENTION_DAYS).
     privacy: {
       operatorName: config.PRIVACY_OPERATOR_NAME,
       contactEmail: config.PRIVACY_CONTACT_EMAIL,
       policyUrl: config.PRIVACY_POLICY_URL,
+      backupRetentionDays: config.PRIVACY_BACKUP_RETENTION_DAYS,
     },
   };
 }

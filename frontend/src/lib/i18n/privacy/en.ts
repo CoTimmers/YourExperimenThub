@@ -73,10 +73,13 @@ export const en = {
         'Account data: until you delete your account.',
         'Study data: as long as the research team keeps its study. When you delete your account you choose whether your study data is deleted or kept anonymously.',
         'Sign-in sessions: at most 30 days. View counting codes: at most 24 hours.',
-        'Backups and server logs: according to the operator’s retention rules.',
+        'Backups: copies of the database and of uploaded videos, kept only to restore the platform after a failure, for at most {backupDays} days. Data you delete, for example by deleting your account, disappears from them when they expire.',
+        'Server logs: according to the operator’s retention rules.',
       ],
     },
   ],
+  /** The backups item while the server has not said how long backups are kept (`{backupDays}` above is PRIVACY_BACKUP_RETENTION_DAYS). */
+  backupRetentionUnknown: 'Backups: copies of the database and of uploaded videos, kept only to restore the platform after a failure, according to the operator’s retention rules. Data you delete disappears from them when they expire.',
   rights: {
     heading: 'Your rights',
     intro: 'Depending on the law that applies to the operator (for example the EU General Data Protection Regulation), you can:',

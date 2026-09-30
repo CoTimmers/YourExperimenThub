@@ -74,6 +74,7 @@ run with `NODE_ENV=test`.
 | `executor/` | Sandbox executor for Python projects (Docker driver, warm pool, builds) | project execution, environments, limits |
 | `sandbox/` | Base image, in-sandbox agent, `yeh` SDK | the researcher Python contract and helpers |
 | `infra/` and `docker-compose.yml` | Production-style runtime | proxying, containers, or service topology |
+| `scripts/backup*.sh`, `scripts/restore.sh`, `infra/backup/` | Backups, restore, verification ([OPERATIONS.md](OPERATIONS.md)) | volumes, media storage keys, the database's tables |
 | `scripts/` | Setup, checks, and end-to-end smoke tests | repository-wide automation |
 
 ## Make a change
@@ -266,6 +267,12 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 the API on `http://localhost:3001` by default; pass a URL argument or set
 `BASE_URL` to target another deployment. Both register researcher accounts, so
 they send `RESEARCHER_SIGNUP_CODE` when it is set.
+
+Changes to volumes, to where media files live, or to columns that hold media
+keys also concern the backups: `scripts/backup-lib.sh` (`db_media_references`)
+lists the columns that reference media files, and
+`scripts/test-backup-restore.sh` (it builds and removes its own throwaway
+stack, see [OPERATIONS.md](OPERATIONS.md#testing-the-tools)) must still pass.
 
 Backend integration tests build the real app with `buildTestApp()` and create
 users with `createTestUser()` (`backend/test/helpers/`). They run on

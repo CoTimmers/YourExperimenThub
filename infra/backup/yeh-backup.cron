@@ -1,0 +1,18 @@
+# /etc/cron.d/yeh-backup — the cron alternative to the systemd timers in this
+# directory (use one or the other, never both). Times are the system's local
+# time. Output goes to /var/log/yeh-backup.log (rotate it: OPERATIONS.md);
+# on failure infra/backup/alert.sh runs BACKUP_ALERT_CMD, and cron mails
+# anything printed to MAILTO if the host can send mail.
+#
+#   sudo install -m 644 infra/backup/yeh-backup.cron /etc/cron.d/yeh-backup
+#
+# Paths assume the repository in /opt/yourexperimenthub.
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=root
+
+# Daily backup at 02:15.
+15 2 * * * root set -a; . /etc/yeh-backup.env; set +a; bash /opt/yourexperimenthub/scripts/backup.sh >>/var/log/yeh-backup.log 2>&1 || bash /opt/yourexperimenthub/infra/backup/alert.sh yeh-backup /var/log/yeh-backup.log
+# Weekly verification, Sundays at 04:30.
+30 4 * * 0 root set -a; . /etc/yeh-backup.env; set +a; bash /opt/yourexperimenthub/scripts/backup-verify.sh >>/var/log/yeh-backup.log 2>&1 || bash /opt/yourexperimenthub/infra/backup/alert.sh yeh-backup-verify /var/log/yeh-backup.log

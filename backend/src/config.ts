@@ -172,6 +172,12 @@ const EnvSchema = z.object({
     emptyAsUndefined,
     z.string().trim().max(2_000).url().refine((value) => /^https?:\/\//i.test(value), 'must be an http(s) URL').optional(),
   ),
+  // How long backups keep data, stated by the privacy notice (deletions reach
+  // backups only when they expire). It must cover the backup retention
+  // (scripts/backup.sh: max(BACKUP_KEEP_DAILY, 7 x BACKUP_KEEP_WEEKLY) days + one
+  // daily run — 29 with the defaults) and any longer off-site retention;
+  // OPERATIONS.md "Retention and GDPR". backup.sh warns when it does not.
+  PRIVACY_BACKUP_RETENTION_DAYS: z.preprocess(emptyAsUndefined, z.coerce.number().int().min(1).max(3_650).default(30)),
 });
 
 // Paid or quota-bound third-party APIs (OpenRouter, YouTube Data API) are used

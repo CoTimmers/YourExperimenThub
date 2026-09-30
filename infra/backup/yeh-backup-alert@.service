@@ -1,0 +1,12 @@
+# Failure alert for the backup units (their OnFailure=): runs
+# infra/backup/alert.sh, which pipes the failed unit's last log lines into
+# BACKUP_ALERT_CMD from /etc/yeh-backup.env. OPERATIONS.md "Alerts".
+
+[Unit]
+Description=Alert: %i failed
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/yeh-backup.env
+ExecStart=/bin/bash /opt/yourexperimenthub/infra/backup/alert.sh %i

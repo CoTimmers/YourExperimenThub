@@ -28,4 +28,13 @@ describe('privacy notice translations', () => {
       expect(texts.filter((text) => englishTexts.has(text)), language).toEqual([])
     }
   })
+
+  it('states the backup retention through the {backupDays} placeholder, once, in every language', async () => {
+    for (const language of PARTICIPANT_LANGUAGES) {
+      const notice = await loadPrivacyNotice(language)
+      expect(strings(notice).filter((text) => text.includes('{backupDays}')), language).toHaveLength(1)
+      expect(notice.sections.flatMap((section) => section.items ?? []).filter((item) => item.includes('{backupDays}')), language).toHaveLength(1)
+      expect(notice.backupRetentionUnknown.includes('{'), language).toBe(false)
+    }
+  })
 })

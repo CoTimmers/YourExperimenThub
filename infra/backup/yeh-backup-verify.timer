@@ -1,0 +1,12 @@
+# Starts yeh-backup-verify.service every Sunday, after the night's backup.
+
+[Unit]
+Description=Weekly YourExperimenThub backup verification
+
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

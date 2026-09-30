@@ -67,10 +67,12 @@ export const de: PrivacyNoticeText = {
         'Kontodaten: bis Sie Ihr Konto löschen.',
         'Studiendaten: solange das Forschungsteam seine Studie aufbewahrt. Wenn Sie Ihr Konto löschen, entscheiden Sie, ob Ihre Studiendaten gelöscht oder anonym aufbewahrt werden.',
         'Anmeldesitzungen: höchstens 30 Tage. Codes zur Zählung von Aufrufen: höchstens 24 Stunden.',
-        'Sicherungen und Serverprotokolle: nach den Aufbewahrungsregeln des Betreibers.',
+        'Sicherungen: Kopien der Datenbank und der hochgeladenen Videos, die nur aufbewahrt werden, um die Plattform nach einem Ausfall wiederherzustellen, höchstens {backupDays} Tage lang. Daten, die Sie löschen, zum Beispiel durch das Löschen Ihres Kontos, verschwinden daraus, wenn die Sicherungen ablaufen.',
+        'Serverprotokolle: nach den Aufbewahrungsregeln des Betreibers.',
       ],
     },
   ],
+  backupRetentionUnknown: 'Sicherungen: Kopien der Datenbank und der hochgeladenen Videos, die nur aufbewahrt werden, um die Plattform nach einem Ausfall wiederherzustellen, nach den Aufbewahrungsregeln des Betreibers. Daten, die Sie löschen, verschwinden daraus, wenn die Sicherungen ablaufen.',
   rights: {
     heading: 'Ihre Rechte',
     intro: 'Je nach dem für den Betreiber geltenden Recht (zum Beispiel der Datenschutz-Grundverordnung der EU) können Sie:',

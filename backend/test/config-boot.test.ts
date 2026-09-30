@@ -196,4 +196,15 @@ describe('privacy notice operator (PRIVACY_*)', () => {
     // Empty values from a copied .env.example are unset.
     expect(bootConfig({ PRIVACY_CONTACT_EMAIL: '', PRIVACY_POLICY_URL: '' }).status).toBe(0);
   });
+
+  it('states a backup retention of whole days, 30 unless configured', () => {
+    expect(bootedConfig(bootConfig({ PRIVACY_BACKUP_RETENTION_DAYS: undefined })).PRIVACY_BACKUP_RETENTION_DAYS).toBe(30);
+    expect(bootedConfig(bootConfig({ PRIVACY_BACKUP_RETENTION_DAYS: '' })).PRIVACY_BACKUP_RETENTION_DAYS).toBe(30);
+    expect(bootedConfig(bootConfig({ PRIVACY_BACKUP_RETENTION_DAYS: '90' })).PRIVACY_BACKUP_RETENTION_DAYS).toBe(90);
+    for (const value of ['0', '2.5', 'a month', '3651']) {
+      const run = bootConfig({ PRIVACY_BACKUP_RETENTION_DAYS: value });
+      expect(run.status, value).toBe(1);
+      expect(run.stderr, value).toContain('PRIVACY_BACKUP_RETENTION_DAYS');
+    }
+  });
 });

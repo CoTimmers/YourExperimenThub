@@ -67,10 +67,12 @@ export const fr: PrivacyNoticeText = {
         'Données du compte : jusqu’à la suppression de votre compte.',
         'Données d’étude : tant que l’équipe de recherche conserve son étude. Lorsque vous supprimez votre compte, vous choisissez si vos données d’étude sont supprimées ou conservées de façon anonyme.',
         'Sessions de connexion : au plus 30 jours. Codes de comptage des vues : au plus 24 heures.',
-        'Sauvegardes et journaux du serveur : selon les règles de conservation de l’exploitant.',
+        'Sauvegardes : copies de la base de données et des vidéos publiées, conservées uniquement pour restaurer la plateforme après une panne, pendant au plus {backupDays} jours. Les données que vous supprimez, par exemple en supprimant votre compte, en disparaissent à leur expiration.',
+        'Journaux du serveur : selon les règles de conservation de l’exploitant.',
       ],
     },
   ],
+  backupRetentionUnknown: 'Sauvegardes : copies de la base de données et des vidéos publiées, conservées uniquement pour restaurer la plateforme après une panne, selon les règles de conservation de l’exploitant. Les données que vous supprimez en disparaissent à leur expiration.',
   rights: {
     heading: 'Vos droits',
     intro: 'Selon le droit applicable à l’exploitant (par exemple le règlement général sur la protection des données de l’UE), vous pouvez :',

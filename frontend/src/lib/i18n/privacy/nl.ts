@@ -67,10 +67,12 @@ export const nl: PrivacyNoticeText = {
         'Accountgegevens: tot u uw account verwijdert.',
         'Onderzoeksgegevens: zolang het onderzoeksteam zijn onderzoek bewaart. Wanneer u uw account verwijdert, kiest u of uw onderzoeksgegevens worden verwijderd of anoniem bewaard.',
         'Aanmeldsessies: hoogstens 30 dagen. Codes voor het tellen van weergaven: hoogstens 24 uur.',
-        'Back-ups en serverlogboeken: volgens de bewaarregels van de beheerder.',
+        'Back-ups: kopieën van de database en van geüploade video’s, die alleen worden bewaard om het platform na een storing te herstellen, hoogstens {backupDays} dagen. Gegevens die u verwijdert, bijvoorbeeld door uw account te verwijderen, verdwijnen eruit wanneer ze verlopen.',
+        'Serverlogboeken: volgens de bewaarregels van de beheerder.',
       ],
     },
   ],
+  backupRetentionUnknown: 'Back-ups: kopieën van de database en van geüploade video’s, die alleen worden bewaard om het platform na een storing te herstellen, volgens de bewaarregels van de beheerder. Gegevens die u verwijdert, verdwijnen eruit wanneer ze verlopen.',
   rights: {
     heading: 'Uw rechten',
     intro: 'Afhankelijk van het recht dat op de beheerder van toepassing is (bijvoorbeeld de Algemene Verordening Gegevensbescherming van de EU), kunt u:',

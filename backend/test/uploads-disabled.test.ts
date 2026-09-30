@@ -56,7 +56,7 @@ describe('a server with video uploads disabled (the default)', () => {
   it('says so in the public capabilities, without authentication', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/capabilities' });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '' } });
+    expect(response.json()).toEqual({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30 } });
     // The web app reads exactly these fields.
     expect(normalizePlatformCapabilities(response.json())).toEqual(response.json());
   });

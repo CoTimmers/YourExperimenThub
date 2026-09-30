@@ -18,18 +18,21 @@ export interface PlatformCapabilities {
 
 /**
  * `PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL` and `PRIVACY_POLICY_URL`
- * (the operator's own full policy, linked from the notice).
+ * (the operator's own full policy, linked from the notice), and how long
+ * backups keep data (`PRIVACY_BACKUP_RETENTION_DAYS`; `null` until the server
+ * said, when the notice falls back to "the operator's retention rules").
  */
 export interface PrivacyOperator {
   operatorName: string
   contactEmail: string
   policyUrl: string
+  backupRetentionDays: number | null
 }
 
 /** Error code of `POST /videos` on a server with uploads disabled (403). */
 export const UPLOADS_DISABLED_CODE = 'UPLOADS_DISABLED'
 
-export const EMPTY_PRIVACY_OPERATOR: PrivacyOperator = { operatorName: '', contactEmail: '', policyUrl: '' }
+export const EMPTY_PRIVACY_OPERATOR: PrivacyOperator = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null }
 
 /** What the web app assumes until the server answered (or when it could not be reached): nothing optional. */
 export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = { videoUploads: false, privacy: EMPTY_PRIVACY_OPERATOR }
@@ -42,11 +45,14 @@ function normalizePrivacyOperator(value: unknown): PrivacyOperator {
   if (!value || typeof value !== 'object') return EMPTY_PRIVACY_OPERATOR
   const candidate = value as Partial<Record<keyof PrivacyOperator, unknown>>
   const policyUrl = text(candidate.policyUrl)
+  const days = candidate.backupRetentionDays
   return {
     operatorName: text(candidate.operatorName),
     contactEmail: text(candidate.contactEmail),
     // Only a web page is linked (never a javascript: or data: URL).
     policyUrl: /^https?:\/\//i.test(policyUrl) ? policyUrl : '',
+    // Whole days in the server's range (1–3650), else unknown.
+    backupRetentionDays: typeof days === 'number' && Number.isInteger(days) && days >= 1 && days <= 3650 ? days : null,
   }
 }
 
