@@ -1,0 +1,22 @@
+# Copies the deletion journal out of the database, every 15 minutes (started
+# by yeh-deletion-journal.timer): scripts/deletion-journal.sh merges the
+# stack's AccountDeletionJournal into $BACKUP_DIR/deletion-journal.tsv and, with
+# DELETION_JOURNAL_OFFSITE_CMD, copies it off-site when it changed. A restore
+# replays that file to delete again the accounts a backup brings back.
+# OPERATIONS.md "The deletion journal".
+
+[Unit]
+Description=YourExperimenThub deletion journal copy
+Documentation=file:///opt/yourexperimenthub/OPERATIONS.md
+Wants=docker.service
+After=docker.service
+OnFailure=yeh-backup-alert@%n.service
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/yeh-backup.env
+ExecStart=/bin/bash /opt/yourexperimenthub/scripts/deletion-journal.sh export
+UMask=0077
+Nice=10
+TimeoutStartSec=15min

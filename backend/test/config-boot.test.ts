@@ -207,4 +207,44 @@ describe('privacy notice operator (PRIVACY_*)', () => {
       expect(run.stderr, value).toContain('PRIVACY_BACKUP_RETENTION_DAYS');
     }
   });
+
+  it('states a log retention only when configured, and warns when size-based rotation cannot keep it', () => {
+    expect(bootedConfig(bootConfig({ PRIVACY_LOG_RETENTION_DAYS: undefined })).PRIVACY_LOG_RETENTION_DAYS).toBeNull();
+    expect(bootedConfig(bootConfig({ PRIVACY_LOG_RETENTION_DAYS: '' })).PRIVACY_LOG_RETENTION_DAYS).toBeNull();
+    expect(bootedConfig(bootConfig({ PRIVACY_LOG_RETENTION_DAYS: '14' })).PRIVACY_LOG_RETENTION_DAYS).toBe(14);
+    for (const value of ['0', '1.5', 'two weeks', '3651']) {
+      expect(bootConfig({ PRIVACY_LOG_RETENTION_DAYS: value }).status, value).toBe(1);
+    }
+    const named = { ...production, PRIVACY_OPERATOR_NAME: 'Example University', PRIVACY_CONTACT_EMAIL: 'privacy@example.org' };
+    const sizeBased = bootConfig({ ...named, PRIVACY_LOG_RETENTION_DAYS: '14', LOG_DRIVER: 'local' });
+    expect(sizeBased.status).toBe(0);
+    expect(sizeBased.stderr).toContain('server logs are kept at most 14 days, but LOG_DRIVER=local rotates container logs by size');
+    for (const env of [{ LOG_DRIVER: 'journald' }, { LOG_DRIVER: undefined }, { LOG_DRIVER: 'local', PRIVACY_LOG_RETENTION_DAYS: undefined }]) {
+      expect(bootConfig({ ...named, PRIVACY_LOG_RETENTION_DAYS: '14', ...env }).stderr, JSON.stringify(env)).not.toContain('LOG_DRIVER=');
+    }
+  });
+});
+
+describe('HTTPS and forwarded addresses', () => {
+  it('makes the refresh cookie Secure for an https PUBLIC_APP_URL, and refuses to turn that off', () => {
+    const development = { NODE_ENV: 'development', COOKIE_SECURE: undefined };
+    expect(bootedConfig(bootConfig({ ...development, PUBLIC_APP_URL: 'http://localhost:5173' })).COOKIE_SECURE).toBe(false);
+    expect(bootedConfig(bootConfig({ ...development, PUBLIC_APP_URL: 'https://yeh.example.org' })).COOKIE_SECURE).toBe(true);
+    const refused = bootConfig({ ...development, PUBLIC_APP_URL: 'https://yeh.example.org', COOKIE_SECURE: 'false' });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('FATAL: COOKIE_SECURE=false while PUBLIC_APP_URL is an https address');
+    // Plain-HTTP testing on another host name may still turn it off.
+    expect(bootedConfig(bootConfig({ PUBLIC_APP_URL: 'http://10.0.0.5:8080', COOKIE_SECURE: 'false' })).COOKIE_SECURE).toBe(false);
+  });
+
+  it('trusts X-Forwarded-For only from listed proxy addresses or CIDR blocks', () => {
+    expect(bootedConfig(bootConfig({ TRUST_PROXY: undefined })).TRUST_PROXY).toEqual(['127.0.0.1', '::1']);
+    expect(bootedConfig(bootConfig({ TRUST_PROXY: ' 127.0.0.1, ::1 ,10.213.0.0/24,fd00::/8 ' })).TRUST_PROXY)
+      .toEqual(['127.0.0.1', '::1', '10.213.0.0/24', 'fd00::/8']);
+    for (const value of ['true', '1', 'loopback', '10.213.0.0/33', '10.0.0.0/8/1', ',']) {
+      const run = bootConfig({ TRUST_PROXY: value });
+      expect(run.status, value).toBe(1);
+      expect(run.stderr, value).toContain('TRUST_PROXY');
+    }
+  });
 });

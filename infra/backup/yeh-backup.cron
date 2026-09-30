@@ -16,3 +16,5 @@ MAILTO=root
 15 2 * * * root set -a; . /etc/yeh-backup.env; set +a; bash /opt/yourexperimenthub/scripts/backup.sh >>/var/log/yeh-backup.log 2>&1 || bash /opt/yourexperimenthub/infra/backup/alert.sh yeh-backup /var/log/yeh-backup.log
 # Weekly verification, Sundays at 04:30.
 30 4 * * 0 root set -a; . /etc/yeh-backup.env; set +a; bash /opt/yourexperimenthub/scripts/backup-verify.sh >>/var/log/yeh-backup.log 2>&1 || bash /opt/yourexperimenthub/infra/backup/alert.sh yeh-backup-verify /var/log/yeh-backup.log
+# Deletion journal copy, every 15 minutes (OPERATIONS.md "The deletion journal").
+*/15 * * * * root set -a; . /etc/yeh-backup.env; set +a; bash /opt/yourexperimenthub/scripts/deletion-journal.sh export >>/var/log/yeh-backup.log 2>&1 || bash /opt/yourexperimenthub/infra/backup/alert.sh yeh-deletion-journal /var/log/yeh-backup.log

@@ -29,8 +29,9 @@ const PRIVACY_CSS = `
 .privacy-page__operator dd { margin: 0 0 8px; overflow-wrap: anywhere; }
 `
 
-/** Placeholder of the notice texts replaced by the server's backup retention. */
+/** Placeholders of the notice texts replaced by the server's backup and log retentions. */
 const BACKUP_DAYS = '{backupDays}'
+const LOG_DAYS = '{logDays}'
 
 /**
  * The privacy notice (all visitors, `?lang=` like the participant pages,
@@ -53,11 +54,20 @@ export default function PrivacyPage() {
 
   if (!notice || !dictionary) return <ParticipantLoading />
   const named = Boolean(operator.operatorName || operator.contactEmail)
-  // The backup retention comes from the server (PRIVACY_BACKUP_RETENTION_DAYS);
-  // while it is unknown the item says "the operator's retention rules".
-  const days = operator.backupRetentionDays
-  const withFacts = (item: string) =>
-    !item.includes(BACKUP_DAYS) ? item : days === null ? notice.backupRetentionUnknown : item.replaceAll(BACKUP_DAYS, String(days))
+  // The backup and log retentions come from the server
+  // (PRIVACY_BACKUP_RETENTION_DAYS, PRIVACY_LOG_RETENTION_DAYS); while one is
+  // unknown its item says "the operator's retention rules".
+  const withFacts = (item: string) => {
+    if (item.includes(BACKUP_DAYS)) {
+      const days = operator.backupRetentionDays
+      return days === null ? notice.backupRetentionUnknown : item.replaceAll(BACKUP_DAYS, String(days))
+    }
+    if (item.includes(LOG_DAYS)) {
+      const days = operator.logRetentionDays
+      return days === null ? notice.logRetentionUnknown : item.replaceAll(LOG_DAYS, String(days))
+    }
+    return item
+  }
   return (
     <article className="privacy-page" lang={language}>
       <style>{PRIVACY_CSS}</style>

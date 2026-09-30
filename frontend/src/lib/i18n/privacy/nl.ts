@@ -50,14 +50,14 @@ export const nl: PrivacyNoticeText = {
     {
       heading: 'Andere diensten',
       items: [
-        'Onderzoeken kunnen video’s tonen van YouTube of van andere websites die het onderzoeksteam kiest. Wanneer zo’n video wordt getoond, ontvangt die website uw IP-adres en technische informatie van uw browser. YouTube-video’s worden ingesloten in de privacyvriendelijke modus.',
+        'Onderzoeken kunnen video’s, en hun voorbeeldafbeeldingen, tonen van YouTube of van andere websites die het onderzoeksteam kiest. Wanneer ze worden getoond, ontvangt die website uw IP-adres en technische informatie van uw browser. YouTube-video’s worden ingesloten in de privacyvriendelijke modus.',
         'Als de beheerder het verzenden van e-mails heeft ingesteld, worden uitnodigingsmails via zijn e-maildienst verzonden.',
       ],
     },
     {
       heading: 'Logboeken en beveiliging',
       paragraphs: [
-        'Voor de beveiliging en om misbruik te voorkomen, houdt de webserver technische logboeken bij, inclusief IP-adressen; de logboeken van de applicatie zelf bevatten geen IP-adressen en geen e-mailadressen. Hoe lang logboeken bewaard blijven, hangt af van de instellingen van de beheerder.',
+        'Voor de beveiliging en om misbruik te voorkomen, registreert de webserver elk verzoek: het tijdstip, uw IP-adres, de methode, het adres van de opgevraagde pagina of het opgevraagde bestand — zonder de queryparameters, zodat zoektermen en toegangssleutels niet worden vastgelegd — en het resultaat. De identificatie van uw browser (user agent) en de pagina waar u vandaan komt, worden niet vastgelegd. De logboeken van de applicatie zelf bevatten geen IP-adressen, e-mailadressen, wachtwoorden of toegangssleutels; accounts en onderzoeken worden er alleen met willekeurige identificatiecodes in vermeld.',
         'Om weergaven van een video maar één keer te tellen, bewaart het platform hoogstens 24 uur een code die is afgeleid van uw account of, zonder account, een onomkeerbare code die is afgeleid van uw IP-adres en browser.',
       ],
     },
@@ -68,11 +68,12 @@ export const nl: PrivacyNoticeText = {
         'Onderzoeksgegevens: zolang het onderzoeksteam zijn onderzoek bewaart. Wanneer u uw account verwijdert, kiest u of uw onderzoeksgegevens worden verwijderd of anoniem bewaard.',
         'Aanmeldsessies: hoogstens 30 dagen. Codes voor het tellen van weergaven: hoogstens 24 uur.',
         'Back-ups: kopieën van de database en van geüploade video’s, die alleen worden bewaard om het platform na een storing te herstellen, hoogstens {backupDays} dagen. Gegevens die u verwijdert, bijvoorbeeld door uw account te verwijderen, verdwijnen eruit wanneer ze verlopen.',
-        'Serverlogboeken: volgens de bewaarregels van de beheerder.',
+        'Serverlogboeken: hoogstens {logDays} dagen, daarna automatisch verwijderd.',
       ],
     },
   ],
   backupRetentionUnknown: 'Back-ups: kopieën van de database en van geüploade video’s, die alleen worden bewaard om het platform na een storing te herstellen, volgens de bewaarregels van de beheerder. Gegevens die u verwijdert, verdwijnen eruit wanneer ze verlopen.',
+  logRetentionUnknown: 'Serverlogboeken: na een beperkte tijd automatisch verwijderd, volgens de bewaarregels van de beheerder.',
   rights: {
     heading: 'Uw rechten',
     intro: 'Afhankelijk van het recht dat op de beheerder van toepassing is (bijvoorbeeld de Algemene Verordening Gegevensbescherming van de EU), kunt u:',

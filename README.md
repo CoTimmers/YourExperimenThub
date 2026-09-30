@@ -18,7 +18,8 @@ development and tests, a Docker Compose stack in production.
 | Work on the React application | [frontend/README.md](frontend/README.md) |
 | Work on ranking or Python filters | [recommender/README.md](recommender/README.md) |
 | Deploy the complete stack | [Production deployment](#production-deployment-docker-compose) |
-| Back up, restore, recover from a lost server | [OPERATIONS.md](OPERATIONS.md) |
+| Set up a VPS: HTTPS (Let's Encrypt), hardening, logs, sizing | [OPERATIONS.md](OPERATIONS.md#setting-up-the-server) |
+| Back up, restore, recover from a lost server | [OPERATIONS.md](OPERATIONS.md#backups) |
 | Run it for real participants (GDPR) | [Privacy / GDPR](#privacy--gdpr) |
 
 ## Features
@@ -72,10 +73,13 @@ development and tests, a Docker Compose stack in production.
 ## Architecture at a glance
 
 ```
-Browser ──▶ nginx (frontend container)          ┌──▶ PostgreSQL (dev, tests, CI, prod)
+Browser ──▶ Caddy (TLS overlay: Let's Encrypt, the only public ports)
+             │
+             ▼
+            nginx (frontend container)          ┌──▶ PostgreSQL (dev, tests, CI, prod)
             • static React build                │
             • proxies /api and /media ──▶ Fastify API (stateless, N replicas)
-            • global auth/research limits       ├──▶ StorageAdapter (shared uploads volume → S3-ready)
+            • security headers, global limits   ├──▶ StorageAdapter (shared uploads volume → S3-ready)
                                                 └──▶ Python recommender (optional)
 ```
 
@@ -264,8 +268,14 @@ bypassing a researcher's configured method.
 
 ## Production deployment (Docker Compose)
 
-The stack is nginx (static SPA + reverse proxy, the single ingress) + N API
-replicas + PostgreSQL + the sandboxed Python recommender.
+The stack is nginx (static SPA + reverse proxy, security headers, rate
+limits) + N API replicas + PostgreSQL + the sandboxed Python recommender,
+and on a server **Caddy** in front ([`docker-compose.tls.yml`](docker-compose.tls.yml)):
+HTTPS with Let's Encrypt certificates, the only container with public ports.
+Every container runs unprivileged, read-only, capability-free and
+resource-bounded ([OPERATIONS.md](OPERATIONS.md#container-hardening)).
+
+**Try it on your machine** (plain HTTP on `127.0.0.1:8080`):
 
 ```bash
 # 1. Secrets — JWT and Postgres secrets are required (no insecure fallback).
@@ -285,6 +295,38 @@ node scripts/e2e-smoke.mjs
 node scripts/e2e-research-algorithm.mjs http://localhost:8080
 ```
 
+**Deploy on a VPS with HTTPS** (Let's Encrypt; follow the host checklist of
+[OPERATIONS.md](OPERATIONS.md#setting-up-the-server) first — SSH keys,
+firewall 22/80/443, Docker daemon settings — and point a DNS record at the
+server):
+
+```bash
+git clone <repository> /opt/yourexperimenthub && cd /opt/yourexperimenthub
+cp .env.example .env && editor .env        # JWT_SECRET, POSTGRES_PASSWORD, PRIVACY_*, …
+cat >>.env <<'ENV'
+COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml
+PUBLIC_HOSTNAME=experiments.example.org
+ACME_EMAIL=ops@example.org
+# Logs deleted after 14 days, as the privacy notice will say (needs the
+# journald retention of OPERATIONS.md "Logs"):
+LOG_DRIVER=journald
+PRIVACY_LOG_RETENTION_DAYS=14
+# First run: Let's Encrypt's staging CA; remove once the site works.
+ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory
+ENV
+docker compose up -d --build
+docker compose logs -f caddy               # "certificate obtained successfully"
+# then remove ACME_CA from .env and: docker compose up -d
+```
+
+`PUBLIC_APP_URL` and `CORS_ORIGIN` then follow `PUBLIC_HOSTNAME`, the
+session cookie is `Secure`, HSTS is on (roll it out gently:
+[OPERATIONS.md](OPERATIONS.md#hsts)), and HTTP redirects to HTTPS. A server
+that already runs nginx can keep it as the TLS edge instead
+([host nginx + certbot](OPERATIONS.md#alternative-host-nginx--certbot)).
+Then install the backups ([OPERATIONS.md](OPERATIONS.md#install-once)); the
+memory limits for a small VPS are in [Sizing](OPERATIONS.md#sizing).
+
 **Video uploads are off by default.** A fresh deployment accepts no uploads:
 `POST /api/v1/videos` answers `403 UPLOADS_DISABLED`, the web app hides
 Upload and Studio, and researchers build studies on imported YouTube or
@@ -300,10 +342,10 @@ video playable. The smoke journey above uploads a video when the server
 accepts uploads and otherwise checks the `403` and skips its media steps
 (`EXPECT_VIDEO_UPLOADS=true` makes it fail instead).
 
-Every knob (cookie security, invitation TTL, trusted upstream proxies,
-upload and media limits, database pool and PostgreSQL settings, recommender
-budgets, Python-project executor, container memory) is documented in
-[.env.example](.env.example).
+Every knob (HTTPS, cookie security, invitation TTL, trusted upstream
+proxies, upload and media limits, database pool and PostgreSQL settings,
+recommender budgets, Python-project executor, container memory, logs) is
+documented in [.env.example](.env.example).
 
 **Python projects (optional).** They need gVisor on the host and the executor
 overlay:
@@ -327,8 +369,10 @@ Operational notes:
   volumes. `scripts/backup.sh` backs both up (a consistent `pg_dump`
   snapshot, then the media volume; optional [age](https://age-encryption.org)
   encryption, retention, off-site hook), `scripts/backup-verify.sh` proves a
-  backup restores, `scripts/restore.sh` restores one; `infra/backup/` has the
-  systemd timers (nightly backup, weekly verification, failure alerts).
+  backup restores, `scripts/restore.sh` restores one — and replays the
+  **deletion journal**, so accounts deleted after the backup was taken stay
+  deleted; `infra/backup/` has the systemd timers (nightly backup, weekly
+  verification, the journal copied every 15 minutes, failure alerts).
   [OPERATIONS.md](OPERATIONS.md) is the guide: installation, encryption keys,
   off-site copies, restore, the disaster-recovery runbook for a new server,
   and what backups mean for GDPR. Keep a copy of `.env` (above all
@@ -361,15 +405,30 @@ Operational notes:
   `POSTGRES_MAX_CONNECTIONS` (default 100). The `postgres` service runs with
   explicit settings (`POSTGRES_SHARED_BUFFERS`, `POSTGRES_WORK_MEM`, … in
   `.env.example`) instead of the image defaults.
+- **HTTPS** — the TLS overlay (above; [OPERATIONS.md](OPERATIONS.md#https-with-lets-encrypt-the-tls-overlay)):
+  Caddy obtains and renews Let's Encrypt certificates, redirects HTTP,
+  speaks HTTP/2 and HTTP/3, and is the only container with public ports
+  (Docker bypasses ufw for published ports, so nothing else publishes; the
+  frontend's own port is loopback-only). Security headers — CSP, HSTS,
+  `nosniff`, frame, referrer and permissions policies, COOP/CORP — are set in
+  one place, the frontend nginx ([OPERATIONS.md](OPERATIONS.md#security-headers)).
 - **Sessions over HTTPS** — the refresh cookie is `Secure` by default
-  (`COOKIE_SECURE=true`). Browsers accept it on `http://localhost`; any other
-  plain-HTTP deployment must terminate TLS in front of nginx (recommended) or
-  explicitly set `COOKIE_SECURE=false`.
-- **Behind a load balancer / TLS terminator** — set `NGINX_TRUSTED_PROXIES`
-  (comma-separated IPs/CIDRs of the upstream proxy) so nginx resolves the real
-  client address; otherwise every visitor shares the proxy's rate limits. The
-  API itself trusts forwarded headers only from nginx's fixed `edge` subnet
-  (`EDGE_SUBNET`, default `10.213.0.0/24`).
+  (`COOKIE_SECURE=true`), always when `PUBLIC_APP_URL` is https (the API
+  refuses `COOKIE_SECURE=false` then). Browsers accept it on
+  `http://localhost`; any other plain-HTTP test setup must set
+  `COOKIE_SECURE=false`.
+- **Client addresses** — Caddy sets `X-Forwarded-For` (ignoring the
+  client's), nginx trusts it only from Caddy's network (`NGINX_TRUSTED_PROXIES`;
+  a host proxy or load balancer instead: its address), and the API only from
+  nginx's fixed `edge` subnet (`EDGE_SUBNET`, default `10.213.0.0/24`;
+  `TRUST_PROXY` takes addresses and CIDRs only). Rate limits key IPv4 clients
+  by address and IPv6 clients by /64 ([OPERATIONS.md](OPERATIONS.md#client-addresses-and-rate-limits)).
+- **Logs** — rotated for every service (`LOG_DRIVER`: `local` by size, or
+  `journald` by age); the API masks passwords, tokens, keys, cookies and
+  email addresses in every line; nginx logs paths without query strings
+  ([OPERATIONS.md](OPERATIONS.md#logs)).
+- **Sizing** — the memory limits and the values for a 4 GB (without Python
+  projects) or 8 GB (with) VPS: [OPERATIONS.md](OPERATIONS.md#sizing).
 - **Scaling (single host)** — `docker compose up -d --scale api=3`. The api
   service publishes no host ports; nginx re-resolves the `api` DNS name every
   10 s, so new replicas are picked up without a reload. All replicas mount
@@ -388,9 +447,10 @@ Operational notes:
   recommender health, and migration on `pg_isready`. Long-running services
   restart unless stopped; the API is memory- and process-capped.
 - **Isolation** — database and recommender use separate internal-only networks;
-  the recommender is non-root, read-only, capability-free, process/memory
-  bounded (with a startup self-check of its memory budget), and exposes at most
-  a configured number of concurrent requests. Its Python image and numpy are
+  every service is non-root, read-only, capability-free and process/memory
+  bounded ([OPERATIONS.md](OPERATIONS.md#container-hardening)); the
+  recommender self-checks its memory budget at startup and exposes at most a
+  configured number of concurrent requests. Its Python image and numpy are
   pinned; upgrading them follows the review procedure in
   [recommender/README.md](recommender/README.md#supply-chain-and-surface-drift).
 
@@ -411,13 +471,17 @@ notice links it.
 
 **What you must check.** The notice describes what this software stores and
 does (below). Read it in the four languages and make sure it matches your
-installation: your retention of server logs, your email provider (Resend,
-if you configured invitations), the countries your servers and backups are
-in, your legal basis and supervisory authority. The notice states how long
-backups keep data — deleted data included — from
-`PRIVACY_BACKUP_RETENTION_DAYS` (default 30, which covers the default
-retention of `scripts/backup.sh` and its off-site hook); keep it in step
-with your backup settings ([OPERATIONS.md](OPERATIONS.md#retention-and-gdpr)).
+installation: your email provider (Resend, if you configured invitations),
+the countries your servers and backups are in, your legal basis and
+supervisory authority. The notice states how long backups keep data —
+deleted data included — from `PRIVACY_BACKUP_RETENTION_DAYS` (default 30,
+which covers the default retention of `scripts/backup.sh` and its off-site
+hook); keep it in step with your backup settings
+([OPERATIONS.md](OPERATIONS.md#retention-and-gdpr)). It states how long
+server logs are kept from `PRIVACY_LOG_RETENTION_DAYS` — set it only when
+logs are deleted by age (`LOG_DRIVER=journald` with journald's retention,
+[OPERATIONS.md](OPERATIONS.md#logs)); unset, it says "according to the
+operator's rules".
 Where it does not fit, publish your own policy and link it with
 `PRIVACY_POLICY_URL` — the texts live
 in `frontend/src/lib/i18n/privacy/`. Researchers remain responsible for their
@@ -447,18 +511,22 @@ runs it, why, what is collected, how long it is kept and how to withdraw.
   third-party cookies. Studies may embed YouTube (privacy-enhanced mode) or
   other video hosts the researcher chose: those receive the viewer's IP.
 - Keeps no client IP in its own logs (method and path only, no query
-  string); nginx access logs do record IPs — rotate them (Docker's
-  `json-file` driver keeps them until the container is removed unless you set
-  `max-size`/`max-file`). Anonymous view de-duplication keys are keyed digests
-  kept ≤ 24 h.
+  string; passwords, tokens, keys, cookies and email addresses masked in
+  every line). The nginx access log records the client IP, time, method,
+  path without query string, status and size — no user agent, no referer —
+  and is rotated with every other container log (`LOG_DRIVER`; by age with
+  journald, [OPERATIONS.md](OPERATIONS.md#logs)). Anonymous view
+  de-duplication keys are keyed digests kept ≤ 24 h.
 
 **What it does not do**: it does not know your legal basis, keep a register
 of processing activities, sign data processing agreements or handle requests
 that arrive by email — those are yours. Account deletion removes data from the
 live database and media store at once; backups keep it until they expire
-(the retention the notice states), and a restore brings back what was
-deleted after the backup was taken — [OPERATIONS.md](OPERATIONS.md#after-a-restore)
-says what to do then.
+(the retention the notice states). A restore applies account deletions made
+after the backup again, from the deletion journal (random account ids and
+times, no personal data); other changes made since — a withdrawn consent,
+data deleted by a researcher — come back, and
+[OPERATIONS.md](OPERATIONS.md#after-a-restore) says what to do then.
 
 ## Testing
 
@@ -486,8 +554,9 @@ CI runs the same checks plus an `e2e` job that builds the Compose stack (with
 `VIDEO_UPLOADS_ENABLED=true`) and runs both journeys.
 
 The backup tools have their own end-to-end test on a throwaway Compose project
-(data through the API, backup, verification, a disaster restore onto empty
-volumes, encrypted backups when `age` is installed, damaged backups, the
+(data through the API, backup, verification, an account deleted after the
+backup, a disaster restore onto empty volumes that deletes it again from the
+journal, encrypted backups when `age` is installed, damaged backups, the
 retention; it removes everything it created):
 
 ```bash
@@ -501,7 +570,7 @@ Base path `/api/v1` — full contract with shapes and conventions in
 
 | Area | Endpoints |
 |---|---|
-| Capabilities | `GET /capabilities` (public: `videoUploads`, privacy notice operator) |
+| Capabilities | `GET /capabilities` (public: `videoUploads`, privacy notice operator and retentions) |
 | Account | `PATCH /account` (contact consent) · `GET /account/export` · `GET /account/deletion-preview` · `DELETE /account` |
 | Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` |
 | Channels | `GET /channels/:handle` · `GET /channels/:handle/videos` · `PATCH /channels/me` |

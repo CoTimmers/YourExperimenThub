@@ -56,14 +56,14 @@ export const en = {
     {
       heading: 'Other services',
       items: [
-        'Studies can show videos from YouTube or from other websites chosen by the research team. When such a video is shown, that website receives your IP address and technical information from your browser. YouTube videos are embedded in its privacy-enhanced mode.',
+        'Studies can show videos, and their preview images, from YouTube or from other websites chosen by the research team. When they are shown, that website receives your IP address and technical information from your browser. YouTube videos are embedded in its privacy-enhanced mode.',
         'If the operator configured email delivery, invitation emails are sent through its email provider.',
       ],
     },
     {
       heading: 'Logs and security',
       paragraphs: [
-        'For security and to prevent abuse, the web server records technical logs, including IP addresses; the application’s own logs record no IP address and no email address. How long logs are kept depends on the operator’s configuration.',
+        'For security and to prevent abuse, the web server logs every request: the time, your IP address, the method, the address of the page or file requested — without its query string, so search terms and access keys are not recorded — and the result. It does not log your browser’s identification (user agent) or the page you came from. The application’s own logs record no IP address, email address, password or access key; they name accounts and studies only by random identifiers.',
         'To count views of a video only once, the platform keeps for at most 24 hours a code derived from your account, or, without an account, a non-reversible code derived from your IP address and browser.',
       ],
     },
@@ -74,12 +74,14 @@ export const en = {
         'Study data: as long as the research team keeps its study. When you delete your account you choose whether your study data is deleted or kept anonymously.',
         'Sign-in sessions: at most 30 days. View counting codes: at most 24 hours.',
         'Backups: copies of the database and of uploaded videos, kept only to restore the platform after a failure, for at most {backupDays} days. Data you delete, for example by deleting your account, disappears from them when they expire.',
-        'Server logs: according to the operator’s retention rules.',
+        'Server logs: at most {logDays} days, then deleted automatically.',
       ],
     },
   ],
   /** The backups item while the server has not said how long backups are kept (`{backupDays}` above is PRIVACY_BACKUP_RETENTION_DAYS). */
   backupRetentionUnknown: 'Backups: copies of the database and of uploaded videos, kept only to restore the platform after a failure, according to the operator’s retention rules. Data you delete disappears from them when they expire.',
+  /** The server logs item while the server has not said how long logs are kept (`{logDays}` above is PRIVACY_LOG_RETENTION_DAYS). */
+  logRetentionUnknown: 'Server logs: deleted automatically after a limited time, according to the operator’s retention rules.',
   rights: {
     heading: 'Your rights',
     intro: 'Depending on the law that applies to the operator (for example the EU General Data Protection Regulation), you can:',

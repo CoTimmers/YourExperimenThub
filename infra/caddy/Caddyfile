@@ -1,0 +1,81 @@
+# YourExperimenThub — the public TLS entrypoint (docker-compose.tls.yml).
+#
+# Caddy is the only container that publishes ports (80, 443 and 443/udp for
+# HTTP/3). It obtains and renews the certificate of PUBLIC_HOSTNAME from
+# Let's Encrypt (ACME_CA; ACME_EMAIL is the account's contact), redirects
+# HTTP to HTTPS, and proxies everything to the frontend nginx over the
+# internal `ingress` network. Certificates and the ACME account live in the
+# caddy_data volume (OPERATIONS.md "HTTPS with Let's Encrypt").
+#
+# Division of labour, on purpose:
+#   - Caddy: TLS, the redirect, and the client's address — it sets
+#     X-Forwarded-For to the address it sees and IGNORES any X-Forwarded-*
+#     the client sends (no trusted_proxies here: nothing sits in front of it).
+#   - nginx (infra/nginx.conf): every security header (CSP, HSTS, …), rate
+#     limits, body-size limits, access log. Nothing is set twice.
+#
+# Settings (environment of the caddy service):
+#   PUBLIC_HOSTNAME   the site's DNS name (an A/AAAA record to this server)
+#   ACME_EMAIL        contact of the ACME account (expiry problems, policy)
+#   ACME_CA           the ACME directory; Let's Encrypt production by default.
+#                     First tries: https://acme-staging-v02.api.letsencrypt.org/directory
+#                     (untrusted certificates, generous rate limits), then remove
+#                     it and `docker compose restart caddy`.
+#   CADDY_TLS         acme (default) | internal: a certificate from Caddy's own
+#                     local CA, for tests without a public name
+#   CADDY_PROTOCOLS   "h1 h2 h3" (default) | "h1 h2" to switch HTTP/3 off
+#
+# No admin API (admin off): configuration changes take a restart. No access
+# log: nginx keeps the one access log. Caddy's own log (certificates,
+# errors) drops client addresses, request headers and query strings.
+{
+	email {$ACME_EMAIL}
+	acme_ca {$ACME_CA:https://acme-v02.api.letsencrypt.org/directory}
+	admin off
+	persist_config off
+	# CADDY_TLS=internal: never try to add the local CA to a system trust store.
+	skip_install_trust
+	servers {
+		protocols {$CADDY_PROTOCOLS:h1 h2 h3}
+	}
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>headers delete
+				request>tls delete
+				request>uri regexp "\?.*$" ""
+			}
+		}
+		level INFO
+	}
+}
+
+(tls_acme) {
+}
+
+(tls_internal) {
+	tls internal
+}
+
+{$PUBLIC_HOSTNAME} {
+	import tls_{$CADDY_TLS:acme}
+	reverse_proxy frontend:8080 {
+		# Large uploads and long media streams pass through unbuffered;
+		# nginx enforces the size limits and timeouts.
+		transport http {
+			dial_timeout 5s
+		}
+	}
+}
+
+# Container healthcheck (docker-compose.tls.yml), loopback only.
+http://127.0.0.1:2020 {
+	bind 127.0.0.1
+	respond /healthz "ok" 200
+	respond 404
+}

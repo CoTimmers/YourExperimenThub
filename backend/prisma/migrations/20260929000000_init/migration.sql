@@ -535,6 +535,16 @@ CREATE TABLE "ResearchInvitationUsage" (
     CONSTRAINT "ResearchInvitationUsage_pkey" PRIMARY KEY ("ownerId","day")
 );
 
+-- CreateTable
+CREATE TABLE "AccountDeletionJournal" (
+    "accountId" TEXT NOT NULL,
+    "accountType" "AccountType" NOT NULL,
+    "choice" "DeletionChoice",
+    "requestedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "AccountDeletionJournal_pkey" PRIMARY KEY ("accountId")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
 
@@ -715,6 +725,9 @@ CREATE INDEX "ResearchEnvironment_imageTag_idx" ON "ResearchEnvironment"("imageT
 -- CreateIndex
 CREATE INDEX "ResearchEnvironment_status_updatedAt_idx" ON "ResearchEnvironment"("status", "updatedAt");
 
+-- CreateIndex
+CREATE INDEX "AccountDeletionJournal_requestedAt_idx" ON "AccountDeletionJournal"("requestedAt");
+
 -- AddForeignKey
 ALTER TABLE "PublishedRecommenderAlgorithm" ADD CONSTRAINT "PublishedRecommenderAlgorithm_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -880,6 +893,10 @@ ALTER TABLE "ResearchComputeUsage"
 
 ALTER TABLE "ResearchInvitationUsage"
   ADD CONSTRAINT "ResearchInvitationUsage_emailCount_nonnegative" CHECK ("emailCount" >= 0);
+
+-- A participant chose what happens to their study data; a researcher did not.
+ALTER TABLE "AccountDeletionJournal"
+  ADD CONSTRAINT "AccountDeletionJournal_choice_participants_only" CHECK (("choice" IS NOT NULL) = ("accountType" = 'participant'));
 
 -- Tag search (searchVideos()) matches the comma-joined tags, so one query can
 -- span two adjacent tags. array_to_string() is only STABLE in general; for

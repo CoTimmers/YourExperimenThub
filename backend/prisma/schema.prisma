@@ -669,6 +669,24 @@ model ResearchInvitationUsage {
   @@id([ownerId, day])
 }
 
+// Deletion journal (modules/account/deletion-journal.ts, OPERATIONS.md "The
+// deletion journal"): one row per account deletion, written with the flag
+// that locks the account out. It holds nothing about the person — the random
+// account id, the account type, the participant's choice and the time — and
+// outlives the account on purpose: a copy of it kept outside the database
+// (scripts/deletion-journal.sh) lets scripts/restore.sh delete the accounts
+// again that a restored backup brings back. No foreign key: the account row
+// is deleted last. Rows are pruned once no backup can still hold the account
+// (PRIVACY_BACKUP_RETENTION_DAYS + 1 day after the request).
+model AccountDeletionJournal {
+  accountId   String          @id
+  accountType AccountType
+  choice      DeletionChoice?
+  requestedAt DateTime
+
+  @@index([requestedAt])
+}
+
 // ---------------------------------------------------------------------------
 // Enumerations. The API emits the same strings; RankingReason.none (@map(""))
 // is "" on the wire and in the database.

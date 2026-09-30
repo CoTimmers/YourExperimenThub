@@ -5,7 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import multipart from '@fastify/multipart';
 import { config, isTest } from './config.js';
 import { GLOBAL_RATE_LIMIT } from './lib/rate-limits.js';
-import { requestLogFields } from './lib/logging.js';
+import { loggerOptions } from './lib/logging.js';
 import { storage } from './lib/storage.js';
 import authPlugin from './plugins/auth.js';
 import errorPlugin from './plugins/errors.js';
@@ -29,17 +29,23 @@ export interface BuildAppOptions {
    * the per-user/IP budgets.
    */
   rateLimit?: boolean;
+  /**
+   * Where log lines go instead of stdout. Logging is off under NODE_ENV=test
+   * unless a test passes a stream to inspect them.
+   */
+  logStream?: NodeJS.WritableStream;
 }
 
 export async function buildApp(options: BuildAppOptions = {}) {
   const app = Fastify({
-    logger: isTest ? false : {
-      level: 'info',
-      // Method and path only: no client address, no query string (lib/logging.ts).
-      serializers: { req: requestLogFields },
-    },
+    // Method and path only, secrets and email addresses masked in every line
+    // (lib/logging.ts).
+    logger: options.logStream
+      ? { ...loggerOptions(), stream: options.logStream }
+      : isTest ? false : loggerOptions(),
     bodyLimit: 1024 * 1024, // JSON bodies; large uploads go through multipart limits
-    trustProxy: config.TRUST_PROXY.split(',').map((address) => address.trim()).filter(Boolean),
+    // Addresses/CIDRs only (validated in config.ts): nginx on the `edge` subnet.
+    trustProxy: config.TRUST_PROXY,
     // nginx overwrites/mints this at the only production ingress. Fastify then
     // adopts the same value as req.id for correlated proxy and API logs.
     requestIdHeader: 'x-request-id',

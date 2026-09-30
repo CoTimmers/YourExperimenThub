@@ -1,0 +1,126 @@
+# HTTPS with Let's Encrypt — overlay for docker-compose.yml (and the executor
+# overlay). Caddy becomes the ONLY container that publishes ports: 80 (ACME
+# HTTP challenge + redirect to HTTPS), 443 (HTTPS) and 443/udp (HTTP/3). The
+# frontend's loopback port is removed; Caddy reaches nginx over the internal
+# `ingress` network, and nginx trusts X-Forwarded-For only from that network.
+#
+#   1. DNS: an A (and AAAA) record of PUBLIC_HOSTNAME pointing at the server;
+#      the firewall lets 80/tcp, 443/tcp and 443/udp in (OPERATIONS.md "Host
+#      checklist").
+#   2. In .env:
+#        COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml
+#        PUBLIC_HOSTNAME=experiments.example.org
+#        ACME_EMAIL=ops@example.org
+#      (first tries: ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory,
+#      see infra/caddy/Caddyfile)
+#   3. docker compose up -d --build
+#
+# The public origin follows from PUBLIC_HOSTNAME: PUBLIC_APP_URL and
+# CORS_ORIGIN are https://PUBLIC_HOSTNAME here whatever .env says, and the
+# refresh cookie is Secure. HSTS is on (STRICT_TRANSPORT_SECURITY, default
+# max-age=31536000; OPERATIONS.md "HSTS" for the rollout). With the executor:
+# COMPOSE_FILE=docker-compose.yml:docker-compose.executor.yml:docker-compose.tls.yml
+#
+# Local test without a public name (OPERATIONS.md "Testing the TLS setup locally"):
+# CADDY_TLS=internal (Caddy's own CA), HTTP_PORT=127.0.0.1:18080,
+# HTTPS_PORT=127.0.0.1:18443, then curl --resolve.
+
+# The same log rotation as docker-compose.yml (anchors do not cross files).
+x-logging: &logging
+  driver: ${LOG_DRIVER:-local}
+
+services:
+  caddy:
+    # Pinned minor version; the certificate logic lives in the image.
+    image: caddy:2.11-alpine
+    environment:
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:?PUBLIC_HOSTNAME is required with the TLS overlay (the site's DNS name)}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required with the TLS overlay (contact of the Let's Encrypt account)}
+      ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
+      CADDY_TLS: ${CADDY_TLS:-acme}
+      CADDY_PROTOCOLS: ${CADDY_PROTOCOLS:-h1 h2 h3}
+    ports:
+      # [address:]port on the host. Docker publishes past ufw/iptables INPUT
+      # rules (OPERATIONS.md "Docker and the firewall"): these are the only open ports.
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      # The server's configuration, read-only.
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates, keys and the ACME account. Losing it only means new
+      # certificates (mind Let's Encrypt's rate limits: 5 per week for the
+      # same name) — OPERATIONS.md "What to protect".
+      - caddy_data:/data
+    # Unprivileged: the image's data directories are world-writable with the
+    # sticky bit for exactly this. The caddy binary carries the
+    # cap_net_bind_service file capability, so exec needs that capability in
+    # the bounding set (binding 80/443 itself needs none: Docker sets
+    # net.ipv4.ip_unprivileged_port_start=0 in the container).
+    user: "10004:10004"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+      # XDG_CONFIG_HOME (autosave is off: persist_config off in the Caddyfile).
+      - /config:rw,noexec,nosuid,nodev,size=1m
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${CADDY_MEM_LIMIT:-256m}
+    restart: unless-stopped
+    logging: *logging
+    networks:
+      - public
+      - ingress
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2020/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      frontend:
+        condition: service_healthy
+
+  frontend:
+    # No host port: Caddy is the way in.
+    ports: !reset []
+    environment:
+      # Caddy's network: nginx takes the client address from Caddy's
+      # X-Forwarded-For (Caddy itself ignores any the client sends) and the
+      # scheme from its X-Forwarded-Proto.
+      NGINX_TRUSTED_PROXIES: ${INGRESS_SUBNET:-10.214.0.0/24}
+      # Safe rollout: OPERATIONS.md "HSTS" (start low, no preload).
+      NGINX_HSTS: ${STRICT_TRANSPORT_SECURITY:-max-age=31536000}
+    networks:
+      - edge
+      - ingress
+
+  api:
+    environment:
+      PUBLIC_APP_URL: https://${PUBLIC_HOSTNAME:?PUBLIC_HOSTNAME is required with the TLS overlay}
+      CORS_ORIGIN: https://${PUBLIC_HOSTNAME:?PUBLIC_HOSTNAME is required with the TLS overlay}
+      COOKIE_SECURE: "true"
+
+volumes:
+  caddy_data:
+
+networks:
+  # Caddy's own network: the published ports and its way out (ACME). IPv6 on
+  # by default so that clients connecting over IPv6 reach Caddy with their
+  # own address (without it Docker's userland proxy would present every IPv6
+  # client as one IPv4 address — one shared rate-limit budget — or, with
+  # userland-proxy disabled, not accept IPv6 at all). PUBLIC_IPV6=false on a
+  # host whose kernel has IPv6 disabled.
+  public:
+    enable_ipv6: ${PUBLIC_IPV6:-true}
+  # Caddy -> nginx only; no gateway. Fixed subnet: nginx trusts it (above).
+  ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${INGRESS_SUBNET:-10.214.0.0/24}

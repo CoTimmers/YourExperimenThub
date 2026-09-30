@@ -362,3 +362,105 @@ check_database() {
   fi
   return "$status"
 }
+
+# --- Deletion journal ----------------------------------------------------------------
+# A copy, outside the database, of its AccountDeletionJournal table (one line
+# per account deletion: time, random account id, account type, choice — no
+# personal data; OPERATIONS.md "The deletion journal"). A restore brings back
+# the accounts deleted after the backup was taken; restore.sh replays this
+# file to delete them again. Kept next to the backups (it must survive the
+# loss of the database and `docker compose down -v`), refreshed by
+# scripts/deletion-journal.sh (timer, every 15 minutes), by every backup and
+# by restore.sh before it replaces the database.
+#
+# Format yeh-deletion-journal/1 (the API's parser: backend
+# src/modules/account/deletion-journal.ts), one entry per line:
+#   <requestedAt, ISO 8601 UTC with ms>\t<accountId>\t<researcher|participant>\t<withdraw|anonymize|->
+DELETION_JOURNAL_FILE="${DELETION_JOURNAL_FILE:-$BACKUP_DIR/deletion-journal.tsv}"
+YEH_JOURNAL_HEADER="# yeh-deletion-journal/1: requestedAt, accountId, accountType, choice (tab-separated). OPERATIONS.md \"The deletion journal\"."
+
+# The journal rows of a database, one entry per line (no header); nothing
+# when the table does not exist (a database older than the journal).
+db_deletion_journal() {
+  local container=$1 database=$2 exists
+  exists="$(psql_cmd "$container" "$database" "SELECT to_regclass('public.\"AccountDeletionJournal\"') IS NOT NULL")" || return 1
+  [[ $exists == t ]] || return 0
+  psql_cmd "$container" "$database" \
+    "SELECT to_char(\"requestedAt\", 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') || chr(9) || \"accountId\" || chr(9) || \"accountType\" || chr(9) || coalesce(\"choice\"::text, '-')
+     FROM \"AccountDeletionJournal\" ORDER BY \"requestedAt\", \"accountId\""
+}
+
+# Merges journal entries read on stdin into the journal file: the union by
+# account id (the earliest entry wins), entries requested more than
+# <keep_days> days ago dropped (0 = keep everything), malformed lines refused,
+# written atomically (0600) under the journal's own lock. Prints the number of
+# entries the file holds.
+journal_merge() {
+  local file=$1 keep_days=$2 cutoff="" tmp count
+  require_uint "keep days" "$keep_days"
+  if ((keep_days > 0)); then
+    cutoff="$(date -u -d "@$(($(date -u +%s) - keep_days * 86400))" +%Y-%m-%dT%H:%M:%S.000Z)"
+  fi
+  mkdir -p "$(dirname "$file")"
+  (
+    umask 077
+    exec 8<>"$(dirname "$file")/.$(basename "$file").lock" || exit 1
+    flock -w 300 8 || { log "the deletion journal $file is locked by another run"; exit 1; }
+    tmp="$(mktemp "$file.XXXXXX")" || exit 1
+    # New entries first on stdin, then the file's: validated, deduplicated by
+    # account id keeping the earliest time, pruned, sorted by time.
+    if ! { cat; if [[ -f $file ]]; then grep -v '^#' "$file" || true; fi; } \
+      | awk -F '\t' -v cutoff="$cutoff" '
+          NF == 0 || $0 ~ /^[[:space:]]*$/ { next }
+          # (No {n} intervals in these patterns: older mawk, the default awk
+          # of Debian and Ubuntu, does not know them.)
+          !(NF == 4 && $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)?Z$/ \
+            && $2 ~ /^[A-Za-z0-9_-]+$/ && length($2) <= 64 \
+            && (($3 == "participant" && ($4 == "withdraw" || $4 == "anonymize")) || ($3 == "researcher" && $4 == "-"))) {
+            printf "malformed deletion journal line: %s\n", $0 > "/dev/stderr"; bad = 1; next
+          }
+          !($2 in time) || $1 < time[$2] { time[$2] = $1; line[$2] = $0 }
+          END {
+            if (bad) exit 1
+            for (id in line) if (cutoff == "" || time[id] >= cutoff) print line[id]
+          }' \
+      | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2 >"$tmp.body"; then
+      rm -f -- "$tmp" "$tmp.body"
+      exit 1
+    fi
+    { printf '%s\n' "$YEH_JOURNAL_HEADER"; cat "$tmp.body"; } >"$tmp"
+    count="$(wc -l <"$tmp.body")"
+    rm -f -- "$tmp.body"
+    chmod 600 "$tmp"
+    mv -f -- "$tmp" "$file"
+    printf '%s\n' "$count"
+  )
+}
+
+# Days the journal keeps an entry: DELETION_JOURNAL_KEEP_DAYS, else the
+# stack's PRIVACY_BACKUP_RETENTION_DAYS + 1 (no backup that could hold the
+# account is left after that), else 0 (keep everything) when it cannot be
+# read.
+journal_keep_days() {
+  local days
+  if [[ -n ${DELETION_JOURNAL_KEEP_DAYS:-} ]]; then
+    require_uint DELETION_JOURNAL_KEEP_DAYS "$DELETION_JOURNAL_KEEP_DAYS"
+    printf '%s\n' "$((10#$DELETION_JOURNAL_KEEP_DAYS))"
+    return 0
+  fi
+  days="$(dc config 2>/dev/null | sed -n 's/^ *PRIVACY_BACKUP_RETENTION_DAYS: *"\{0,1\}\([0-9][0-9]*\)"\{0,1\} *$/\1/p' | head -n 1)" || true
+  if [[ -n $days ]]; then
+    printf '%s\n' "$((10#$days + 1))"
+  else
+    printf '0\n'
+  fi
+}
+
+# Saves a database's journal into the journal file (see above). Returns 1
+# when the database cannot be read.
+journal_save_from_db() {
+  local container=$1 database=$2 entries count
+  entries="$(db_deletion_journal "$container" "$database")" || return 1
+  count="$(printf '%s' "${entries:+$entries$'\n'}" | journal_merge "$DELETION_JOURNAL_FILE" "$(journal_keep_days)")" || return 1
+  log "deletion journal: $DELETION_JOURNAL_FILE holds $count entr$( ((count == 1)) && echo y || echo ies) ($(printf '%s' "${entries:+$entries$'\n'}" | grep -c . || true) in the database)"
+}

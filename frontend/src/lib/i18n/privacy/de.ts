@@ -50,14 +50,14 @@ export const de: PrivacyNoticeText = {
     {
       heading: 'Andere Dienste',
       items: [
-        'Studien können Videos von YouTube oder von anderen Websites zeigen, die das Forschungsteam auswählt. Wird ein solches Video angezeigt, erhält diese Website Ihre IP-Adresse und technische Informationen Ihres Browsers. YouTube-Videos werden im erweiterten Datenschutzmodus eingebettet.',
+        'Studien können Videos und deren Vorschaubilder von YouTube oder von anderen Websites zeigen, die das Forschungsteam auswählt. Werden sie angezeigt, erhält diese Website Ihre IP-Adresse und technische Informationen Ihres Browsers. YouTube-Videos werden im erweiterten Datenschutzmodus eingebettet.',
         'Hat der Betreiber den E-Mail-Versand eingerichtet, werden Einladungs-E-Mails über seinen E-Mail-Dienstleister versendet.',
       ],
     },
     {
       heading: 'Protokolle und Sicherheit',
       paragraphs: [
-        'Zur Sicherheit und zur Verhinderung von Missbrauch führt der Webserver technische Protokolle, einschließlich IP-Adressen; die Protokolle der Anwendung selbst enthalten weder IP- noch E-Mail-Adressen. Wie lange Protokolle aufbewahrt werden, hängt von der Konfiguration des Betreibers ab.',
+        'Zur Sicherheit und zur Verhinderung von Missbrauch protokolliert der Webserver jede Anfrage: den Zeitpunkt, Ihre IP-Adresse, die Methode, die Adresse der angeforderten Seite oder Datei – ohne ihre Abfrageparameter, sodass Suchbegriffe und Zugangsschlüssel nicht erfasst werden – sowie das Ergebnis. Die Kennung Ihres Browsers (User-Agent) und die Seite, von der Sie kommen, werden nicht protokolliert. Die Protokolle der Anwendung selbst enthalten weder IP- noch E-Mail-Adressen, Passwörter oder Zugangsschlüssel; Konten und Studien werden darin nur mit zufälligen Kennungen bezeichnet.',
         'Um Aufrufe eines Videos nur einmal zu zählen, speichert die Plattform höchstens 24 Stunden lang einen Code, der aus Ihrem Konto abgeleitet ist, oder – ohne Konto – einen nicht umkehrbaren Code, der aus Ihrer IP-Adresse und Ihrem Browser abgeleitet ist.',
       ],
     },
@@ -68,11 +68,12 @@ export const de: PrivacyNoticeText = {
         'Studiendaten: solange das Forschungsteam seine Studie aufbewahrt. Wenn Sie Ihr Konto löschen, entscheiden Sie, ob Ihre Studiendaten gelöscht oder anonym aufbewahrt werden.',
         'Anmeldesitzungen: höchstens 30 Tage. Codes zur Zählung von Aufrufen: höchstens 24 Stunden.',
         'Sicherungen: Kopien der Datenbank und der hochgeladenen Videos, die nur aufbewahrt werden, um die Plattform nach einem Ausfall wiederherzustellen, höchstens {backupDays} Tage lang. Daten, die Sie löschen, zum Beispiel durch das Löschen Ihres Kontos, verschwinden daraus, wenn die Sicherungen ablaufen.',
-        'Serverprotokolle: nach den Aufbewahrungsregeln des Betreibers.',
+        'Serverprotokolle: höchstens {logDays} Tage, danach automatisch gelöscht.',
       ],
     },
   ],
   backupRetentionUnknown: 'Sicherungen: Kopien der Datenbank und der hochgeladenen Videos, die nur aufbewahrt werden, um die Plattform nach einem Ausfall wiederherzustellen, nach den Aufbewahrungsregeln des Betreibers. Daten, die Sie löschen, verschwinden daraus, wenn die Sicherungen ablaufen.',
+  logRetentionUnknown: 'Serverprotokolle: nach begrenzter Zeit automatisch gelöscht, nach den Aufbewahrungsregeln des Betreibers.',
   rights: {
     heading: 'Ihre Rechte',
     intro: 'Je nach dem für den Betreiber geltenden Recht (zum Beispiel der Datenschutz-Grundverordnung der EU) können Sie:',

@@ -23,7 +23,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const capabilities = vi.mocked(endpoints.getPlatformCapabilities)
-const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null }
+const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null, logRetentionDays: null }
 
 const researcher: User = {
   id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null,
@@ -86,25 +86,28 @@ describe('video uploads switch (GET /capabilities)', () => {
   })
 
   it('reads the privacy notice operator field by field, linking only a web page', () => {
-    const operator = { operatorName: 'Example University', contactEmail: 'privacy@example.org', policyUrl: 'https://example.org/privacy', backupRetentionDays: 35 }
+    const operator = { operatorName: 'Example University', contactEmail: 'privacy@example.org', policyUrl: 'https://example.org/privacy', backupRetentionDays: 35, logRetentionDays: 14 }
     expect(normalizePlatformCapabilities({ videoUploads: false, privacy: operator })).toEqual({ videoUploads: false, privacy: operator })
     expect(normalizePlatformCapabilities({ privacy: { ...operator, policyUrl: 'javascript:alert(1)' } }).privacy.policyUrl).toBe('')
     expect(normalizePlatformCapabilities({ privacy: { operatorName: 42 } }).privacy).toEqual(NO_OPERATOR)
     // The backup retention is a whole number of days in the server's range, else unknown.
-    for (const days of ['30', 0, 2.5, 3651, null])
+    // So is the log retention (null: the operator states none).
+    for (const days of ['30', 0, 2.5, 3651, null]) {
       expect(normalizePlatformCapabilities({ privacy: { ...operator, backupRetentionDays: days } }).privacy.backupRetentionDays, String(days)).toBeNull()
+      expect(normalizePlatformCapabilities({ privacy: { ...operator, logRetentionDays: days } }).privacy.logRetentionDays, String(days)).toBeNull()
+    }
   })
 
   it('asks the server once per page load and retries after a failure', async () => {
-    capabilities.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30 } })
+    capabilities.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
     await expect(loadPlatformCapabilities()).rejects.toThrow('offline')
-    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30 } })
-    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30 } })
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30, logRetentionDays: null } })
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30, logRetentionDays: null } })
     expect(capabilities).toHaveBeenCalledTimes(2)
   })
 
   it('shows a clear page instead of Upload/Studio on a server without uploads, before any sign-in', async () => {
-    capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30 } })
+    capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
     await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
     expect(container.textContent).toContain('Uploads are disabled on this server')
     expect(container.textContent).toContain('Videos already on the platform can still be watched')
@@ -112,7 +115,7 @@ describe('video uploads switch (GET /capabilities)', () => {
   })
 
   it('opens the page where uploads are enabled, and lets the server decide when the switch cannot be read', async () => {
-    capabilities.mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30 } })
+    capabilities.mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
     await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
     expect(container.textContent).toContain('UPLOAD-FORM')
     await act(async () => root!.unmount())
@@ -136,14 +139,14 @@ describe('video uploads switch (GET /capabilities)', () => {
       })
       return Array.from(container.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent?.trim())
     }
-    capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30 } })
+    capabilities.mockResolvedValue({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
     await mount(<Navbar />, researcher, '/researcher')
     expect(await menuItems()).toEqual(['Your channel', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
     await act(async () => root!.unmount())
     container.remove()
 
     resetPlatformCapabilitiesForTests()
-    capabilities.mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30 } })
+    capabilities.mockResolvedValue({ videoUploads: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
     await mount(<Navbar />, researcher, '/researcher')
     const items = await menuItems()
     expect(items).toEqual(['Your channel', 'Upload video', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])

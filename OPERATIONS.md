@@ -1,22 +1,514 @@
-# Operations: backups, restore, disaster recovery
+# Operations: deployment, hardening, logs, backups, restore, disaster recovery
 
 This guide is for the person who runs a YourExperimenThub installation: one
 VPS with the Docker Compose stack of [README.md](README.md#production-deployment-docker-compose)
 (optionally the executor overlay, gVisor without `/dev/kvm`), one operator.
-It covers what to back up, how backups run and are verified, how to restore
-(including onto a new server), the encryption keys, off-site copies, and what
-backups mean for personal data (GDPR).
+It covers the server itself (host setup, HTTPS with Let's Encrypt, security
+headers, container hardening, sizing), the logs and how long they are kept,
+what to back up, how backups run and are verified, how to restore
+(including onto a new server), the encryption keys, off-site copies, the
+deletion journal, and what backups mean for personal data (GDPR).
 
 The tools are in the repository:
 
 | File | Role |
 |---|---|
+| [`docker-compose.tls.yml`](docker-compose.tls.yml), [`infra/caddy/Caddyfile`](infra/caddy/Caddyfile) | HTTPS: Caddy with Let's Encrypt, the only public entrypoint |
+| [`infra/nginx.conf`](infra/nginx.conf), [`infra/nginx-main.conf`](infra/nginx-main.conf) | the frontend nginx: security headers, rate limits, access log |
+| [`scripts/install-gvisor.sh`](scripts/install-gvisor.sh) | gVisor (`runsc`) for the executor overlay |
 | [`scripts/backup.sh`](scripts/backup.sh) | takes a backup, applies the retention, runs the off-site hook |
-| [`scripts/restore.sh`](scripts/restore.sh) | restores a backup into the stack |
+| [`scripts/restore.sh`](scripts/restore.sh) | restores a backup into the stack and replays the deletion journal |
 | [`scripts/backup-verify.sh`](scripts/backup-verify.sh) | restores a backup into throwaway containers and checks it |
-| [`scripts/backup-lib.sh`](scripts/backup-lib.sh) | shared code and the backup format |
+| [`scripts/deletion-journal.sh`](scripts/deletion-journal.sh) | copies the deletion journal out of the database (every 15 minutes) |
+| [`scripts/backup-lib.sh`](scripts/backup-lib.sh) | shared code, the backup and journal formats |
 | [`infra/backup/`](infra/backup/) | systemd units and timers, cron alternative, `/etc/yeh-backup.env` example, off-site hook (rclone), failure alerts |
-| [`scripts/test-backup-restore.sh`](scripts/test-backup-restore.sh) | end-to-end test of all of the above on a throwaway stack |
+| [`scripts/test-backup-restore.sh`](scripts/test-backup-restore.sh) | end-to-end test of the backup tools and the journal replay on a throwaway stack |
+
+## Setting up the server
+
+### Host checklist (fresh Ubuntu 24.04 / Debian 12 VPS)
+
+A real VM (KVM, Xen, Hyper-V, VMware — not an OpenVZ/LXC container, where
+gVisor cannot run); `/dev/kvm` is not needed. As root on the new server:
+
+1. **An administrator with an SSH key, no password logins, no root login.**
+   ```bash
+   adduser ops && usermod -aG sudo ops
+   install -d -m 700 -o ops -g ops /home/ops/.ssh
+   install -m 600 -o ops -g ops /root/.ssh/authorized_keys /home/ops/.ssh/authorized_keys   # or paste your public key
+   cat >/etc/ssh/sshd_config.d/10-yeh.conf <<'CONF'
+   PasswordAuthentication no
+   KbdInteractiveAuthentication no
+   PermitRootLogin no
+   PubkeyAuthentication yes
+   CONF
+   sshd -t && systemctl reload ssh      # keep this session open; test a new login as ops first
+   ```
+2. **Updates, automatically.** `apt update && apt full-upgrade -y && apt
+   install -y unattended-upgrades && dpkg-reconfigure -plow
+   unattended-upgrades`. Security updates then install daily. Kernel updates
+   need a reboot: either reboot in a quiet hour yourself
+   (`/var/run/reboot-required` says when) or set
+   `Unattended-Upgrade::Automatic-Reboot "true";` and
+   `Unattended-Upgrade::Automatic-Reboot-Time "04:30";` in
+   `/etc/apt/apt.conf.d/52yeh-reboot` — every service restarts by itself
+   (`restart: unless-stopped`). Docker's own packages come from
+   download.docker.com, which unattended-upgrades leaves alone unless you add
+   its origin: upgrade Docker by hand after reading its release notes.
+3. **Firewall: SSH, HTTP, HTTPS, HTTP/3.**
+   ```bash
+   apt install -y ufw
+   ufw default deny incoming && ufw default allow outgoing
+   ufw allow OpenSSH && ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp
+   ufw enable
+   ```
+   Read [Docker and the firewall](#docker-and-the-firewall): ufw does not
+   filter ports Docker publishes.
+4. **fail2ban (optional)** — with password logins off, SSH brute force
+   cannot succeed; fail2ban only quiets the logs:
+   `apt install -y fail2ban`, then `/etc/fail2ban/jail.d/sshd.local` with
+   `[sshd]`, `enabled = true`, `backend = systemd`.
+5. **Time.** `timedatectl` must say `System clock synchronized: yes`
+   (`timedatectl set-ntp true`, systemd-timesyncd; or chrony). Certificates,
+   session expiry, backup names and retention depend on it.
+6. **Swap** — a buffer against a memory spike, not extra capacity (the
+   container limits of [Sizing](#sizing) are what bounds memory):
+   ```bash
+   fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+   echo '/swapfile none swap sw 0 0' >>/etc/fstab
+   echo 'vm.swappiness=10' >/etc/sysctl.d/90-yeh-swap.conf && sysctl --system
+   ```
+7. **Docker Engine** with the Compose plugin (≥ 2.24) from Docker's apt
+   repository (docs.docker.com, "Install Docker Engine on Ubuntu/Debian"),
+   then the [daemon settings](#docker-daemon-settings) below.
+8. **With Python projects:** `sudo scripts/install-gvisor.sh` after cloning
+   the repository ([gVisor](#gvisor-python-projects)).
+9. **Logs:** [the journald retention](#logs) if the privacy notice is to state
+   how long logs are kept.
+10. **Backups:** [Install (once)](#install-once), after the stack runs.
+
+### Docker daemon settings
+
+`/etc/docker/daemon.json` (then `systemctl restart docker`, before the stack
+runs):
+
+```json
+{
+  "live-restore": true,
+  "userland-proxy": false,
+  "no-new-privileges": true,
+  "log-driver": "local",
+  "log-opts": { "max-size": "20m", "max-file": "5" }
+}
+```
+
+- `live-restore` — containers keep running while the Docker daemon restarts
+  (an upgrade), instead of all stopping at once.
+- `userland-proxy: false` — published ports are forwarded by iptables, not by
+  a `docker-proxy` process: the client's address reaches Caddy unchanged
+  (the rate limits need it) and there is one process less per port. IPv6
+  clients reach Caddy because the TLS overlay's `public` network has IPv6
+  ([Client addresses](#client-addresses-and-rate-limits)).
+- `no-new-privileges` — the default for every container, including ones
+  started by hand; the Compose services set it themselves anyway.
+- `log-driver` / `log-opts` — rotation for containers started outside
+  Compose (the executor's sandboxes log nothing: `--log-driver none`). The
+  stack's own services choose their driver through `LOG_DRIVER`
+  ([Logs](#logs)); with `LOG_DRIVER=local` (the default), these
+  `log-opts` set their sizes too.
+
+### Docker and the firewall
+
+Ports that a container publishes (`ports:`) are forwarded by Docker's own
+iptables rules **before** ufw's rules see the traffic: `ufw deny 8080` does
+not close a port a container publishes on `0.0.0.0:8080`. Hence:
+
+- with the TLS overlay only Caddy publishes anything (80, 443, 443/udp —
+  the ports ufw opens anyway);
+- without it the frontend publishes on `127.0.0.1:8080` only
+  (`FRONTEND_BIND`); never set `FRONTEND_BIND=0.0.0.0` on a server;
+- no other service publishes a port (the database, the API, the recommender
+  and the executor are on internal networks only);
+- to filter published ports anyway (an allow-list of client networks, say),
+  add rules to the `DOCKER-USER` iptables chain, which Docker evaluates
+  first.
+
+Check from another machine: `nmap -Pn -p- <server>` shows 22, 80 and 443
+(and `nmap -sU -p 443` the HTTP/3 port) — nothing else.
+
+### gVisor (Python projects)
+
+The executor overlay runs researcher projects in gVisor sandboxes.
+`sudo scripts/install-gvisor.sh` installs `runsc` from gVisor's apt
+repository, registers it with Docker and configures the **systrap**
+platform, which needs no `/dev/kvm` (the usual VPS). At its start and every
+30 minutes the executor proves the runtime with a canary sandbox and refuses
+researcher code otherwise ([executor/README.md](executor/README.md)).
+
+## HTTPS with Let's Encrypt (the TLS overlay)
+
+[`docker-compose.tls.yml`](docker-compose.tls.yml) adds **Caddy** in front of
+the frontend nginx. Caddy is then the only container that publishes ports:
+80 (the ACME HTTP challenge and the redirect to HTTPS), 443 (HTTPS; HTTP/1.1
+and HTTP/2) and 443/udp (HTTP/3). It obtains the certificate of
+`PUBLIC_HOSTNAME` from Let's Encrypt, renews it by itself (about 30 days
+before expiry) and proxies everything to nginx over the internal `ingress`
+network. The frontend's loopback port disappears.
+
+```bash
+# DNS first: an A record (and AAAA if the server has IPv6) for the name.
+cat >>.env <<'ENV'
+COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml
+PUBLIC_HOSTNAME=experiments.example.org
+ACME_EMAIL=ops@example.org
+# First deployment: Let's Encrypt's staging CA (untrusted certificates,
+# generous rate limits) until everything works — then remove this line.
+ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory
+ENV
+docker compose up -d --build
+docker compose logs -f caddy          # "certificate obtained successfully"
+```
+
+Then remove `ACME_CA`, `docker compose up -d` (Caddy restarts and gets the
+real certificate). The staging step matters: Let's Encrypt allows 5
+certificates for the same name per week and pauses an account after repeated
+failed validations; a wrong DNS record or a closed port 80 burns through
+that quickly on the production CA.
+
+What the overlay sets: `PUBLIC_APP_URL` and `CORS_ORIGIN` =
+`https://PUBLIC_HOSTNAME` (whatever `.env` says), `COOKIE_SECURE=true`, nginx
+trusting `X-Forwarded-For`/`X-Forwarded-Proto` from the `ingress` network
+only (`INGRESS_SUBNET`, default `10.214.0.0/24`), and HSTS on
+([HSTS](#hsts)). With the executor:
+`COMPOSE_FILE=docker-compose.yml:docker-compose.executor.yml:docker-compose.tls.yml`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PUBLIC_HOSTNAME` | — (required) | the site's DNS name |
+| `ACME_EMAIL` | — (required) | contact address of the ACME account |
+| `ACME_CA` | Let's Encrypt production | ACME directory; staging for first tries |
+| `CADDY_TLS` | `acme` | `internal`: Caddy's own local CA, for tests without a public name |
+| `CADDY_PROTOCOLS` | `h1 h2 h3` | `h1 h2` switches HTTP/3 off |
+| `HTTP_PORT`, `HTTPS_PORT` | `80`, `443` | `[address:]port` published on the host |
+| `STRICT_TRANSPORT_SECURITY` | `max-age=31536000` | the HSTS header; empty = none |
+| `INGRESS_SUBNET` | `10.214.0.0/24` | the Caddy → nginx network (nginx trusts it) |
+| `PUBLIC_IPV6` | `true` | IPv6 on Caddy's network; `false` if the host kernel has IPv6 disabled |
+| `CADDY_MEM_LIMIT` | `256m` | Caddy's memory limit |
+
+The certificates, their keys and the ACME account are in the `caddy_data`
+volume. Backing it up is optional ([What to protect](#what-to-protect)):
+Caddy obtains new certificates on a new server — within the rate limits
+above. Caddy's own log holds certificate events and errors, without client
+addresses, request headers or query strings; it keeps no access log
+([Logs](#logs)). It has no admin API: a changed Caddyfile takes
+`docker compose restart caddy`.
+
+### Testing the TLS setup locally
+
+Without a public name, Caddy issues from its own CA (`CADDY_TLS=internal`).
+`localhost` resolves everywhere; `max-age=0` keeps HSTS out of your
+browser:
+
+```bash
+cat >yeh-tls-test.env <<'ENV'
+JWT_SECRET=<openssl rand -hex 48>
+POSTGRES_PASSWORD=<openssl rand -hex 32>
+ALLOW_OPEN_RESEARCHER_SIGNUP=true
+CADDY_TLS=internal
+PUBLIC_HOSTNAME=localhost
+ACME_EMAIL=test@example.org
+HTTP_PORT=127.0.0.1:18080
+HTTPS_PORT=127.0.0.1:18443
+STRICT_TRANSPORT_SECURITY=max-age=0
+EDGE_SUBNET=10.231.0.0/24
+TRUST_PROXY=127.0.0.1,::1,10.231.0.0/24
+INGRESS_SUBNET=10.232.0.0/24
+ENV
+docker compose -p yeh-tls-test --env-file yeh-tls-test.env \
+  -f docker-compose.yml -f docker-compose.tls.yml up -d --build --wait
+docker cp yeh-tls-test-caddy-1:/data/caddy/pki/authorities/local/root.crt ./yeh-test-ca.crt
+curl --cacert yeh-test-ca.crt -I https://localhost:18443/          # headers
+curl -I http://localhost:18080/                                    # 308 to https://
+NODE_EXTRA_CA_CERTS=./yeh-test-ca.crt node scripts/e2e-smoke.mjs https://localhost:18443
+docker compose -p yeh-tls-test --env-file yeh-tls-test.env -f docker-compose.yml -f docker-compose.tls.yml down -v
+```
+
+For another name, `curl --resolve name:18443:127.0.0.1` (or an
+`/etc/hosts` line) points it at the machine.
+
+### Alternative: host nginx + certbot
+
+If the server already runs nginx for other sites, keep it as the TLS edge
+instead of the overlay:
+
+- Stack: the base `docker-compose.yml` only (the frontend listens on
+  `127.0.0.1:8080`). In `.env`: `PUBLIC_APP_URL` and `CORS_ORIGIN` =
+  `https://experiments.example.org`, `STRICT_TRANSPORT_SECURITY=max-age=31536000`
+  (the container's nginx sends it — the host nginx adds no security header,
+  or browsers would receive them twice), and
+  `NGINX_TRUSTED_PROXIES=10.213.0.1` — the address the host's connections to
+  `127.0.0.1:8080` arrive from, the `edge` network's gateway (`EDGE_SUBNET`
+  with `.1`). Check it: the access log (`docker compose logs frontend`) must
+  show real client addresses; if every line shows one internal address,
+  trust that one instead.
+- Certificate: `apt install certbot python3-certbot-nginx`, then
+  `certbot --nginx -d experiments.example.org` (the package's timer renews).
+- The site (`/etc/nginx/sites-available/yourexperimenthub`):
+  ```nginx
+  server {
+      listen 443 ssl; listen [::]:443 ssl;
+      http2 on;
+      server_name experiments.example.org;
+      ssl_certificate     /etc/letsencrypt/live/experiments.example.org/fullchain.pem;
+      ssl_certificate_key /etc/letsencrypt/live/experiments.example.org/privkey.pem;
+      include /etc/letsencrypt/options-ssl-nginx.conf;
+      access_log off;                   # the container's nginx keeps the one access log
+      client_max_body_size 520m;        # uploads (MAX_UPLOAD_MB + headroom)
+      proxy_request_buffering off;      # stream uploads through
+      proxy_buffering off;              # stream media
+      location / {
+          proxy_pass http://127.0.0.1:8080;
+          proxy_http_version 1.1;
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-For $remote_addr;   # OVERWRITE: never pass on what the client sent
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_read_timeout 300s;
+          proxy_send_timeout 300s;
+      }
+  }
+  server {
+      listen 80; listen [::]:80;
+      server_name experiments.example.org;
+      location /.well-known/acme-challenge/ { root /var/www/html; }
+      location / { return 308 https://$host$request_uri; }
+  }
+  ```
+- ufw filters a host nginx normally (80/443 open, as above).
+
+### Security headers
+
+Every response carries the same headers, set in one place — the frontend
+nginx ([`infra/nginx.conf`](infra/nginx.conf)); neither Caddy nor a host
+proxy adds any:
+
+| Header | Value | Why |
+|---|---|---|
+| `Content-Security-Policy` | `default-src 'self'`; scripts from this origin and `https://www.youtube.com` (the IFrame API); frames from `youtube-nocookie.com` / `youtube.com`; **media and images from this origin and any `https:` origin**; `connect-src 'self'`; `frame-ancestors 'none'`; `object-src 'none'`; `base-uri`/`form-action 'self'`; inline styles allowed | only this origin's code runs, and it talks only to its API |
+| `Strict-Transport-Security` | `max-age=31536000` with the TLS overlay | [HSTS](#hsts) |
+| `X-Content-Type-Options` | `nosniff` | no MIME sniffing |
+| `X-Frame-Options` | `DENY` | no framing (old browsers; CSP `frame-ancestors` for the rest) |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | other sites see the origin, never a path; YouTube embeds need the origin (`no-referrer` breaks them) |
+| `Permissions-Policy` | camera, microphone, geolocation, payment, USB, … off; autoplay, fullscreen, picture-in-picture, encrypted media, sensors and clipboard-write for this origin and the YouTube embed only (features the header does not name, such as web-share, keep the browser default: this origin, delegable to the embed) | the player's features, nothing else |
+| `Cross-Origin-Opener-Policy` | `same-origin` | no window handle across origins |
+| `Cross-Origin-Resource-Policy` | `same-origin` | other sites cannot embed media, thumbnails or API answers |
+
+The media/image trade-off: researchers configure direct video URLs and
+thumbnails on hosts of their choice (a lab server, an institutional CDN),
+unknown in advance, so `media-src` and `img-src` accept any HTTPS origin.
+Those hosts receive the viewer's IP address when their file is shown — the
+privacy notice says so ("Other services"). Everything an injected script
+would need stays locked down: script sources, `connect-src`, frames, forms,
+plugins. An installation that only uses YouTube and uploaded videos can
+narrow both to `'self' https://i.ytimg.com` (images) and `'self'` (media) in
+`infra/nginx.conf`.
+
+### HSTS
+
+`Strict-Transport-Security` tells browsers to use HTTPS only for this host
+for `max-age` seconds — also when someone types `http://`. Safe rollout:
+
+1. First deployment: `STRICT_TRANSPORT_SECURITY=max-age=300` (5 minutes), and
+   check that the site, sign-in and media work over HTTPS.
+2. Then the default, `max-age=31536000` (one year), and `docker compose up -d`.
+3. `includeSubDomains` only if every name under `PUBLIC_HOSTNAME` serves
+   HTTPS (it covers `*.experiments.example.org`, not sibling names).
+4. **Never `preload`** unless you control the whole registrable domain and
+   every subdomain will serve HTTPS forever: preload lists ship inside
+   browsers and take months to leave.
+
+Once a browser has seen the header, turning HTTPS off for that name breaks
+the site for that browser until `max-age` runs out. Browsers ignore the
+header over plain HTTP, so it is harmless on `http://localhost`.
+
+### Client addresses and rate limits
+
+The rate limits (nginx: sign-in 10/min, session upkeep, research routes; API:
+per user, or per client address for anonymous traffic) are only as good as
+the client address they see. The chain:
+
+1. **Caddy** sees the real client: Docker forwards published ports with
+   iptables (`userland-proxy: false`), keeping the source address, and the
+   `public` network has IPv6, so IPv6 clients keep theirs too. Caddy sets
+   `X-Forwarded-For` to that address and **ignores** any `X-Forwarded-*` the
+   client sent (nothing is trusted in front of it).
+2. **nginx** trusts `X-Forwarded-For` and `X-Forwarded-Proto` only from
+   `INGRESS_SUBNET` (the realip module; `NGINX_TRUSTED_PROXIES`); a request
+   from anywhere else is identified by its peer address. It keys its limits
+   on the IPv4 address, or on the **/64** of an IPv6 address (one
+   subscriber's network — a client can use any of its 2^64 addresses), and
+   overwrites `X-Forwarded-For` with the client address for the API.
+3. **The API** trusts `X-Forwarded-For` only from `TRUST_PROXY`: loopback and
+   the `edge` subnet (`EDGE_SUBNET`), where only nginx talks to it — never
+   the recommender's or the database's networks. `TRUST_PROXY` accepts
+   addresses and CIDR blocks only (a hop count or `true` is refused at
+   start). Its per-address limits key IPv6 by /64 too.
+
+Checked by the live test ([Testing the TLS setup](#testing-the-tls-setup-locally)):
+a client sending its own `X-Forwarded-For` keeps its own budget; two clients
+get separate budgets. Behind a CDN or a load balancer in front of Caddy,
+Caddy would need that proxy in `trusted_proxies` — not configured here.
+
+## Container hardening
+
+Every service of the stack runs with the same baseline, and each one has
+been checked to start and become healthy under it (`docker inspect`):
+
+| Service | User | Root filesystem | Writable | Capabilities | Limits (pids / memory) | Health | Network exposure |
+|---|---|---|---|---|---|---|---|
+| caddy | 10004 | read-only | `caddy_data` volume, tmpfs `/tmp`, `/config` | `NET_BIND_SERVICE` only¹ | 256 / 256m | `:2020/healthz` (loopback) | publishes 80, 443, 443/udp |
+| frontend (nginx) | nginx (101) | read-only | tmpfs `/tmp` (pid, temp files, rendered config) | none | 64 / 256m | `/healthz` | `127.0.0.1:8080` (none with the TLS overlay) |
+| api | node (1000) | read-only | `media` volume, tmpfs `/tmp` | none | 256 / 2g | `/api/v1/readyz` | none |
+| migrate (one-shot) | node (1000) | read-only | tmpfs `/tmp` | none | 128 / 512m | exit status | none |
+| recommender | 10001 | read-only | tmpfs `/tmp` | none | 128 / 3g | `/readyz` | none (internal network) |
+| postgres | postgres (70) | read-only | `pgdata` volume, tmpfs socket dir and `/tmp` | none | 256 / 2g | `pg_isready` | none (internal network) |
+| executor | 10002 + the socket's group | read-only | `executor_scratch` volume, tmpfs `/tmp` | none — but the **Docker socket**² | 256 / 640m | `/healthz` | none (internal network) |
+| egress-proxy | 10003 | read-only | tmpfs `/tmp` | none | 64 / 128m | CONNECT probe | none (build network + its own way out) |
+
+All of them: `no-new-privileges`, `restart: unless-stopped` (migrate: no),
+the rotated [logs](#logs). Networks: `database_internal`,
+`recommender_internal`, `executor_internal`, `build` and `ingress` are
+internal (no route out); `edge` (nginx ↔ API) keeps a route out because the
+API calls the email provider, OpenRouter and YouTube's oEmbed; `public` is
+Caddy's; `egress` is the egress proxy's (PyPI only).
+
+¹ The `caddy` binary carries the `cap_net_bind_service` file capability, so
+executing it requires that capability in the bounding set; binding 80/443
+itself needs none (Docker sets `net.ipv4.ip_unprivileged_port_start=0` in
+containers).
+² The executor controls the Docker daemon (root-equivalent), see
+[executor/README.md](executor/README.md) "Security model"; its sandboxes run
+under gVisor with their own, stricter limits.
+
+To look for yourself:
+`docker inspect -f '{{.Name}} user={{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} capdrop={{.HostConfig.CapDrop}} capadd={{.HostConfig.CapAdd}} nnp={{.HostConfig.SecurityOpt}} pids={{.HostConfig.PidsLimit}} mem={{.HostConfig.Memory}}' $(docker compose ps -q)`.
+
+## Sizing
+
+The container limits are ceilings, not reservations: the host needs RAM for
+what runs at the same time, plus ~0.5 GB for the system and Docker. The
+worst case is the sum of the limits; keep it at or below the RAM (swap is a
+buffer, not capacity). Limits and budgets come from the Compose files and
+the services' own startup checks (recommender and executor refuse to start
+when their budget does not fit their limit).
+
+**Memory, per service (defaults):**
+
+| Service | Limit | What it covers | Knobs |
+|---|---|---|---|
+| postgres | 2 GB | `shared_buffers` 512 MB + `/dev/shm` 256 MB + autovacuum 3 × 256 MB + working memory | `POSTGRES_MEM_LIMIT`, `POSTGRES_SHARED_BUFFERS`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_WORK_MEM`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_SHM_SIZE` |
+| api (each replica) | 2 GB | Node (~400 MB with a 500 MB upload streaming) + 2 ffmpeg on a 4K upload + tmpfs | `API_MEM_LIMIT`, `MAX_UPLOAD_MB` (uploads off: 1 GB is plenty) |
+| recommender | 3 GB | research slots × (512 + 160 MB) + 128 MB dataset cache + 256 MB = 2 400 MB | `RECOMMENDER_MEM_LIMIT`, `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS` (1 slot: 1 056 MB, 2: 1 728 MB) |
+| frontend | 256 MB | nginx, rate-limit zones, spooled request bodies | `FRONTEND_MEM_LIMIT` |
+| caddy (TLS overlay) | 256 MB | TLS, HTTP/3 | `CADDY_MEM_LIMIT` |
+| migrate | 512 MB | a few seconds at each start | — |
+| executor (overlay) | 640 MB | the executor process and its docker clients (590 MB budget) | `EXECUTOR_MEM_LIMIT`, `EXECUTOR_BODY_BUDGET_MB` |
+| executor sandboxes | 6 × 1 GB warm + 2 × 1 GB validations + 1 × 2 GB build = **10 GB** | researcher projects, environment builds | `MAX_WARM_SANDBOXES`, `EXECUTOR_SANDBOX_MEMORY_MB`, `MAX_CONCURRENT_VALIDATIONS`, `MAX_CONCURRENT_BUILDS`, `BUILD_MEMORY_MB` |
+| egress-proxy (overlay) | 128 MB | builds' PyPI traffic | — |
+
+**Profiles** (values for `.env`; the sums are the worst case):
+
+| | Small | Medium | Large |
+|---|---|---|---|
+| Host | 4 GB RAM, 2 vCPU, 2 GB swap | 8 GB RAM, 4 vCPU, 2 GB swap | 32 GB RAM, 8 vCPU |
+| Python projects (executor) | no | yes, reduced | yes, defaults |
+| postgres | `POSTGRES_MEM_LIMIT=1g`, `POSTGRES_SHARED_BUFFERS=256MB`, `POSTGRES_EFFECTIVE_CACHE_SIZE=1GB`, `POSTGRES_MAINTENANCE_WORK_MEM=128MB`, `POSTGRES_SHM_SIZE=128m`, `POSTGRES_MAX_CONNECTIONS=50` | same as small | defaults (2 GB) |
+| api | `API_MEM_LIMIT=1g` (uploads off, or `MAX_UPLOAD_MB=200`) | `API_MEM_LIMIT=1g` | defaults, `--scale api=2` (4 GB) |
+| recommender | `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS=1`, `RECOMMENDER_MEM_LIMIT=1280m` | same as small | defaults (3 GB) |
+| executor | — | `MAX_WARM_SANDBOXES=2`, `EXECUTOR_SANDBOX_MEMORY_MB=768`, `MAX_CONCURRENT_VALIDATIONS=1`, `MAX_CONCURRENT_EXECUTIONS=2`, `BUILD_MEMORY_MB=1024` (sandboxes ≤ 3.3 GB) + 640 MB + 128 MB | defaults (10 GB + 0.8 GB) |
+| Sum of limits | 1 + 1 + 1.25 + 0.25 + 0.25 = **3.75 GB** | 3.75 + 0.77 + 3.3 = **7.8 GB** | 2 + 4 + 3 + 0.5 + 10.8 = **20.3 GB** |
+| Disk | 40 GB (uploads off) | 100 GB, or a second volume for backups | 500 GB+, backups on their own volume |
+
+CPU: nothing is CPU-capped but the sandboxes (`SANDBOX_CPUS`, `BUILD_CPUS`,
+1 each). A recommender research slot keeps one core busy while it ranks, so
+more slots than cores only queue; nginx runs 2 workers; PostgreSQL uses one
+core per active query (`POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER`, 1).
+
+**Disk:**
+
+| What | Size |
+|---|---|
+| System, Docker images and build cache | ~10 GB (`docker builder prune` after upgrades); with the executor + the ~500 MB sandbox base image |
+| Researcher environment images (executor) | ≤ `ENV_TOTAL_MAX_GB` (20); the build spool `executor_scratch` ≤ `ENV_MAX_MB` × `MAX_CONCURRENT_BUILDS` |
+| Database | grows with studies: interactions, answers, synthetic-run audit rows (roughly 1 GB per few million interactions) |
+| Media | ≤ `MEDIA_TOTAL_MAX_GB` (50), and uploads keep `MEDIA_MIN_FREE_GB` (5) free |
+| Local backups | up to `BACKUP_KEEP_DAILY` + `BACKUP_KEEP_WEEKLY` (11) × (compressed dump + media archive); media barely compresses, so with 50 GB of media plan ~550 GB — or keep fewer local copies (e.g. `BACKUP_KEEP_DAILY=3`, `BACKUP_KEEP_WEEKLY=0`) and the rest off-site |
+| Logs | `local`: ≤ 100 MB per container (5 × 20 MB, compressed when rotated), ~1 GB for the whole stack; `journald`: `SystemMaxUse` |
+| Caddy's certificates | < 10 MB |
+
+A small VPS: set the small profile's variables, keep uploads off (or a low
+`MEDIA_TOTAL_MAX_GB`), leave the executor out, and move backups to a
+second volume or reduce local retention as above.
+
+## Logs
+
+Every service writes its log to its container log (stdout/stderr); nothing
+else writes log files. What a line holds:
+
+| Service | What it logs | Personal data |
+|---|---|---|
+| caddy (TLS overlay) | certificate management (issuance, renewal), start and stop, proxy errors — filtered in the Caddyfile: no client address, no request headers, no query string. No access log | none |
+| frontend (nginx) | **access log**: client address, time, method, path **without its query string**, status, bytes, duration, request id — no referer, no user agent; **error log**: critical conditions only (`error_log stderr crit` — nginx's ordinary error lines repeat the full request line, query string included; rate-limited and failed requests show in the access log as 429, 502, 504) | **IP addresses** |
+| api | per request: method, path without query string, status, duration, request id — no client address; background jobs; errors; account deletions as an audit line (random id, account type, choice, counts). Passwords, tokens (access, refresh, media `?t=`, invitation), API keys, cookies, `Authorization` headers and email addresses are masked in every line, whatever the call site passes ([`backend/src/lib/logging.ts`](backend/src/lib/logging.ts): pino `redact` + a scrubbing hook, tested) | random ids in paths (videos, studies, accounts) and study codes; no IP, no email |
+| recommender | request id, path, status, duration; start-up budget checks; its own errors — never request bodies, participant ids or researcher code output | none |
+| executor, egress proxy | request path (experiment, build and image ids), status; sandbox and build lifecycle; the host:port a build connects to. Researcher code output goes back to the researcher, never to a log; sandboxes log nothing (`--log-driver none`) | none |
+| postgres | start, checkpoints, errors — with `log_error_verbosity=terse` (`POSTGRES_LOG_ERROR_VERBOSITY`): without the DETAIL lines that quote row values, such as a duplicate email address | none expected |
+| migrate | the migrations it applies | none |
+
+The privacy notice (`/privacy`, four languages) describes exactly this.
+Change the formats, change the notice ([frontend/src/lib/i18n/privacy/](frontend/src/lib/i18n/privacy/)).
+
+**Retention.** One setting for every service of the stack, `LOG_DRIVER`
+(the `x-logging` anchor of the Compose files):
+
+- **`local`** (default) — Docker rotates each container's log by **size**:
+  5 files of 20 MB, rotated files compressed, so at most 100 MB per
+  container and ~1 GB for the whole stack (8–10 containers). Other sizes:
+  the daemon's `log-opts` ([Docker daemon settings](#docker-daemon-settings);
+  they apply because the daemon's default driver is `local` too). Size is
+  not time: a line stays until 100 MB of newer lines push it out — days on
+  a busy server, months on a quiet one (nginx writes ~150 bytes per
+  request: 10 000 requests a day fill 100 MB in two months). The notice
+  then says logs are deleted "after a limited time, according to the
+  operator's rules" (`PRIVACY_LOG_RETENTION_DAYS` unset).
+- **`journald`** (recommended on a server) — the logs go to the host's
+  systemd journal, which deletes them by **age**, so the notice can state a
+  number of days. `/etc/systemd/journald.conf.d/90-yeh-retention.conf`:
+  ```ini
+  [Journal]
+  Storage=persistent
+  SystemMaxUse=2G
+  MaxFileSec=1day
+  MaxRetentionSec=13day
+  ```
+  `systemctl restart systemd-journald`. journald starts a new file every day
+  and deletes a file once all of it is older than `MaxRetentionSec`, at the
+  next daily cut: a line is gone at most `MaxRetentionSec` + `MaxFileSec`
+  after it was written — 14 days here. Then, in the stack's `.env`,
+  `LOG_DRIVER=journald` and `PRIVACY_LOG_RETENTION_DAYS=14`, and
+  `docker compose up -d` (it recreates the containers; their old `local`
+  logs go with them). journald rate-limits each systemd unit, and every
+  container logs through `docker.service`: on a busy platform lift it with
+  `systemctl edit docker` → `[Service]` `LogRateLimitIntervalSec=0`. The
+  retention applies to the whole journal (sshd, sudo — which hold IP
+  addresses too).
+
+The API warns at start when `PRIVACY_LOG_RETENTION_DAYS` is set but
+`LOG_DRIVER` is not `journald`. Choose the number of days with your data
+protection officer: long enough to investigate abuse, no longer.
+`docker compose logs` reads either driver; with journald also
+`journalctl CONTAINER_NAME=<project>-frontend-1 --since today`. Never
+`LOG_DRIVER=json-file`: without the options the anchor cannot carry, it
+keeps everything forever.
 
 ## What to protect
 
@@ -24,14 +516,16 @@ The tools are in the repository:
 |---|---|---|---|
 | Database: accounts, consents, studies, participation, interactions, comments, … | `pgdata` volume | **yes** (`pg_dump`) | `restore.sh` |
 | Media: uploaded videos and thumbnails | `media` volume (`/app/uploads`) | **yes** (tar; the upload spool `tmp/` is left out) | `restore.sh` |
+| The deletion journal: account deletions (random ids, no personal data) | `$BACKUP_DIR/deletion-journal.tsv`, copied every 15 minutes; off-site with `DELETION_JOURNAL_OFFSITE_CMD` | no — it must outlive them | `restore.sh` replays it ([The deletion journal](#the-deletion-journal)) |
 | The stack's `.env` (`JWT_SECRET`, `POSTGRES_PASSWORD`, privacy operator, …) | repository checkout | **no** | keep a copy in your password manager (below) |
 | `/etc/yeh-backup.env`, systemd units, rclone configuration | the server | no | reinstall from `infra/backup/` and your notes |
 | The age **private key** of encrypted backups | never on the server | no | your password manager + an offline copy |
 | Images: api, frontend, recommender, executor, egress proxy | Docker | no | rebuilt from the repository (`docker compose build`) at the backup's commit |
 | Executor base image `yeh-sandbox-base:scientific-cpu-1` | Docker | no | rebuilt by the executor at its first start |
 | Researchers' environment images (`yeh-env:<hash>`) | Docker | no | rebuilt from the requirements stored in the database ([below](#executor-images)) |
+| TLS certificates and the ACME account (`caddy_data` volume, TLS overlay) | Docker | no (optional) | Caddy obtains new ones at its first start — within Let's Encrypt's rate limits (5 certificates per name and week); copy the volume if you move servers often |
 | `executor_scratch` volume, recommender and API caches, sessions in flight | | no | transient |
-| Container logs, nginx access logs | Docker | no | not needed to recover; they have their own retention |
+| Container logs, nginx access logs | Docker or journald | no | not needed to recover; they have their own retention ([Logs](#logs)) |
 
 **Keep the stack's `.env` safe, `JWT_SECRET` above all.** It signs sessions
 and media links (a new secret only signs everybody out), but it also keys
@@ -56,11 +550,12 @@ sudo editor /etc/yeh-backup.env
 # 2. Optional tools: age (encryption) and rclone (off-site copies), from the distribution.
 sudo apt install age rclone
 
-# 3. Timers: a backup every night, a verification every Sunday, alerts on failure.
-sudo cp /opt/yourexperimenthub/infra/backup/yeh-backup*.service \
-        /opt/yourexperimenthub/infra/backup/yeh-backup*.timer /etc/systemd/system/
+# 3. Timers: a backup every night, a verification every Sunday, the deletion
+#    journal copied every 15 minutes, alerts on failure.
+sudo cp /opt/yourexperimenthub/infra/backup/yeh-*.service \
+        /opt/yourexperimenthub/infra/backup/yeh-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now yeh-backup.timer yeh-backup-verify.timer
+sudo systemctl enable --now yeh-backup.timer yeh-backup-verify.timer yeh-deletion-journal.timer
 
 # 4. A first backup, then its verification (a oneshot `start` waits for the end).
 sudo systemctl start yeh-backup.service && sudo systemctl start yeh-backup-verify.service
@@ -89,7 +584,9 @@ of the server — the [off-site copy](#off-site-copies) does.
    table in it, and runs `pg_dump -Fc --snapshot` on that same snapshot — the
    dump and the manifest's counts describe exactly one instant. It goes
    through `docker exec` over the container's local socket: no password in
-   any argument, environment or log.
+   any argument, environment or log. Right after the dump, the
+   [deletion journal](#the-deletion-journal) is copied into
+   `deletion-journal.tsv` too.
 3. **Media**: a throwaway container of the stack's own PostgreSQL image (no
    network, the volume mounted read-only, capabilities dropped) streams a tar
    of the volume without `tmp/`; it is listed on the fly (the backup's
@@ -296,6 +793,46 @@ workstation (a copy of `.env.example` with fresh secrets, another
 `COMPOSE_PROJECT_NAME` and port) with `restore.sh`, then `docker compose down
 -v` it.
 
+## The deletion journal
+
+A backup taken before an account was deleted still holds the account: on
+its own, a restore would bring it back — its sign-in, and the study data
+its owner withdrew. So every account deletion is recorded in a journal, and
+a restore applies it again.
+
+- **What it records:** one entry per deletion — when it was requested, the
+  account's random id, the account type, and the participant's choice
+  (withdraw or anonymize). No email, name or content. It is written in the
+  transaction that locks the account out (table `AccountDeletionJournal`).
+- **Where it lives:** the table is in the database, which a restore
+  replaces, so [`scripts/deletion-journal.sh`](scripts/deletion-journal.sh)
+  copies it into `$BACKUP_DIR/deletion-journal.tsv` (0600, next to the
+  backups, outside Docker's volumes: it survives `docker compose down -v`)
+  every 15 minutes (`yeh-deletion-journal.timer`); every backup refreshes
+  it too, and `restore.sh` saves the live journal before it replaces the
+  database. With `DELETION_JOURNAL_OFFSITE_CMD` each changed copy goes
+  off-site (the rclone hook writes `<remote>/deletion-journal.tsv`).
+- **Replay:** `restore.sh`, once the database is restored and migrated and
+  before the stack starts, runs the API image's
+  `node dist/cli/deletion-journal.js replay` on the file (plus
+  `--journal FILE`, e.g. the off-site copy on a new server): every account
+  of the journal that the restored database holds is locked out and deleted
+  again — the participant's choice applied, uploads removed — and the
+  restore log lists them (`deleted again: account … (participant, withdraw,
+  deletion requested …)`). Accounts already gone are skipped; running it
+  twice changes nothing. By hand:
+  `docker compose run --rm --no-deps -T api node dist/cli/deletion-journal.js replay < "$BACKUP_DIR/deletion-journal.tsv"`.
+- **Retention:** an entry is kept `PRIVACY_BACKUP_RETENTION_DAYS` + 1 days —
+  by then no backup that could hold the account is left — in the database
+  (the API's daily retention job) and in the file (`DELETION_JOURNAL_KEEP_DAYS`).
+- **The remaining window:** deletions not yet copied when the database is
+  lost at once (a failed disk, a mistaken `docker compose down -v`): at most
+  the last 15 minutes; for a lost server, those not yet copied off-site
+  (also 15 minutes when the off-site hook is set). A restore over a database
+  that can still be read loses none. Other changes made after the backup
+  are not journaled — withdrawn contact consents, studies researchers
+  deleted, deleted videos: [After a restore](#after-a-restore).
+
 ## Restore
 
 A restore replaces **all** the data of the stack by the backup: everything
@@ -322,7 +859,8 @@ What it does (no data changes before step 4):
    and looks at the target: if it holds any data — a row in any table, a
    media file — it stops with exit 4 unless you pass `--force`;
 3. asks you to type the project name (`--yes` skips it; without a terminal
-   `--yes` is required);
+   `--yes` is required), then copies the target database's deletion journal
+   into the journal file (if the database can still be read);
 4. with `--force`, takes a **safety backup** of the data it is about to
    replace (`…-pre-restore`, encrypted like the others, kept 7 days;
    `--no-safety-backup` skips it);
@@ -336,10 +874,13 @@ What it does (no data changes before step 4):
 7. empties the media volume, extracts the archive, and checks every file
    against the index and the restored database's references;
 8. runs `prisma migrate status` with the stack's own image: pending
-   migrations (the code is newer than the backup) are applied by the
-   `migrate` service at start; migrations the code does not know (the backup
-   is newer than the checkout) stop the restore — check out the manifest's
-   `git_commit` or later, `docker compose build`, and run it again;
+   migrations (the code is newer than the backup) are applied now;
+   migrations the code does not know (the backup is newer than the
+   checkout) stop the restore — check out the manifest's `git_commit` or
+   later, `docker compose build`, and run it again;
+   then replays the [deletion journal](#the-deletion-journal) (the local
+   copy, plus `--journal FILE`): accounts deleted after the backup was taken
+   are deleted again, before the stack starts;
 9. with the executor overlay, marks environments whose image is missing on
    this host as failed ([below](#executor-images));
 10. starts the stack and waits until every service is healthy (`--no-start`
@@ -353,14 +894,22 @@ cause and run the restore again (`--force`), or restore the safety backup.
 The platform is now as it was at the backup's `created_at`. For personal
 data this matters as much as for research data:
 
-- **Account deletions, study withdrawals and consent changes made after the
-  backup are undone.** The platform keeps no list of deleted accounts (such a
-  list would itself be personal data), so it cannot replay them. Note the
-  backup time and the incident in your records; tell researchers which period
-  of their studies is lost; publish a notice (e.g. on the sign-in page or by
-  mail to your researchers) asking anyone who deleted their account, withdrew
-  from a study or changed a consent after that time to do it again; and
-  handle again the privacy requests you received by email since then.
+- **Account deletions made after the backup are applied again** from the
+  [deletion journal](#the-deletion-journal): the restore log lists them
+  (`deletion journal: N entries (M after <backup time>): X account(s)
+  deleted again`). If it warned that no journal was found (a new server
+  where the off-site copy was not fetched), fetch `deletion-journal.tsv`
+  and replay it before anyone uses the site. Deletions in the journal's
+  window (the last ≤ 15 minutes before the database was lost) are not in
+  it.
+- **Other changes made after the backup are undone** — consent
+  withdrawals, studies or videos deleted, everything participants and
+  researchers did. Note the backup time and the incident in your records;
+  tell researchers which period of their studies is lost; publish a notice
+  (e.g. on the sign-in page or by mail to your researchers) asking anyone
+  who withdrew a consent or deleted data after that time — or deleted their
+  account in the journal's window — to do it again; and handle again the
+  privacy requests you received by email since then.
 - **Registrations, uploads, study data and sessions after the backup are
   gone.** People who signed up since must register again; everybody signed
   in since must sign in again.
@@ -381,8 +930,8 @@ lose less — the retention rules still bound the privacy notice), and a few
 hours to be back, most of it building images and downloading the backup.
 
 1. **Server.** A VPS with at least the old disk size (Debian/Ubuntu, a real
-   VM for gVisor), SSH keys, a firewall allowing 22/80/443. Lower your DNS
-   record's TTL now if the old server is still reachable.
+   VM for gVisor), set up with the [host checklist](#host-checklist-fresh-ubuntu-2404--debian-12-vps).
+   Lower your DNS record's TTL now if the old server is still reachable.
 2. **Docker.** Install Docker Engine with the Compose plugin (docs.docker.com,
    "Install Docker Engine on Ubuntu"); with the executor overlay also
    `sudo scripts/install-gvisor.sh` (after step 3).
@@ -397,20 +946,27 @@ hours to be back, most of it building images and downloading the backup.
 5. **Images.** `cd /opt/yourexperimenthub && docker compose build` (with the
    executor overlay, optionally prebuild the sandbox base:
    `docker build -t yeh-sandbox-base:scientific-cpu-1 sandbox/`).
-6. **Backup.** Fetch the newest off-site copy, e.g.
-   `sudo rclone config` (credentials from your password manager), then
-   `sudo rclone copy offsite:yourexperimenthub-backups/yeh-<time> /var/backups/yourexperimenthub/yeh-<time>`.
+6. **Backup and journal.** Fetch the newest off-site copy and the deletion
+   journal, e.g. `sudo rclone config` (credentials from your password
+   manager), then
+   `sudo rclone copy offsite:yourexperimenthub-backups/yeh-<time> /var/backups/yourexperimenthub/yeh-<time>`
+   and `sudo rclone copyto offsite:yourexperimenthub-backups/deletion-journal.tsv /var/backups/yourexperimenthub/deletion-journal.tsv`.
 7. **Restore.** Copy the age private key to `/root/restore.key` (`0600`),
    then `sudo BACKUP_AGE_IDENTITY=/root/restore.key bash scripts/restore.sh
    /var/backups/yourexperimenthub/yeh-<time>` — on the empty host no
-   `--force` is needed — and `sudo shred -u /root/restore.key`.
-8. **Traffic.** Set up TLS in front of nginx as on the old server, point the
-   DNS record to the new address, wait for the TTL.
+   `--force` is needed; the journal in `/var/backups/yourexperimenthub` is
+   replayed — and `sudo shred -u /root/restore.key`.
+8. **Traffic.** Point the DNS record to the new address and wait for the
+   TTL; with the TLS overlay (`COMPOSE_FILE` in the restored `.env`) Caddy
+   obtains a certificate as soon as the name resolves to the new server
+   ([HTTPS](#https-with-lets-encrypt-the-tls-overlay)); a host nginx needs
+   certbot again ([Alternative](#alternative-host-nginx--certbot)).
 9. **Check** as a user: open the site, `/privacy` names the operator, sign in
    with an account you know, play an uploaded video, open a study dashboard.
    (The e2e scripts create accounts: do not run them against production.)
 10. **Backups again.** Install `/etc/yeh-backup.env` and the units
-    ([Install](#install-once)), run a backup and a verification.
+    ([Install](#install-once)), run a backup and a verification, and check
+    that `yeh-deletion-journal.timer` runs.
 11. **Afterwards.** The GDPR steps of [After a restore](#after-a-restore);
     have the old server's disks wiped or destroyed through the provider.
 
@@ -461,8 +1017,11 @@ follows:
 - **Backups are used only to recover the platform** — never to answer
   queries, never restored to "undelete" one person's data. Access is limited
   to the operator (root-only files, encryption, a key off the server).
-- **A restore undoes deletions** made after the backup: see
-  [After a restore](#after-a-restore) for what to do.
+- **A restore does not undo account deletions**: the
+  [deletion journal](#the-deletion-journal) applies them again (other
+  changes made after the backup are undone: [After a restore](#after-a-restore)).
+  The journal holds random account ids, account types, choices and times,
+  and expires with the backups.
 - **Records of processing:** list backups as an operation of their own —
   purpose (availability and recovery), what they contain (all data of the
   platform), where (the server, the off-site location and its provider),
@@ -472,9 +1031,9 @@ follows:
   that a broken backup job never deletes the last good copies): the alert
   and the verification's age check are what keep the retention promise.
 
-Logs are separate: nginx access logs contain IP addresses and follow the
-Docker log retention you configure (README.md "Privacy / GDPR"); the notice
-states their retention as "according to the operator's rules".
+Logs are separate: the nginx access log contains IP addresses and follows
+the log retention you configure ([Logs](#logs)); the notice states it
+(`PRIVACY_LOG_RETENTION_DAYS`, or "according to the operator's rules").
 
 ## Testing the tools
 
@@ -482,9 +1041,12 @@ states their retention as "according to the operator's rules".
 whole cycle on a throwaway stack: an isolated Compose project (unique name,
 frontend on `127.0.0.1:18081`, its own subnet, fresh secrets, uploads on);
 data created through the API (accounts, an uploaded video, comments, a study
-with a participant, interactions and questionnaire answers); an unencrypted
-backup and its verification; changes after it; a refused restore without
-`--force`; `docker compose down -v` and a restore onto the empty host; with
+with two participants, interactions and questionnaire answers); an
+unencrypted backup and its verification; changes after it — one
+participant deletes their account, and `deletion-journal.sh` copies the
+journal (and runs an off-site hook); a refused restore without `--force`;
+`docker compose down -v` and a restore onto the empty host, which must
+delete that account again from the journal; with
 `age` installed an encrypted backup, verifications with and without the key,
 and a `--force` restore over the running stack with its safety backup; after
 each restore the API must show the backed-up state — accounts sign in, the
@@ -525,6 +1087,13 @@ without `age` the encrypted part is skipped (and says so).
 | `BACKUP_VERIFY_MAX_AGE_HOURS` | 36 | the latest backup must be younger |
 | `BACKUP_ALERT_CMD` | — | failure notification (`$1` = job, log on stdin) |
 | `RESTORE_WAIT_TIMEOUT_SECONDS` | 900 | how long `restore.sh` waits for the stack to become healthy |
+| `DELETION_JOURNAL_FILE` | `$BACKUP_DIR/deletion-journal.tsv` | the copy of the deletion journal |
+| `DELETION_JOURNAL_KEEP_DAYS` | the stack's `PRIVACY_BACKUP_RETENTION_DAYS` + 1 | days an entry is kept (0 = all) |
+| `DELETION_JOURNAL_OFFSITE_CMD` | — | off-site hook for the journal (`sh -c`, the file as `$1`; the rclone hook accepts it) |
 
 The stack's `.env` ([.env.example](.env.example)): `PRIVACY_BACKUP_RETENTION_DAYS`
-(default 30) — the backup retention the privacy notice states.
+(default 30) — the backup retention the privacy notice states (and the
+deletion journal's); `PRIVACY_LOG_RETENTION_DAYS` — the log retention it
+states ([Logs](#logs)); `LOG_DRIVER`; the TLS overlay's variables
+([HTTPS](#https-with-lets-encrypt-the-tls-overlay)); the memory limits
+([Sizing](#sizing)).

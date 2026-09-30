@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import type { FastifyRequest } from 'fastify';
 import { accessTokenSubject } from '../plugins/auth.js';
 
@@ -9,13 +10,47 @@ import { accessTokenSubject } from '../plugins/auth.js';
 // keyed per client IP. Route blocks below inherit the plugin-level key unless
 // they name their own.
 
+/** The 8 groups of an IPv6 address (zone id dropped, embedded IPv4 tail decoded), or null. */
+function ipv6Groups(address: string): number[] | null {
+  let text = address.split('%', 1)[0]!.toLowerCase();
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number) as [number, number, number, number];
+    text = `${text.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const parse = (part: string) => (part === '' ? [] : part.split(':').map((group) => Number.parseInt(group, 16)));
+  const head = parse(halves[0]!);
+  const tail = halves.length === 2 ? parse(halves[1]!) : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? head.length !== 8 : missing < 1) return null;
+  const groups = [...head, ...new Array<number>(halves.length === 2 ? missing : 0).fill(0), ...tail];
+  return groups.every((group) => Number.isInteger(group) && group >= 0 && group <= 0xffff) ? groups : null;
+}
+
+/**
+ * The client-address part of a rate-limit key. IPv4 clients (also written as
+ * IPv4-mapped IPv6) are keyed by their address; IPv6 clients by their /64 —
+ * one subscriber's network, where a client can pick any of 2^64 addresses
+ * (privacy extensions rotate them anyway), so per-address keys would not
+ * bound anything. nginx keys its limits the same way (infra/nginx.conf).
+ */
+export function clientAddressKey(ip: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1]!;
+  if (isIP(ip) !== 6) return ip;
+  const groups = ipv6Groups(ip);
+  return groups ? `${groups.slice(0, 4).map((group) => group.toString(16)).join(':')}::/64` : ip;
+}
+
 export function userOrIpKey(req: FastifyRequest): string {
   const userId = accessTokenSubject(req);
-  return userId ? `user:${userId}` : `ip:${req.ip}`;
+  return userId ? `user:${userId}` : `ip:${clientAddressKey(req.ip)}`;
 }
 
 export function ipKey(req: FastifyRequest): string {
-  return `ip:${req.ip}`;
+  return `ip:${clientAddressKey(req.ip)}`;
 }
 
 function limit(max: number, timeWindow: string, keyGenerator?: (req: FastifyRequest) => string) {

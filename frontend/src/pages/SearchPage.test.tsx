@@ -13,7 +13,7 @@ import SearchPage from './SearchPage'
 
 vi.mock('../api/endpoints', () => ({
   search: vi.fn(),
-  getPlatformCapabilities: vi.fn(async () => ({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30 } })),
+  getPlatformCapabilities: vi.fn(async () => ({ videoUploads: false, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })),
 }))
 
 declare global {

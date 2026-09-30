@@ -10,13 +10,18 @@
 //     answer the questionnaire; then writes what the API shows (video metadata
 //     and SHA-256 of the streamed file and thumbnail, comments, the study's
 //     result tables, progress) to <stateFile>.
+//     A second participant joins the study and rates a video too: the account
+//     `mutate` deletes after the backup.
 //   node scripts/backup-test-data.mjs mutate <baseUrl> <stateFile>
 //     after the backup: uploads a second video and adds a comment (both must
-//     be gone after a restore).
+//     be gone after a restore), and the second participant deletes their
+//     account, withdrawing their study data (the restore must NOT bring it
+//     back: scripts/restore.sh replays the deletion journal).
 //   node scripts/backup-test-data.mjs verify <baseUrl> <stateFile>
-//     after a restore: both accounts sign in with their passwords, and the API
-//     shows exactly the recorded state — the media byte for byte — and none of
-//     the post-backup changes.
+//     after a restore: both remaining accounts sign in with their passwords,
+//     the deleted one does not, and the API shows exactly the recorded state —
+//     the media byte for byte, the deleted participant's study rows gone — and
+//     none of the post-backup changes.
 //
 // The server must accept uploads (VIDEO_UPLOADS_ENABLED=true) and open
 // researcher sign-up (ALLOW_OPEN_RESEARCHER_SIGNUP=true). Exits non-zero on
@@ -212,6 +217,7 @@ async function seed() {
   assert(capabilities.videoUploads === true, 'the server must accept uploads (VIDEO_UPLOADS_ENABLED=true)');
   const researcher = await register('researcher', 'res');
   const participant = await register('participant', 'part');
+  const leaver = await register('participant', 'leave');
 
   const { video, bytes } = await upload(researcher.token, 'Backup test video');
   assert(video.thumbnailUrl, 'the server generated no thumbnail (ffmpeg in the api image?)');
@@ -249,16 +255,32 @@ async function seed() {
     token: participant.token,
     body: { user: { experimentId, userId: assignment.participantId }, submissionId: 'backup-sub-1', responses: [{ questionId: 'q1', answerText: '', answerValue: 4 }] },
   });
+  // The participant who deletes their account after the backup.
+  const leaverAssignment = await expectJson('POST', `/api/v1/research/experiments/${experimentId}/assignment`, 200, {
+    token: leaver.token, body: { externalId: 'PROLIFIC-BACKUP-2', consentTextHash: payload.experiment.consentTextHash },
+  });
+  await expectJson('POST', `/api/v1/research/experiments/${experimentId}/interactions`, 200, {
+    token: leaver.token,
+    body: {
+      user: { experimentId, userId: leaverAssignment.participantId },
+      interaction: {
+        experimentId, interactionId: `backup-leaver-${randomBytes(4).toString('hex')}`, userId: leaverAssignment.participantId,
+        videoId: STUDY_VIDEOS[0].videoId, eventType: 'rating', rating: '2', liked: '', watchTimeMs: '', algorithmId: '', rank: '',
+        recommendationSetId: '', recommendedVideoIds: '', recommendationLatencyMs: '', textFeedback: '', source: 'runtime', metadata: '',
+      },
+    },
+  });
 
   const state = {
     researcher: { id: researcher.id, email: researcher.email, password: researcher.password },
     participant: { id: participant.id, email: participant.email, password: participant.password },
+    leaver: { id: leaver.id, email: leaver.email, password: leaver.password, participantId: leaverAssignment.participantId },
     videoId: video.id, uploadedSha256: sha256(bytes), uploadedBytes: bytes.length, experimentId, code,
     retentionDays: capabilities.privacy?.backupRetentionDays,
   };
   state.expected = await snapshot(state, researcher.token, participant.token);
   assert(state.expected.videoSha256 === state.uploadedSha256, 'the streamed video differs from the uploaded bytes');
-  assert(state.expected.tables.users.length === 1 && state.expected.tables.interactions.length === 5
+  assert(state.expected.tables.users.length === 2 && state.expected.tables.interactions.length === 6
     && state.expected.tables.questionnaireResponses.length === 1 && state.expected.tables.rankingEvents.length === 1,
   `unexpected study tables: ${JSON.stringify(Object.fromEntries(Object.entries(state.expected.tables).map(([k, v]) => [k, v.length])))}`);
   await writeFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
@@ -271,8 +293,17 @@ async function mutate() {
   const { video } = await upload(token, 'Uploaded after the backup');
   const comment = await expectJson('POST', `/api/v1/videos/${state.videoId}/comments`, 201, { token, body: { text: 'Comment after the backup' } });
   state.afterBackup = { videoId: video.id, commentId: comment.comment.id };
+  let deleted = '';
+  if (!state.leaverDeleted) {
+    // Only once: after the first restore the journal replay keeps it deleted.
+    const leaverToken = await login(state.leaver);
+    const { res } = await api('DELETE', '/api/v1/account', { token: leaverToken, body: { password: state.leaver.password, choice: 'withdraw' } });
+    assert(res.status === 204, `DELETE /account of the second participant: ${res.status}`);
+    state.leaverDeleted = true;
+    deleted = `, account ${state.leaver.id} deleted`;
+  }
   await writeFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  console.log(`after the backup: video ${video.id}, comment ${comment.comment.id}`);
+  console.log(`after the backup: video ${video.id}, comment ${comment.comment.id}${deleted}`);
 }
 
 async function verify() {
@@ -282,7 +313,18 @@ async function verify() {
   const actual = await snapshot(state, researcherToken, participantToken);
   assert(actual.videoSha256 === state.uploadedSha256, 'the restored video is not byte-for-byte the uploaded one');
   for (const key of ['video', 'videoSha256', 'thumbnailSha256', 'comments', 'progress']) sameJson(key, actual[key], state.expected[key]);
-  for (const table of RESULT_TABLES) sameJson(`table ${table}`, actual.tables[table], state.expected.tables[table]);
+  // The account deleted after the backup stays deleted (journal replay): it
+  // cannot sign in, and its withdrawn study rows are gone.
+  const expectedTables = { ...state.expected.tables };
+  if (state.leaverDeleted) {
+    const { res } = await authApi('/api/v1/auth/login', { email: state.leaver.email, password: state.leaver.password });
+    assert(res.status === 401, `the account deleted after the backup signs in again (${res.status}): the deletion journal was not replayed`);
+    for (const table of ['users', 'interactions']) {
+      expectedTables[table] = expectedTables[table].filter((row) => row.userId !== state.leaver.participantId);
+    }
+    assert(expectedTables.users.length === 1 && expectedTables.interactions.length === 5, 'unexpected expected tables');
+  }
+  for (const table of RESULT_TABLES) sameJson(`table ${table}`, actual.tables[table], expectedTables[table]);
   if (state.afterBackup) {
     const gone = await api('GET', `/api/v1/videos/${state.afterBackup.videoId}`, { token: researcherToken });
     assert(gone.res.status === 404, `the video uploaded after the backup is still there (${gone.res.status})`);
@@ -292,7 +334,7 @@ async function verify() {
   assert(capabilities.privacy?.backupRetentionDays === state.retentionDays, 'capabilities.privacy.backupRetentionDays changed');
   console.log(`verified: accounts sign in, video ${state.videoId} byte-for-byte (${state.uploadedBytes} bytes) + thumbnail, `
     + `${actual.comments.length} comments, study tables ${RESULT_TABLES.map((t) => `${t}=${actual.tables[t].length}`).join(' ')}`
-    + `${state.afterBackup ? ', post-backup changes gone' : ''}`);
+    + `${state.afterBackup ? ', post-backup changes gone' : ''}${state.leaverDeleted ? ', the account deleted after the backup still deleted' : ''}`);
 }
 
 ({ seed, mutate, verify })[command]().catch((error) => {

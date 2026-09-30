@@ -37,7 +37,7 @@ applies the same check as `GET /videos/:id`:
 ## Capabilities
 | Method | Path | Auth | Returns |
 |---|---|---|---|
-| GET | /capabilities | – | `{ videoUploads: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload and Studio (a direct visit explains it); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured |
+| GET | /capabilities | – | `{ videoUploads: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload and Studio (a direct visit explains it); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR"), and `logRetentionDays`: the longest time server logs are kept (`PRIVACY_LOG_RETENTION_DAYS`, whole days 1–3650, or `null` when the operator states none; OPERATIONS.md "Logs") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured |
 
 Researcher-only integrations are `GET /research/capabilities` (below). The web
 app reads both field by field (frontend `lib/platformCapabilities.ts` and
@@ -1057,7 +1057,9 @@ client stops reading Python responses after 2 MiB.
   query string, JSON body or multipart text field is `400 VALIDATION` ("Text
   must not contain NUL (U+0000) characters"); PostgreSQL cannot store it.
 - Rate limits: the key is the authenticated user (from a valid Bearer access
-  token) and otherwise the client IP. In-app limits are per API replica;
+  token) and otherwise the client IP — an IPv4 address, or the /64 of an IPv6
+  address (a client can use any address of its /64), the same at nginx and
+  in the API. In-app limits are per API replica;
   `/auth/*` and the expensive research routes are additionally bounded
   globally at nginx (`limit_req`, `429`).
   - reads (default): 300/min · `/media/*`: 1200/min in its own bucket
@@ -1078,10 +1080,13 @@ client stops reading Python responses after 2 MiB.
     (plus `RESEARCH_MAX_INVITATION_EMAILS_PER_DAY` emails per researcher and
     UTC day) · invitation accept 10/min · synthetic start 3/hour
   - `429 RATE_LIMITED` + `retry-after`.
-- Client IP: nginx overwrites (never appends) `X-Forwarded-For` with the client
-  address (after `NGINX_TRUSTED_PROXIES` real-IP resolution when configured);
-  Fastify trusts forwarded headers only from the proxy addresses listed in
-  `TRUST_PROXY`.
+- Client IP: Caddy (TLS overlay) sets `X-Forwarded-For` to the address it
+  sees, ignoring any the client sent; nginx overwrites (never appends)
+  `X-Forwarded-For` with the client address (after `NGINX_TRUSTED_PROXIES`
+  real-IP resolution when configured — Caddy's network with the overlay) and
+  passes `X-Forwarded-Proto` from that proxy only; Fastify trusts forwarded
+  headers only from the proxy addresses listed in `TRUST_PROXY` (addresses
+  and CIDR blocks; hop counts and `true` are refused at start).
 - Status codes: validation `400 VALIDATION` · auth `401 UNAUTHORIZED` ·
   ownership/CSRF `403 FORBIDDEN` · uploads disabled on this server
   `403 UPLOADS_DISABLED` · account deletion with a wrong password

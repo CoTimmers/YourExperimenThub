@@ -4,6 +4,7 @@ import { prisma } from './lib/prisma.js';
 import { storage } from './lib/storage.js';
 import { viewCounts } from './modules/videos/view-counts.js';
 import { startAccountDeletionSupervisor } from './modules/account/deletion.js';
+import { pruneDeletionJournal } from './modules/account/deletion-journal.js';
 import { startResearchVideoEnrichmentWorker } from './modules/research/enrichment.js';
 import { startEnvironmentRefreshWorker } from './modules/research/environments.js';
 import { waitForInvitationDeliveries } from './modules/research/invitations.js';
@@ -25,9 +26,11 @@ const environmentRefresh = isTest ? null : startEnvironmentRefreshWorker(app.log
 // accounts are already locked out); idempotent, safe on N replicas.
 const accountDeletions = isTest ? null : startAccountDeletionSupervisor(app.log);
 
-// Retention: view-dedup rows only matter within their 6 h bucket, and expired
-// refresh-token rows no longer contribute to rotation/reuse detection. Run at
-// startup and daily; idempotent deletes are safe when N replicas execute it.
+// Retention: view-dedup rows only matter within their 6 h bucket, expired
+// refresh-token rows no longer contribute to rotation/reuse detection, and a
+// deletion-journal row is useless once every backup that could hold its
+// account has expired. Run at startup and daily; idempotent deletes are safe
+// when N replicas execute it.
 const runRetention = async () => {
   const now = new Date();
   await prisma.$transaction([
@@ -36,6 +39,7 @@ const runRetention = async () => {
     }),
     prisma.refreshToken.deleteMany({ where: { expiresAt: { lt: now } } }),
   ]);
+  await pruneDeletionJournal(now);
 };
 void runRetention().catch((err) => app.log.warn({ err }, 'retention job failed'));
 const retention = setInterval(() => {

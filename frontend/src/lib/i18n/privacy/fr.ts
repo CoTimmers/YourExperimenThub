@@ -50,14 +50,14 @@ export const fr: PrivacyNoticeText = {
     {
       heading: 'Autres services',
       items: [
-        'Les études peuvent afficher des vidéos de YouTube ou d’autres sites choisis par l’équipe de recherche. Lorsqu’une telle vidéo est affichée, ce site reçoit votre adresse IP et des informations techniques de votre navigateur. Les vidéos YouTube sont intégrées dans leur mode de confidentialité renforcée.',
+        'Les études peuvent afficher des vidéos, et leurs images d’aperçu, de YouTube ou d’autres sites choisis par l’équipe de recherche. Lorsqu’elles sont affichées, ce site reçoit votre adresse IP et des informations techniques de votre navigateur. Les vidéos YouTube sont intégrées dans leur mode de confidentialité renforcée.',
         'Si l’exploitant a configuré l’envoi d’e-mails, les e-mails d’invitation sont envoyés par son prestataire d’e-mails.',
       ],
     },
     {
       heading: 'Journaux et sécurité',
       paragraphs: [
-        'Pour la sécurité et la prévention des abus, le serveur web enregistre des journaux techniques, y compris les adresses IP ; les journaux de l’application elle-même n’enregistrent ni adresse IP ni adresse e-mail. La durée de conservation des journaux dépend de la configuration de l’exploitant.',
+        'Pour la sécurité et la prévention des abus, le serveur web journalise chaque requête : l’heure, votre adresse IP, la méthode, l’adresse de la page ou du fichier demandé — sans ses paramètres de requête, de sorte que les termes de recherche et les clés d’accès ne sont pas enregistrés — et le résultat. Il n’enregistre ni l’identification de votre navigateur (user agent) ni la page d’où vous venez. Les journaux de l’application elle-même n’enregistrent ni adresse IP, ni adresse e-mail, ni mot de passe, ni clé d’accès ; ils ne désignent les comptes et les études que par des identifiants aléatoires.',
         'Pour ne compter qu’une fois les vues d’une vidéo, la plateforme conserve pendant au plus 24 heures un code dérivé de votre compte ou, sans compte, un code irréversible dérivé de votre adresse IP et de votre navigateur.',
       ],
     },
@@ -68,11 +68,12 @@ export const fr: PrivacyNoticeText = {
         'Données d’étude : tant que l’équipe de recherche conserve son étude. Lorsque vous supprimez votre compte, vous choisissez si vos données d’étude sont supprimées ou conservées de façon anonyme.',
         'Sessions de connexion : au plus 30 jours. Codes de comptage des vues : au plus 24 heures.',
         'Sauvegardes : copies de la base de données et des vidéos publiées, conservées uniquement pour restaurer la plateforme après une panne, pendant au plus {backupDays} jours. Les données que vous supprimez, par exemple en supprimant votre compte, en disparaissent à leur expiration.',
-        'Journaux du serveur : selon les règles de conservation de l’exploitant.',
+        'Journaux du serveur : au plus {logDays} jours, puis supprimés automatiquement.',
       ],
     },
   ],
   backupRetentionUnknown: 'Sauvegardes : copies de la base de données et des vidéos publiées, conservées uniquement pour restaurer la plateforme après une panne, selon les règles de conservation de l’exploitant. Les données que vous supprimez en disparaissent à leur expiration.',
+  logRetentionUnknown: 'Journaux du serveur : supprimés automatiquement après une durée limitée, selon les règles de conservation de l’exploitant.',
   rights: {
     heading: 'Vos droits',
     intro: 'Selon le droit applicable à l’exploitant (par exemple le règlement général sur la protection des données de l’UE), vous pouvez :',

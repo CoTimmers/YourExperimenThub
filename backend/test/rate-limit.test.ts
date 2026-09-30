@@ -49,6 +49,28 @@ describe('rate limiting', () => {
     expect(login.headers['x-ratelimit-limit']).toBe('10');
   });
 
+  it('keys IPv6 clients by their /64 and takes X-Forwarded-For only from the trusted proxy', async () => {
+    const { clientAddressKey } = await import('../src/lib/rate-limits.js');
+    expect(clientAddressKey('203.0.113.7')).toBe('203.0.113.7');
+    expect(clientAddressKey('::ffff:203.0.113.7')).toBe('203.0.113.7');
+    expect(clientAddressKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64');
+    expect(clientAddressKey('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(clientAddressKey('2001:db8:0:42:abcd::1')).toBe('2001:db8:0:42::/64');
+    expect(clientAddressKey('2001::1:2:3:4:5')).toBe('2001:0:0:1::/64');
+
+    const remaining = async (remoteAddress: string, headers: Record<string, string> = {}) =>
+      Number((await app.inject({ method: 'GET', url: '/api/v1/videos', remoteAddress, headers })).headers['x-ratelimit-remaining']);
+    // Two addresses of one /64 share a budget; another /64 has its own.
+    const first = await remaining('2001:db8:77:1::10');
+    expect(await remaining('2001:db8:77:1:ffff::20')).toBe(first - 1);
+    expect(await remaining('2001:db8:77:2::10')).toBe(299);
+    // A client cannot pick its identity with X-Forwarded-For (not a trusted proxy)…
+    expect(await remaining('2001:db8:77:1::30', { 'x-forwarded-for': '198.51.100.1' })).toBe(first - 2);
+    // …the trusted proxy (TRUST_PROXY, loopback here) can.
+    expect(await remaining('127.0.0.1', { 'x-forwarded-for': '198.51.100.9' })).toBe(299);
+    expect(await remaining('127.0.0.1', { 'x-forwarded-for': '198.51.100.9' })).toBe(298);
+  });
+
   it('does not let an authenticated user spend the anonymous IP budget', async () => {
     const before = Number((await app.inject({ method: 'GET', url: '/api/v1/videos' })).headers['x-ratelimit-remaining']);
     const user = await createTestUser();

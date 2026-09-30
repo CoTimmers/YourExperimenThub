@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
 import { z } from 'zod';
@@ -23,6 +24,19 @@ const BoolEnv = z.preprocess(
     .transform((value) => value === 'true' || value === '1' || value === 'yes')
     .optional(),
 );
+
+/**
+ * An IPv4/IPv6 address or CIDR block: what may be named as a trusted proxy
+ * (TRUST_PROXY). Hop counts, `true` and range names are refused on purpose.
+ */
+export function isAddressOrCidr(value: string): boolean {
+  const [address, prefix, ...rest] = value.split('/');
+  if (rest.length > 0 || !address) return false;
+  const family = isIP(address);
+  if (family === 0) return false;
+  if (prefix === undefined) return true;
+  return /^\d{1,3}$/.test(prefix) && Number(prefix) <= (family === 4 ? 32 : 128);
+}
 
 // Development-only fallback, accepted solely when NODE_ENV is explicitly
 // `development` or `test` (see the boot check below).
@@ -65,7 +79,9 @@ const EnvSchema = z.object({
       .transform((value) => (/^\d+$/.test(value) ? Number(value) : value)),
   ),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).default(30),
-  // Refresh cookie `Secure` flag; defaults to on in production (see below).
+  // Refresh cookie `Secure` flag; defaults to on in production and whenever
+  // PUBLIC_APP_URL is https (see below), and can never be off for an https
+  // PUBLIC_APP_URL.
   COOKIE_SECURE: BoolEnv,
   // Researcher self-registration gate (API-CONTRACT.md): a code of at least
   // 12 characters enables `code` mode; unset means `open` outside production
@@ -112,9 +128,20 @@ const EnvSchema = z.object({
   // Only the ingress proxy may supply forwarded client details: loopback by
   // default (Vite dev proxy); Compose adds nginx's fixed `edge` subnet. Never
   // trust whole private ranges — internal peers (the recommender sandbox) must
-  // not be able to forge X-Forwarded-For. Numeric hop-count trust is avoided
-  // because paths to the API can have different lengths.
-  TRUST_PROXY: z.string().trim().default('127.0.0.1,::1'),
+  // not be able to forge X-Forwarded-For. Numeric hop-count trust (and `true`)
+  // is refused because paths to the API can have different lengths: only
+  // addresses and CIDR blocks, comma separated.
+  TRUST_PROXY: z.preprocess(
+    emptyAsUndefined,
+    z
+      .string()
+      .default('127.0.0.1,::1')
+      .transform((value) => value.split(',').map((entry) => entry.trim()).filter(Boolean))
+      .refine(
+        (entries) => entries.length > 0 && entries.every(isAddressOrCidr),
+        'must list the proxies as IP addresses or CIDR blocks, comma separated (hop counts and `true` are refused)',
+      ),
+  ),
   RECOMMENDER_URL: z.string().trim().default(''),
   RECOMMENDER_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(3000),
   // Ordinary feed calls keep the short fail-fast deadline above (3s) so a slow
@@ -178,12 +205,27 @@ const EnvSchema = z.object({
   // daily run — 29 with the defaults) and any longer off-site retention;
   // OPERATIONS.md "Retention and GDPR". backup.sh warns when it does not.
   PRIVACY_BACKUP_RETENTION_DAYS: z.preprocess(emptyAsUndefined, z.coerce.number().int().min(1).max(3_650).default(30)),
+  // How long server logs (the web server's access log with IP addresses, the
+  // services' logs) are kept, stated by the privacy notice. Unset: the notice
+  // says "a limited time, according to the operator's rules" — size-based
+  // rotation (Docker's `local` driver) bounds disk, not time. Set it once the
+  // host deletes logs after that many days (LOG_DRIVER=journald with
+  // journald's MaxRetentionSec, OPERATIONS.md "Logs").
+  PRIVACY_LOG_RETENTION_DAYS: z.preprocess(emptyAsUndefined, z.coerce.number().int().min(1).max(3_650).optional()),
+  // The Compose stack's container log driver (docker-compose.yml passes its
+  // LOG_DRIVER); only read to warn when the notice promises a log retention
+  // that size-based rotation cannot guarantee. Unset outside Compose.
+  LOG_DRIVER: z.preprocess(emptyAsUndefined, z.string().trim().max(64).optional()),
 });
 
 // Paid or quota-bound third-party APIs (OpenRouter, YouTube Data API) are used
 // only with the researcher's own key, sent per request and never stored; the
 // platform has no key of its own for them.
 const RETIRED_PLATFORM_KEYS = ['OPENROUTER_API_KEY', 'YOUTUBE_API_KEY', 'ALLOW_PLATFORM_OPENROUTER_KEY'];
+
+function isHttpsUrl(value: string): boolean {
+  return /^https:\/\//i.test(value);
+}
 
 const parsed = EnvSchema.safeParse(process.env);
 if (!parsed.success) {
@@ -216,9 +258,9 @@ export const config = {
     parsed.data.DATABASE_POOL_SIZE,
     parsed.data.DATABASE_POOL_TIMEOUT_SECONDS,
   ),
-  // Local development runs over plain HTTP; production must not send the
-  // refresh cookie in clear.
-  COOKIE_SECURE: parsed.data.COOKIE_SECURE ?? parsed.data.NODE_ENV === 'production',
+  // Local development runs over plain HTTP; production, and any installation
+  // whose public address is https, must not send the refresh cookie in clear.
+  COOKIE_SECURE: parsed.data.COOKIE_SECURE ?? (parsed.data.NODE_ENV === 'production' || isHttpsUrl(parsed.data.PUBLIC_APP_URL)),
   ALLOW_OPEN_RESEARCHER_SIGNUP: parsed.data.ALLOW_OPEN_RESEARCHER_SIGNUP ?? false,
   VIDEO_UPLOADS_ENABLED: parsed.data.VIDEO_UPLOADS_ENABLED ?? false,
   ALLOW_PARTICIPANT_UPLOADS: parsed.data.ALLOW_PARTICIPANT_UPLOADS ?? false,
@@ -226,6 +268,8 @@ export const config = {
   PRIVACY_OPERATOR_NAME: parsed.data.PRIVACY_OPERATOR_NAME ?? '',
   PRIVACY_CONTACT_EMAIL: parsed.data.PRIVACY_CONTACT_EMAIL ?? '',
   PRIVACY_POLICY_URL: parsed.data.PRIVACY_POLICY_URL ?? '',
+  PRIVACY_LOG_RETENTION_DAYS: parsed.data.PRIVACY_LOG_RETENTION_DAYS ?? null,
+  LOG_DRIVER: parsed.data.LOG_DRIVER ?? '',
 };
 
 // Fail closed: the public development secret (or any short one) is accepted
@@ -241,6 +285,17 @@ if (config.NODE_ENV !== 'development' && config.NODE_ENV !== 'test') {
     );
     process.exit(1);
   }
+}
+
+// An https installation whose refresh cookie lacks `Secure` would hand the
+// session to anyone on the path of a single plain-HTTP request (a typed
+// http:// address before the redirect): refuse the combination everywhere.
+if (isHttpsUrl(config.PUBLIC_APP_URL) && !config.COOKIE_SECURE) {
+  console.error(
+    'FATAL: COOKIE_SECURE=false while PUBLIC_APP_URL is an https address. Remove COOKIE_SECURE '
+      + '(it defaults to true) — the refresh cookie of an https site must be Secure.',
+  );
+  process.exit(1);
 }
 
 for (const name of RETIRED_PLATFORM_KEYS) {
@@ -267,9 +322,29 @@ export function missingPrivacyOperatorSettings(
   ];
 }
 
+/**
+ * Why the notice's log retention (PRIVACY_LOG_RETENTION_DAYS) may not hold:
+ * Docker's size-based log drivers delete old lines only when newer ones need
+ * the room, so on a quiet server they are kept longer than any number of
+ * days. Only a time-based store (journald with MaxRetentionSec) can keep the
+ * promise; null when nothing contradicts it (no promise, journald, or not
+ * run by Compose).
+ */
+export function logRetentionMismatch(
+  settings: Pick<typeof config, 'PRIVACY_LOG_RETENTION_DAYS' | 'LOG_DRIVER'> = config,
+): string | null {
+  if (settings.PRIVACY_LOG_RETENTION_DAYS === null || !settings.LOG_DRIVER || settings.LOG_DRIVER === 'journald') return null;
+  return `The privacy notice says server logs are kept at most ${settings.PRIVACY_LOG_RETENTION_DAYS} days, but LOG_DRIVER=`
+    + `${settings.LOG_DRIVER} rotates container logs by size, not by age: on a quiet server they stay longer. Use `
+    + 'LOG_DRIVER=journald with a journald retention of that many days, or remove PRIVACY_LOG_RETENTION_DAYS '
+    + '(OPERATIONS.md "Logs").';
+}
+
 // The platform stores personal data (accounts, research participation): in
 // production the privacy notice must say who is responsible for it.
 if (isProd) {
+  const logMismatch = logRetentionMismatch();
+  if (logMismatch) console.warn(logMismatch);
   const missing = missingPrivacyOperatorSettings();
   if (missing.length > 0) {
     console.warn(

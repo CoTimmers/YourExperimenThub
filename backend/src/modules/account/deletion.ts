@@ -138,16 +138,24 @@ async function countOf(query: Promise<Array<{ count: number }>>): Promise<number
 
 /**
  * Flags the account for deletion: from this commit on it cannot sign in, its
- * refresh tokens are gone and every access token is stale (authVersion). False
- * when it was already flagged (or no longer exists).
+ * refresh tokens are gone and every access token is stale (authVersion). The
+ * same transaction records the deletion in the journal (deletion-journal.ts:
+ * account id, type, choice and time — what a restore needs to delete the
+ * account again). False when it was already flagged (or no longer exists).
  */
 export async function requestAccountDeletion(userId: string, choice: DeletionChoice | null): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
+    const requestedAt = new Date();
     const flagged = await tx.user.updateMany({
       where: { id: userId, deletionRequestedAt: null },
-      data: { deletionRequestedAt: new Date(), deletionChoice: choice, authVersion: { increment: 1 } },
+      data: { deletionRequestedAt: requestedAt, deletionChoice: choice, authVersion: { increment: 1 } },
     });
     if (flagged.count !== 1) return false;
+    const { accountType } = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { accountType: true } });
+    await tx.accountDeletionJournal.createMany({
+      data: [{ accountId: userId, accountType, choice: accountType === 'participant' ? choice ?? 'withdraw' : null, requestedAt }],
+      skipDuplicates: true,
+    });
     await tx.refreshToken.deleteMany({ where: { userId } });
     return true;
   }, SHORT_TRANSACTION);

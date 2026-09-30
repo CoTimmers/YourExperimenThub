@@ -29,12 +29,15 @@ describe('privacy notice translations', () => {
     }
   })
 
-  it('states the backup retention through the {backupDays} placeholder, once, in every language', async () => {
+  it('states the backup and log retentions through their placeholders, once each, in every language', async () => {
     for (const language of PARTICIPANT_LANGUAGES) {
       const notice = await loadPrivacyNotice(language)
-      expect(strings(notice).filter((text) => text.includes('{backupDays}')), language).toHaveLength(1)
-      expect(notice.sections.flatMap((section) => section.items ?? []).filter((item) => item.includes('{backupDays}')), language).toHaveLength(1)
+      for (const placeholder of ['{backupDays}', '{logDays}']) {
+        expect(strings(notice).filter((text) => text.includes(placeholder)), `${language} ${placeholder}`).toHaveLength(1)
+        expect(notice.sections.flatMap((section) => section.items ?? []).filter((item) => item.includes(placeholder)), `${language} ${placeholder}`).toHaveLength(1)
+      }
       expect(notice.backupRetentionUnknown.includes('{'), language).toBe(false)
+      expect(notice.logRetentionUnknown.includes('{'), language).toBe(false)
     }
   })
 })

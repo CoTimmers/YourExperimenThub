@@ -44,7 +44,8 @@ at http://localhost:3001.
     live synthetic activity, invitations, enrichment, ranking outcomes;
   - `PrivacyPage.tsx` (`/privacy`: the notice, its texts in
     `lib/i18n/privacy/`, lazy per language; the operator block and the
-    backup retention — `{backupDays}` in the texts — come from
+    backup and log retentions — `{backupDays}` and `{logDays}` in the
+    texts, each with a fallback text while unknown — come from
     `GET /capabilities`) and `AccountSettingsPage.tsx`
     (`/account`: contact consent, "Download my data", account deletion;
     constants in `lib/accountContract.ts`, drift-tested).

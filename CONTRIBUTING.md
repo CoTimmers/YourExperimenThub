@@ -73,8 +73,8 @@ run with `NODE_ENV=test`.
 | `recommender/main.py` | Recommender HTTP service | ranking endpoints and service limits |
 | `executor/` | Sandbox executor for Python projects (Docker driver, warm pool, builds) | project execution, environments, limits |
 | `sandbox/` | Base image, in-sandbox agent, `yeh` SDK | the researcher Python contract and helpers |
-| `infra/` and `docker-compose.yml` | Production-style runtime | proxying, containers, or service topology |
-| `scripts/backup*.sh`, `scripts/restore.sh`, `infra/backup/` | Backups, restore, verification ([OPERATIONS.md](OPERATIONS.md)) | volumes, media storage keys, the database's tables |
+| `infra/`, `docker-compose.yml`, `docker-compose.tls.yml` | Production-style runtime: nginx (security headers, limits, access log), Caddy (TLS), container hardening | proxying, headers, containers, or service topology |
+| `scripts/backup*.sh`, `scripts/restore.sh`, `scripts/deletion-journal.sh`, `infra/backup/` | Backups, restore, verification, the deletion journal ([OPERATIONS.md](OPERATIONS.md)) | volumes, media storage keys, the database's tables, account deletion |
 | `scripts/` | Setup, checks, and end-to-end smoke tests | repository-wide automation |
 
 ## Make a change
@@ -137,6 +137,24 @@ development only) and its real-Docker suite with
 `EXECUTOR_INTEGRATION=1 SANDBOX_RUNTIME=runc EXECUTOR_ALLOW_INSECURE_RUNTIME=true python -m unittest test_integration`
 from `executor/`. Production sandboxes require gVisor
 (`scripts/install-gvisor.sh`).
+
+Logging: never log a request body, a header or a query string. The API's
+logger masks secrets and email addresses in every line (`backend/src/lib/logging.ts`,
+tested by `backend/test/logging.test.ts`); add a key to its `SECRET_KEYS` when
+you introduce a new credential field. What the logs hold is stated in the
+privacy notice (`frontend/src/lib/i18n/privacy/`, four languages) and in
+OPERATIONS.md "Logs": change them together.
+
+Containers: every Compose service runs non-root, read-only, capability-free,
+with `no-new-privileges`, pids/memory limits, a healthcheck and the
+`x-logging` anchor (OPERATIONS.md "Container hardening"). A new service
+follows the same baseline; something it writes goes to a tmpfs or a volume.
+Security headers live in `infra/nginx.conf` only (never in a location
+block with its own `add_header`, which would drop them all).
+
+Account deletion (`backend/src/modules/account/deletion.ts`) is replayed after
+a restore from the deletion journal (`deletion-journal.ts`): keep the purge
+idempotent, and record every new kind of account deletion in the journal.
 
 When an endpoint, response shape, visibility rule, or error changes, update
 `API-CONTRACT.md` in the same commit. When a dependency or scaling assumption

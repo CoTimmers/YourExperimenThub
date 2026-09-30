@@ -4,11 +4,16 @@
 
 ```
                     ┌─────────────────────────────┐
-   Browser ────────▶│  nginx (frontend container) │
+   Browser ──HTTPS─▶│  Caddy (TLS overlay)        │  Let's Encrypt, HTTP/2 + HTTP/3,
+                    │  the only published ports   │  sets X-Forwarded-For (ignores the client's)
+                    └────────────┬────────────────┘
+                                 │  ingress network (internal, trusted by nginx)
+                    ┌────────────▼────────────────┐
+                    │  nginx (frontend container) │
                     │  - serves React static build│
                     │  - proxies /api → API       │
                     │  - proxies /media → API     │
-                    │  - global route limits      │
+                    │  - security headers, limits │
                     └────────────┬────────────────┘
                                  │  edge network (fixed subnet, the only trusted proxy)
                     ┌────────────▼────────────┐
@@ -82,14 +87,16 @@ backend/
   prisma/migrations/        # committed migration history (prisma migrate deploy everywhere)
   prisma/seed.ts            # demo users/videos (ffmpeg-generated) for instant browsing
   src/
-    app.ts                  # buildApp({ rateLimit? }): plugins & routes (reused by tests)
+    app.ts                  # buildApp({ rateLimit?, logStream? }): plugins & routes (reused by tests)
+    cli/                    # command-line entries run in the API image (deletion-journal.ts: replay/export)
     server.ts               # entrypoint, background supervisors, graceful shutdown, retention
     config.ts               # env parsing (Zod), fail-fast validation
     plugins/                # auth (JWT), error envelope
     lib/                    # storage adapter, ffmpeg, pagination/cursors, rate limits, magic bytes…
     modules/
       auth/                 # register (+ researcher gate), login, cookie refresh/logout, password, me
-      account/              # contact consent, personal-data export, self-service deletion (+ resume supervisor)
+      account/              # contact consent, personal-data export, self-service deletion (+ resume supervisor),
+                            # deletion journal (replayed after a restore)
       channels/  videos/  comments/  subscriptions/  history/  recommendations/
       research/             # routes.ts registers sync / participant / invitation / synthetic /
                             # shared-dataset / environment / project routes; participant access
@@ -107,13 +114,17 @@ recommender/
   main.py                   # Python HTTP service (stdlib); loopback by default outside Docker
   research_pipeline.py      # validator, runtime guards, sandboxed child processes
   sandbox_surface*.py/json  # reviewed snapshot of the attribute surface reachable from allowlisted modules
-infra/nginx.conf, infra/templates/   # static + proxy + CSP + limit_req + optional trusted upstream (real IP)
-docker-compose.yml          # postgres + one-shot migrate + recommender + API + frontend
+infra/nginx.conf, infra/nginx-main.conf, infra/templates/, infra/docker-entrypoint.d/
+                            # unprivileged nginx: static + proxy + security headers + limit_req +
+                            # access-log format + trusted upstream (real IP, X-Forwarded-Proto) + HSTS
+infra/caddy/Caddyfile       # TLS edge of the TLS overlay (Let's Encrypt)
+docker-compose.yml          # postgres + one-shot migrate + recommender + API + frontend (hardened, rotated logs)
 docker-compose.executor.yml # opt-in overlay: executor + egress proxy + API wiring
+docker-compose.tls.yml      # opt-in overlay: Caddy, the only public entrypoint (HTTPS)
 docker-compose.dev.yml      # development PostgreSQL only (127.0.0.1:55432)
 scripts/                    # setup, dev, checks (incl. db-check.sh), e2e journeys, dependency pinning,
-                            # backup.sh / restore.sh / backup-verify.sh (+ their e2e test)
-infra/backup/               # systemd timers + cron alternative for backups and verification (OPERATIONS.md)
+                            # backup.sh / restore.sh / backup-verify.sh / deletion-journal.sh (+ their e2e test)
+infra/backup/               # systemd timers + cron alternative: backups, verification, deletion journal (OPERATIONS.md)
 ```
 
 ## Key decisions & scalability rationale
@@ -136,7 +147,7 @@ infra/backup/               # systemd timers + cron alternative for backups and 
 | Uploads | **Off unless the operator enables them** (`VIDEO_UPLOADS_ENABLED=true`): hosting media is an operational commitment (disk shared with PostgreSQL, backups, moderation), so an open-source install accepts none by default. Off, `POST /videos` answers `403 UPLOADS_DISABLED` from an `onRequest` hook — before authentication, capacity checks or any byte of the body — and the public `GET /capabilities` (`videoUploads`) makes the web app hide Upload and Studio (a direct visit explains it); stored videos stay playable, editable and deletable, and studies can still use them. `scripts/dev.sh` and the development `.env` template turn uploads on. When on: researcher accounts only (participants self-register; `ALLOW_PARTICIPANT_UPLOADS` opts in). Multipart **streamed to a temp file** (never buffered in memory) → size + extension + declared-MIME + **magic-byte** checks (MP4 `ftyp` brand allowlist, WebM EBML DocType) → renamed into storage under a random UUID key (copy only across filesystems); rejects are deleted. Storage limits: per-user quota (`USER_QUOTA_MB`, default 2 GB), a platform-wide cap (`MEDIA_TOTAL_MAX_GB`, default 50) on the sum of every user's reserved bytes (`storageUsedBytes`, kept exact by uploads, failed uploads and deletions), reserved together with the quota in one transaction under a `pg_advisory_xact_lock` (concurrent uploads on any replica cannot overbook it), and a free-space floor on the media filesystem (`MEDIA_MIN_FREE_GB`, default 5 — local media shares the disk with PostgreSQL) read through `StorageAdapter.freeBytes()`; cap and floor are pre-checked before the body is streamed and enforced again once the size is known (`507 STORAGE_FULL`). Spool files orphaned by a crash are swept at startup and hourly once untouched for `UPLOAD_TMP_MAX_AGE_HOURS`. 10/hour/user rate limit. ffmpeg/ffprobe run with `execFile` (no shell), `-threads 1` (ffmpeg also `-nostdin`), hard timeout, at most two at a time, on our own stored file only; probe failure degrades to `durationSec 0` / no thumb | Large files can't exhaust memory; neither one account nor all of them together can fill the disk the database lives on; no shell/arg injection surface |
 | Python projects | A researcher's project (≤ 20 files, `recommender.py` defining `class Recommender` with optional `fit(dataset)` and `rank(request) → {videoId: score}`) runs in a container started by the **executor** with fixed options: runtime `runsc` (gVisor), no network, read-only image, `/tmp` + `/work` as size-capped tmpfs, 1 CPU, 1 GB, 64 processes, no capabilities, non-root. Files and data travel as JSON lines over stdin/stdout. One **warm sandbox per experiment** (keyed by researcher, project hash, image and dataset version) keeps the fitted model for 10 min (≤ 6 in total, LRU); a cold start keeps warming even if the API stops waiting, and repeated start failures fall back immediately for 5 min. **Per-researcher fairness** (the API sends the owner as `tenantId`): ≤ 2 executions in flight, ≤ 3 warm sandboxes (a researcher at the cap replaces its own least recently used one) and ≤ 1 pending build per researcher; ≤ 8 pending builds in total (`503` + `Retry-After` beyond). **Environments** are a shared read-only base (`scientific-cpu-1`: Python 3.12 + numpy, scipy, pandas, scikit-learn, CPU only) plus one small content-addressed layer per distinct requirement set, built from binary wheels only in a tmpfs capped at 500 MB, through a proxy that reaches only PyPI. Quotas: 3 environments / 1 GB of layers per researcher, 20 GB for the platform, 7 200 CPU-seconds per day per researcher for validations, fits, builds and synthetic runs | Researchers get real Python without the executor host growing without bound; disk use is the base once plus deltas; nothing persists from executions |
 | Personal data (GDPR) | **Consents are server-side**: the registration's privacy box (time stored) and the participant's "may contact me again" (with its time) live on the account; a study snapshots the latter at the first join and a withdrawal (`PATCH /account`) propagates to every joined study. **Informed consent per study**: the researcher's plain-text `consentText` is shown before the first join; the join must echo the payload's `consentTextHash` (`409 CONSENT_REQUIRED` / `CONSENT_CHANGED`, re-checked under the study row lock), the participant row keeps `consentedAt` + the text hash, and the structural lock freezes the text once data exists. **Export**: `GET /account/export` streams one JSON document section by section in keyset batches (no secrets, nobody else's data; a researcher's studies are referenced by their owner export). **Deletion**: `DELETE /account` re-authenticates, flags the account (sign-in, refresh and access tokens stop at once), then `purgeAccount` removes the data in bounded steps — one transaction per study row or video, batched deletes whose `DELETE … RETURNING` CTEs move the counters they affect (likes, replies, comments, subscribers, `participantCount`, `storageUsedBytes`) — and deletes the account row last, under its row lock, once nothing references it (an insert that raced the flag holds a key-share lock on that row, so it is either seen or fails). Participants choose `withdraw` (their study rows deleted) or `anonymize` (re-keyed to random `anon-` ids, interaction ids included, unlinked); researchers lose their studies (a running synthetic run is failed and aborted first), uploads, environments (images released when unshared) and publications. Every step is idempotent and concurrency-safe; a supervisor resumes accounts flagged > 5 min ago (boot + every 10 min, any replica); the audit log line names no person | Deletion cost is proportional to what the account holds, never one unbounded transaction; a crash leaves a locked-out account that finishes by itself |
-| Rate limits | Two layers. (1) nginx `limit_req` on auth (credentials 10/min per IP; session upkeep — refresh, `/auth/me`, logout — 300/min with a burst of 150, because a classroom shares one NAT address and a `429` on refresh logs a tab out), invitation accept and mapped expensive research authoring/ranking/side-effect routes, so those bounds are global. (2) In-app limits keyed **per user** (Bearer JWT subject, verified statelessly) or per IP for anonymous traffic, per replica; `/media` has its own bucket. nginx overwrites `X-Forwarded-For` (after optional real-IP resolution from `NGINX_TRUSTED_PROXIES`); Fastify trusts forwarded headers only from `TRUST_PROXY` = loopback + nginx's fixed `edge` subnet — internal peers such as the recommender cannot forge client IPs | Brute-force and compute/external-side-effect bounds do not multiply with API replicas |
+| Rate limits | Two layers. (1) nginx `limit_req` on auth (credentials 10/min per IP; session upkeep — refresh, `/auth/me`, logout — 300/min with a burst of 150, because a classroom shares one NAT address and a `429` on refresh logs a tab out), invitation accept and mapped expensive research authoring/ranking/side-effect routes, so those bounds are global. (2) In-app limits keyed **per user** (Bearer JWT subject, verified statelessly) or per IP for anonymous traffic, per replica; `/media` has its own bucket. nginx overwrites `X-Forwarded-For` (after real-IP resolution from `NGINX_TRUSTED_PROXIES` — Caddy's `ingress` network with the TLS overlay; Caddy itself ignores client-sent forwarding headers); Fastify trusts forwarded headers only from `TRUST_PROXY` = loopback + nginx's fixed `edge` subnet (addresses/CIDRs only, validated) — internal peers such as the recommender cannot forge client IPs. Per-address keys are the IPv4 address or the IPv6 **/64** in both layers (a client owns a whole /64) | Brute-force and compute/external-side-effect bounds do not multiply with API replicas, and IPv6 clients cannot rotate addresses around them |
 
 ## Database: PostgreSQL everywhere
 
@@ -286,11 +297,19 @@ production behaviour.
   holds across replicas).
 - Personal data in logs: the API's request log records method and path
   only (no client address, no query string — which could carry a
-  private-media token or search terms); nginx's access log is the one place
-  that records client addresses (operator retention). Anonymous view
-  de-duplication keys are keyed HMACs of address and user agent (≤ 24 h). The
-  account-deletion audit line carries a random id, the account type, the
-  choice and counts only.
+  private-media token or search terms), and every log call passes through a
+  scrubbing hook (pino `logMethod` + `redact`, `lib/logging.ts`): values under
+  secret keys (password, token, API key, cookie, authorization, email) are
+  replaced at any depth, and email addresses, bearer tokens, JWTs, secret
+  query parameters and invitation fragments are masked in every string —
+  error messages and stacks included. nginx's access log (path without query
+  string, no referer, no user agent) is the one place that records client
+  addresses; Caddy logs none. Retention: `LOG_DRIVER` (`local` by size,
+  `journald` by age), stated by the notice (`PRIVACY_LOG_RETENTION_DAYS`).
+  PostgreSQL logs errors without DETAIL lines (`log_error_verbosity=terse`).
+  Anonymous view de-duplication keys are keyed HMACs of address and user
+  agent (≤ 24 h). The account-deletion audit line carries a random id, the
+  account type, the choice and counts only.
 - Third-party keys belong to the researcher: the platform has no OpenRouter or
   YouTube Data API key. A researcher's key is sent with the synthetic run or
   enrichment request that uses it, kept in memory for that work only, and never
@@ -298,8 +317,19 @@ production behaviour.
   Email delivery (Resend) is the only operator-provided integration.
 - React escaping + no `dangerouslySetInnerHTML`; embedded players are built
   only from validated YouTube IDs on a fixed origin, direct streams only from
-  `http(s)` URLs; strict CSP from nginx; `X-Content-Type-Options: nosniff`;
-  media served with exact Content-Type.
+  `http(s)` URLs; media served with exact Content-Type. Security headers are
+  set in one place, the frontend nginx: CSP (scripts from this origin and
+  YouTube's IFrame API only, frames from the YouTube embed origins,
+  `connect-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`; media
+  and images from any HTTPS origin, because researchers host direct videos
+  and thumbnails where they like — the trade-off is documented in
+  OPERATIONS.md "Security headers"), HSTS (TLS overlay), `nosniff`,
+  `X-Frame-Options`, `Referrer-Policy: strict-origin-when-cross-origin`
+  (YouTube embeds need the origin), a `Permissions-Policy` that delegates the
+  player's features to the YouTube embed only, COOP and CORP `same-origin`.
+- Sessions over HTTPS: the refresh cookie is `Secure` in production and
+  whenever `PUBLIC_APP_URL` is https (the API refuses to start with
+  `COOKIE_SECURE=false` and an https address).
 - CORS locked to the frontend origin (dev uses the Vite proxy — same origin, so
   the cookie session needs no CORS credentials).
 - **The sandbox executor is the most privileged component**: it mounts the
@@ -330,9 +360,30 @@ production behaviour.
   `ffmpeg` + the configured recommender's sandbox-aware `/readyz`). API
   startup waits for Postgres, the one-shot migration, and recommender health.
 - **Restart & resources:** every long-running service has
-  `restart: unless-stopped`; the API is capped (`mem_limit`, `pids_limit`,
-  sized for Node + two single-threaded ffmpeg processes) with a 40 s
-  `stop_grace_period`.
+  `restart: unless-stopped`; every service is capped (`mem_limit`,
+  `pids_limit`; the API sized for Node + two single-threaded ffmpeg
+  processes, with a 40 s `stop_grace_period`). OPERATIONS.md "Sizing" derives
+  host sizes from these limits.
+- **Container hardening:** every service — Caddy, nginx, PostgreSQL, migrate,
+  API, recommender, executor, egress proxy — runs as a non-root user with a
+  read-only root filesystem (tmpfs or volumes for what it writes), all
+  capabilities dropped (Caddy keeps `NET_BIND_SERVICE`, which executing its
+  binary requires), `no-new-privileges`, and a healthcheck. Only Caddy
+  publishes ports (80, 443, 443/udp); without the TLS overlay the frontend
+  publishes on loopback only, since Docker-published ports bypass the host
+  firewall. PostgreSQL starts directly as its `postgres` user; nginx is the
+  unprivileged variant (port 8080, pid and temp files in `/tmp`).
+- **TLS (overlay):** Caddy obtains and renews the Let's Encrypt certificate of
+  `PUBLIC_HOSTNAME` (`caddy_data` volume), redirects HTTP, speaks HTTP/2 and
+  HTTP/3, and proxies to nginx over the internal `ingress` network. Its
+  `public` network has IPv6 so IPv6 clients keep their address through
+  Docker's port forwarding. The overlay derives `PUBLIC_APP_URL`/`CORS_ORIGIN`
+  from `PUBLIC_HOSTNAME` and turns HSTS on.
+- **Logs:** one `x-logging` anchor per Compose file (`LOG_DRIVER`: `local`,
+  size-rotated, or `journald`, age-bounded by the host's journald
+  retention); the notice's log retention (`PRIVACY_LOG_RETENTION_DAYS`) is
+  served by `GET /capabilities`, and the API warns when the driver cannot
+  keep it.
 - **Database sizing:** each API replica's Prisma pool is `DATABASE_POOL_SIZE`
   connections (default 10, appended to `DATABASE_URL` as `connection_limit` /
   `pool_timeout`; explicit URL parameters win). The `postgres` service runs
@@ -355,18 +406,21 @@ production behaviour.
 - **ffmpeg:** installed in the API image (apk). Presence checked at startup —
   missing binaries log a prominent warning and surface in `/readyz`;
   graceful fallback is for bare-metal dev only.
-- **nginx specifics** (in `infra/nginx.conf`): `client_max_body_size` matched
+- **nginx specifics** (in `infra/nginx.conf`): `client_max_body_size` 8 MB
+  for JSON (the API accepts ≤ 3 MB) and, on the upload route only, matched
   to `MAX_UPLOAD_MB` + headroom (520m for the default 500; raise both
   together); `proxy_request_buffering off` on the upload
-  route; `proxy_buffering off` on `/media`; Docker-DNS `resolver 127.0.0.11`
-  with the upstream in a variable so scaled replica IPs re-resolve; media
-  access logs use a format without the query string (mediaToken never logged);
+  route; `proxy_buffering off` on `/media` and no response temp files
+  (the temp directory is a tmpfs); Docker-DNS `resolver 127.0.0.11`
+  with the upstream in a variable so scaled replica IPs re-resolve; one
+  access-log format without the query string (mediaToken never logged);
   `POST /research/projects/validate` has its own location with a 180 s read
   timeout (a validation may run `EXECUTOR_VALIDATE_TIMEOUT_MS` = 120 s; other
   `/api/` routes keep 75 s);
-  optional `NGINX_TRUSTED_PROXIES` (validated at container start) enables
-  real-IP resolution behind a TLS terminator or load balancer so limits key on
-  real clients.
+  optional `NGINX_TRUSTED_PROXIES` (validated at container start; set to
+  Caddy's network by the TLS overlay) enables real-IP resolution behind a
+  TLS terminator or load balancer so limits key on real clients, and takes
+  `X-Forwarded-Proto` from that proxy only.
 - **Observability:** pino JSON logs to stdout; nginx generates
   `X-Request-Id` and Fastify adopts it as `req.id`. Internal Python calls carry
   a request ID that the service echoes and includes in bounded JSON logs and
@@ -424,16 +478,17 @@ production behaviour.
   (a warm sandbox that died before its call) are retried, never blamed on the
   researcher.
 - **Retention:** daily job (in-process, idempotent, safe under N replicas)
-  deletes `VideoView` dedup rows older than 24 h and expired refresh tokens;
+  deletes `VideoView` dedup rows older than 24 h, expired refresh tokens and
+  deletion-journal rows no backup can need any more;
   an hourly sweep deletes upload spool files (`tmp/` in the media store) that
   nothing has written to for `UPLOAD_TMP_MAX_AGE_HOURS`; the account-deletion
   supervisor (boot + every 10 min) finishes deletions that a crash or a failed
   step interrupted.
 - **Privacy notice:** `PRIVACY_OPERATOR_NAME` / `PRIVACY_CONTACT_EMAIL` /
-  `PRIVACY_POLICY_URL` and the backup retention it states
-  (`PRIVACY_BACKUP_RETENTION_DAYS`) reach the web app through
-  `GET /capabilities`; a production API warns at startup while the notice
-  cannot name the operator (README.md "Privacy / GDPR").
+  `PRIVACY_POLICY_URL` and the backup and log retentions it states
+  (`PRIVACY_BACKUP_RETENTION_DAYS`, `PRIVACY_LOG_RETENTION_DAYS`) reach the
+  web app through `GET /capabilities`; a production API warns at startup
+  while the notice cannot name the operator (README.md "Privacy / GDPR").
 - **Backups** ([OPERATIONS.md](OPERATIONS.md)): state lives in exactly two
   volumes, `pgdata` and `media`; everything else is rebuilt (images from the
   repository, executor environments from the requirements in the database)
@@ -450,7 +505,15 @@ production behaviour.
   database's media references; `scripts/restore.sh` stops every writer and
   cache holder (api, recommender, executor), recreates the database, checks
   `prisma migrate status`, marks executor environments whose image is
-  missing as failed, and restarts the stack.
+  missing as failed, replays the **deletion journal** and restarts the
+  stack. The journal (`AccountDeletionJournal`: random account id, type,
+  choice, time — written with the flag that locks the account out) is copied
+  out of the database every 15 minutes (`scripts/deletion-journal.sh`, and
+  at every backup/restore) into a file next to the backups (optionally
+  off-site); the restore feeds it to `node dist/cli/deletion-journal.js
+  replay` in the API image before the stack starts, so accounts deleted
+  after the backup was taken are deleted again with their owners' choices.
+  Entries expire with the backups (`PRIVACY_BACKUP_RETENTION_DAYS` + 1).
 
 ## Dev vs prod
 
@@ -458,10 +521,12 @@ production behaviour.
 |---|---|---|
 | DB | PostgreSQL container (`docker-compose.dev.yml`), `prisma migrate deploy` of the committed history | PostgreSQL (`prisma migrate deploy` of the same history by the one-shot `migrate` service) |
 | Media | `backend/uploads/` | one shared volume for ALL replicas (single host) → S3 adapter (multi-host) |
-| Frontend | Vite dev server proxying `/api` + `/media` | nginx static + proxy |
+| Frontend | Vite dev server proxying `/api` + `/media` | unprivileged nginx static + proxy, behind Caddy (TLS overlay) |
 | Secrets | `.env` development defaults (`NODE_ENV=development` explicitly) | required JWT and generated Postgres password, fail-fast; an unset `NODE_ENV` is production, so a missing/weak `JWT_SECRET` stops the boot |
 | Researcher sign-up | open | closed unless `RESEARCHER_SIGNUP_CODE` or `ALLOW_OPEN_RESEARCHER_SIGNUP=true` |
-| Session cookie | `Secure` off (plain HTTP) | `Secure` on (`COOKIE_SECURE`) |
+| Session cookie | `Secure` off (plain HTTP) | `Secure` on (`COOKIE_SECURE`; always with an https `PUBLIC_APP_URL`) |
+| TLS | none (localhost) | Caddy + Let's Encrypt (`docker-compose.tls.yml`), or a host nginx + certbot |
+| Logs | terminal | `local` (size-rotated) or `journald` (age-bounded), secrets and emails masked |
 | Recommender | loopback-only process, no container boundary | hardened container on an internal network |
 | Python projects | optional: `DEV_EXECUTOR=1 ./scripts/dev.sh` runs the executor with `runc` (explicitly insecure) | executor overlay with gVisor `runsc` |
 | Scale | 1 process | `--scale api=N` single host; multi-host after S3 adapter |

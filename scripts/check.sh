@@ -49,6 +49,7 @@ echo "Checking the backup scripts…"
 backup_scripts=(
   "$repo_root/scripts/backup-lib.sh" "$repo_root/scripts/backup.sh" "$repo_root/scripts/restore.sh"
   "$repo_root/scripts/backup-verify.sh" "$repo_root/scripts/test-backup-restore.sh"
+  "$repo_root/scripts/deletion-journal.sh"
   "$repo_root/infra/backup/offsite-rclone.sh" "$repo_root/infra/backup/alert.sh"
 )
 for script in "${backup_scripts[@]}"; do bash -n "$script"; done
@@ -75,6 +76,25 @@ if command -v docker >/dev/null 2>&1; then
     DOCKER_GID=0 \
     docker compose --project-directory "$repo_root" \
       -f "$repo_root/docker-compose.yml" -f "$repo_root/docker-compose.executor.yml" config --quiet
+  echo "Validating Docker Compose configuration (with the TLS overlay)…"
+  env \
+    JWT_SECRET=12345678901234567890123456789012 \
+    POSTGRES_PASSWORD=validation-only \
+    PUBLIC_HOSTNAME=yeh.example.org \
+    ACME_EMAIL=ops@example.org \
+    docker compose --project-directory "$repo_root" \
+      -f "$repo_root/docker-compose.yml" -f "$repo_root/docker-compose.tls.yml" config --quiet
+  echo "Validating Docker Compose configuration (executor and TLS overlays)…"
+  env \
+    JWT_SECRET=12345678901234567890123456789012 \
+    POSTGRES_PASSWORD=validation-only \
+    EXECUTOR_TOKEN=12345678901234567890123456789012 \
+    DOCKER_GID=0 \
+    PUBLIC_HOSTNAME=yeh.example.org \
+    ACME_EMAIL=ops@example.org \
+    docker compose --project-directory "$repo_root" \
+      -f "$repo_root/docker-compose.yml" -f "$repo_root/docker-compose.executor.yml" \
+      -f "$repo_root/docker-compose.tls.yml" config --quiet
   # Real-daemon integration suite (builds the sandbox base image, runs real
   # sandboxes and a tiny environment build). Opt in with EXECUTOR_INTEGRATION=1;
   # without gVisor on this machine add SANDBOX_RUNTIME=runc

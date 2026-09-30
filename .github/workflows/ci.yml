@@ -153,6 +153,17 @@ jobs:
           POSTGRES_PASSWORD: validation-only
           EXECUTOR_TOKEN: 12345678901234567890123456789012
           DOCKER_GID: "0"
+      - name: Compose configuration with the TLS overlay (and the executor)
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.tls.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.executor.yml -f docker-compose.tls.yml config --quiet
+        env:
+          JWT_SECRET: 12345678901234567890123456789012
+          POSTGRES_PASSWORD: validation-only
+          EXECUTOR_TOKEN: 12345678901234567890123456789012
+          DOCKER_GID: "0"
+          PUBLIC_HOSTNAME: yeh.example.org
+          ACME_EMAIL: ops@example.org
 
   # Full stack through the nginx ingress: build, boot (the one-shot migrate
   # service applies backend/prisma/migrations to a fresh database), wait for

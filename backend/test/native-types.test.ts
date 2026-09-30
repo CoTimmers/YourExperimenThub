@@ -261,6 +261,8 @@ describe('hand-written schema objects (init migration, section 3)', () => {
       WHERE table_schema = 'public' AND data_type IN ('USER-DEFINED', 'jsonb', 'ARRAY')
       ORDER BY table_name, column_name`);
     expect(columns.map((column) => `${column.table_name}.${column.column_name}:${column.udt_name}${column.is_nullable === 'YES' ? '?' : ''}`)).toEqual([
+      'AccountDeletionJournal.accountType:AccountType',
+      'AccountDeletionJournal.choice:DeletionChoice?',
       'ResearchEnvironment.packages:jsonb',
       'ResearchEnvironment.status:EnvironmentStatus',
       'ResearchExperiment.algorithmAssignmentMode:AlgorithmAssignmentMode',
@@ -329,6 +331,7 @@ describe('hand-written schema objects (init migration, section 3)', () => {
       SELECT c.conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
       WHERE n.nspname = 'public' AND c.contype = 'c'`)).map((row) => row.conname).sort();
     expect(names).toEqual([
+      'AccountDeletionJournal_choice_participants_only',
       'Comment_likeCount_nonnegative',
       'Comment_replyCount_nonnegative',
       'ResearchComputeUsage_cpuMs_nonnegative',

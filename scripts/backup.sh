@@ -283,6 +283,11 @@ exec {psql_in_fd}>&-
 wait "$psql_pid" || true
 psql_pid=""
 
+# The deletion journal (OPERATIONS.md "The deletion journal"), refreshed with
+# every backup as well as by its 15-minute timer. Not part of the backup: a
+# restore needs the entries NEWER than the backup it restores.
+journal_save_from_db "$pg" "$YEH_DB_NAME" || warn "the deletion journal could not be copied to $DELETION_JOURNAL_FILE (scripts/deletion-journal.sh export)"
+
 # --- Media: tar in a read-only helper, listed on the fly, compressed, (encrypted)
 log "media: archiving volume $media_volume (~$((media_kib / 1024)) MiB, $compression)"
 mkfifo "$work/.tar-stream"

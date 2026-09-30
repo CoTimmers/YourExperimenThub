@@ -11,6 +11,9 @@
 #   2. docker compose up -d --build
 #   3. Open http://localhost:8080  (smoke test: node scripts/e2e-smoke.mjs,
 #      with RESEARCHER_SIGNUP_CODE exported from the same .env)
+#   On a server, add the TLS overlay (docker-compose.tls.yml: Caddy with Let's
+#   Encrypt is then the only thing listening publicly; README.md "Production
+#   deployment") — without it the frontend listens on 127.0.0.1:8080 only.
 #   See .env.example for every knob (cookie security, invitation TTL, trusted
 #   upstream proxies, upload/media limits, database pool and PostgreSQL
 #   settings, recommender budgets).
@@ -32,12 +35,33 @@
 # RESILIENCE: every long-running service restarts unless stopped explicitly
 # (host reboot, OOM kill, crash); the one-shot migrate service does not.
 #
+# HARDENING (OPERATIONS.md "Container hardening"): every service runs as a
+# non-root user with a read-only root filesystem (writable paths are tmpfs
+# or volumes), all capabilities dropped, no-new-privileges, process and
+# memory limits, a healthcheck, and the log rotation below. Only the frontend
+# publishes a port, on loopback; with the TLS overlay only Caddy publishes.
+#
+# LOGS: every service logs through the `x-logging` anchor below — Docker's
+# `local` driver by default (rotated by size: 5 files of 20 MB per container,
+# compressed), or `journald` (LOG_DRIVER=journald) where journald's
+# MaxRetentionSec bounds logs by AGE, which is what the privacy notice's
+# PRIVACY_LOG_RETENTION_DAYS promises. OPERATIONS.md "Logs" (disk budget,
+# what each service logs, retention).
+#
 # PYTHON PROJECTS (gVisor sandboxes, optional): the executor + egress proxy
 # live in docker-compose.executor.yml, an opt-in overlay (it requires
 # EXECUTOR_TOKEN and DOCKER_GID and mounts the Docker socket). Enable it with
 # COMPOSE_FILE=docker-compose.yml:docker-compose.executor.yml in .env; see
 # that file and executor/README.md. Without it the API runs with the feature
 # disabled (EXECUTOR_URL empty).
+
+# Driver only, no options: the same anchor must work with `local` (size-based
+# rotation, its defaults: max-size 20m, max-file 5, compressed) and
+# `journald` (which refuses those options). Change the sizes through the
+# daemon's log-opts (/etc/docker/daemon.json, OPERATIONS.md "Logs"). Never
+# json-file here: without options it keeps everything forever.
+x-logging: &logging
+  driver: ${LOG_DRIVER:-local}
 
 services:
   recommender:
@@ -98,6 +122,7 @@ services:
     # Sized for the defaults above (tmpfs /tmp is charged to this cgroup too).
     mem_limit: ${RECOMMENDER_MEM_LIMIT:-3g}
     restart: unless-stopped
+    logging: *logging
     networks:
       - recommender_internal
     healthcheck:
@@ -131,9 +156,39 @@ services:
       - max_parallel_workers_per_gather=${POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER:-1}
       - -c
       - random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}
+      # Error reports without their DETAIL lines, which quote row values (a
+      # unique violation on "email" prints the address). `default` to debug.
+      - -c
+      - log_error_verbosity=${POSTGRES_LOG_ERROR_VERBOSITY:-terse}
     # Parallel queries exchange data through /dev/shm, which Docker caps at
     # 64 MB by default.
     shm_size: ${POSTGRES_SHM_SIZE:-256m}
+    # The image's own `postgres` user (uid 70 in the alpine image) from the
+    # start: no root entrypoint, no capability. It owns the data volume (the
+    # image creates the mount point for it; a volume initialised by an older
+    # root-started container is owned by it too). The socket directory and
+    # /tmp are tmpfs; the data lives in the pgdata volume.
+    user: postgres
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=1m
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # One process per connection + background workers + parallel workers:
+    # keep it >= POSTGRES_MAX_CONNECTIONS + 30.
+    pids_limit: ${POSTGRES_PIDS_LIMIT:-256}
+    # shared_buffers + /dev/shm + per-connection memory (work_mem per sort/hash
+    # node, maintenance_work_mem per autovacuum worker) + page cache. 2g fits
+    # the defaults (512 MB + 256 MB + 3 x 256 MB autovacuum + ~100 active
+    # queries); OPERATIONS.md "Sizing" has smaller profiles. Beyond it the
+    # kernel kills one backend and PostgreSQL resets its sessions (a brief
+    # interruption) instead of the whole host running out of memory.
+    mem_limit: ${POSTGRES_MEM_LIMIT:-2g}
+    stop_grace_period: 30s
+    logging: *logging
     environment:
       POSTGRES_USER: yeh
       # Required even though the DB lives only on an internal Docker network.
@@ -171,6 +226,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Node + the Prisma schema engine for a few seconds.
+    pids_limit: 128
+    mem_limit: 512m
+    logging: *logging
     networks:
       - database_internal
     depends_on:
@@ -247,7 +306,8 @@ services:
       RESEARCH_DAILY_COMPUTE_SECONDS: ${RESEARCH_DAILY_COMPUTE_SECONDS:-7200}
       # Sessions: the refresh token is an HttpOnly cookie. Secure by default;
       # browsers accept Secure cookies on http://localhost but not on other
-      # plain-HTTP hosts — set COOKIE_SECURE=false only for such test setups.
+      # plain-HTTP hosts — set COOKIE_SECURE=false only for such test setups
+      # (the API refuses it when PUBLIC_APP_URL is https).
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Researcher self-registration: unset + production => closed. Either set
       # an access code (>= 12 chars) or explicitly allow open sign-up.
@@ -267,6 +327,12 @@ services:
       # retention of scripts/backup.sh + one day (29 with its defaults) and
       # any longer off-site retention (OPERATIONS.md "Retention and GDPR").
       PRIVACY_BACKUP_RETENTION_DAYS: ${PRIVACY_BACKUP_RETENTION_DAYS:-30}
+      # How long server logs are kept, stated by the notice; unset = "a limited
+      # time, according to the operator's rules". Set it only when logs are
+      # deleted by age (LOG_DRIVER=journald + journald's MaxRetentionSec,
+      # OPERATIONS.md "Logs"); the API warns when LOG_DRIVER cannot keep it.
+      PRIVACY_LOG_RETENTION_DAYS: ${PRIVACY_LOG_RETENTION_DAYS:-}
+      LOG_DRIVER: ${LOG_DRIVER:-local}
       # Schema sync is owned by the one-shot migrate service above.
       RUN_MIGRATIONS: "false"
     volumes:
@@ -292,6 +358,7 @@ services:
     # give it that long before Docker sends SIGKILL (default is 10 s).
     stop_grace_period: 40s
     restart: unless-stopped
+    logging: *logging
     networks:
       - edge
       - database_internal
@@ -322,16 +389,44 @@ services:
     environment:
       # Behind a TLS terminator / load balancer: comma-separated IPs or CIDRs
       # of that upstream. nginx then takes the client address from its
-      # X-Forwarded-For (rate-limit keys + the address passed to the API).
-      # Empty (default) = clients connect to nginx directly; nothing changes.
+      # X-Forwarded-For (rate-limit keys + the address passed to the API) and
+      # the scheme from its X-Forwarded-Proto. Empty (default) = clients
+      # connect to nginx directly. The TLS overlay sets Caddy's network.
       NGINX_TRUSTED_PROXIES: ${NGINX_TRUSTED_PROXIES:-}
+      # Strict-Transport-Security header value (e.g. max-age=31536000); empty
+      # = none. The TLS overlay defaults it on; behind your own HTTPS proxy
+      # set it here (OPERATIONS.md "HSTS" for a safe rollout).
+      NGINX_HSTS: ${STRICT_TRANSPORT_SECURITY:-}
+    # Loopback only: for a browser on this machine, or for a proxy on the
+    # host (OPERATIONS.md "Alternative: host nginx + certbot"). Public
+    # traffic goes through the TLS overlay, which removes this port.
+    # FRONTEND_BIND=0.0.0.0 would publish plain HTTP to the world — and
+    # Docker bypasses ufw.
     ports:
-      - "8080:80"
+      - "${FRONTEND_BIND:-127.0.0.1}:${FRONTEND_PORT:-8080}:8080"
     networks:
       - edge
+    # Unprivileged nginx (uid 101, port 8080; infra/nginx-main.conf): pid,
+    # temp files and the configuration rendered at start live in /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    pids_limit: 64
+    # 2 workers + the rate-limit zones (8 x 10 MB of shared memory) + request
+    # bodies spooled to the /tmp tmpfs (<= 8 MB each).
+    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
     restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
     depends_on:
       api:
         condition: service_healthy

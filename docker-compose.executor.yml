@@ -25,6 +25,10 @@
 # sandboxes it starts with a fixed, hardened configuration. Phase 3 moves this
 # to dedicated execution hosts.
 
+# The same log rotation as docker-compose.yml (anchors do not cross files).
+x-logging: &logging
+  driver: ${LOG_DRIVER:-local}
+
 services:
   executor:
     build:
@@ -132,6 +136,7 @@ services:
     pids_limit: 256
     mem_limit: ${EXECUTOR_MEM_LIMIT:-640m}
     restart: unless-stopped
+    logging: *logging
     networks:
       - executor_internal
     healthcheck:
@@ -171,6 +176,7 @@ services:
     pids_limit: 64
     mem_limit: 128m
     restart: unless-stopped
+    logging: *logging
     networks:
       - build      # where build sandboxes find it as `egress-proxy`
       - egress     # its own way to the internet (not internal)

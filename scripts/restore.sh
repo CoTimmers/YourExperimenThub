@@ -3,13 +3,15 @@
 # YEH_DIR (this repository by default): the PostgreSQL database and the media
 # volume. OPERATIONS.md "Restore" and "Disaster recovery" are the runbooks.
 #
-# Usage: scripts/restore.sh [--force] [--yes] [--no-safety-backup] [--no-start] <backup>
+# Usage: scripts/restore.sh [--force] [--yes] [--no-safety-backup] [--no-start] [--journal FILE] <backup>
 #   <backup>             a backup directory, a name in BACKUP_DIR, or `latest`
 #   --force              replace a target that already holds data (accounts,
 #                        videos, studies, media files); refused otherwise
 #   --yes                do not ask for confirmation (required without a terminal)
 #   --no-safety-backup   with --force: skip the backup of the data being replaced
 #   --no-start           leave the stack stopped after the restore
+#   --journal FILE       a deletion journal to replay besides the local one
+#                        (e.g. the copy fetched from off-site on a new server)
 #
 # What it does, in order (no data is changed before step 4):
 #   1. checks the backup: SHA256SUMS, format, and for an encrypted backup that
@@ -17,7 +19,8 @@
 #   2. starts the postgres service alone (creating the stack's volumes on a
 #      new host) and looks at the target; a target holding data is refused
 #      without --force;
-#   3. asks for confirmation;
+#   3. asks for confirmation, then copies the target database's deletion
+#      journal (if it can still be read) into the journal file;
 #   4. with --force, backs the current data up first (scripts/backup.sh --tag
 #      pre-restore, subject to the normal retention);
 #   5. stops every other service — api, frontend, recommender, executor, egress
@@ -30,8 +33,13 @@
 #   7. empties the media volume, extracts the archive, and checks every file
 #      against the backup's index and the restored database's references;
 #   8. runs `prisma migrate status` with the stack's own image: pending
-#      migrations (a backup older than the code) are applied by the migrate
-#      service at start; migrations the code does not know stop the restore;
+#      migrations (a backup older than the code) are applied (by the migrate
+#      service, before the journal replay); migrations the code does not know
+#      stop the restore;
+#   8b. replays the deletion journal ($DELETION_JOURNAL_FILE and --journal,
+#      OPERATIONS.md "The deletion journal"): accounts deleted after the backup
+#      was taken — which the backup brings back — are deleted again, each with
+#      its owner's choice, before anyone can reach the stack;
 #   9. executor environments: with the executor overlay, environments whose
 #      image is not on this host are marked failed so their researchers
 #      rebuild them (images are not in backups: they are rebuilt from the
@@ -39,8 +47,9 @@
 #  10. starts the stack and waits until it is healthy.
 #
 # Environment: YEH_DIR, BACKUP_DIR, BACKUP_AGE_IDENTITY, BACKUP_LOCK_WAIT_SECONDS
-# (default 600), RESTORE_WAIT_TIMEOUT_SECONDS (default 900), and the
-# backup.sh variables for the safety backup.
+# (default 600), RESTORE_WAIT_TIMEOUT_SECONDS (default 900), DELETION_JOURNAL_FILE
+# (default $BACKUP_DIR/deletion-journal.tsv), and the backup.sh variables for
+# the safety backup.
 #
 # Exit status: 0 restored; 1 failed (the stack is left stopped when the data
 # was already being replaced); 2 usage; 3 prerequisite missing (Docker, the
@@ -55,7 +64,7 @@ YEH_SCRIPT_NAME=restore
 source "$(dirname "${BASH_SOURCE[0]}")/backup-lib.sh"
 
 usage() {
-  sed -n '6,12p' "${BASH_SOURCE[0]}" | sed 's/^# //'
+  sed -n '6,14p' "${BASH_SOURCE[0]}" | sed 's/^# //'
 }
 
 force=false
@@ -63,9 +72,15 @@ assume_yes=false
 safety_backup=true
 start_stack=true
 backup_arg=""
+journal_arg=""
 while (($# > 0)); do
   case "$1" in
     --force) force=true; shift ;;
+    --journal)
+      [[ $# -ge 2 && -n $2 ]] || { usage >&2; exit "$EXIT_USAGE"; }
+      journal_arg=$2
+      shift 2
+      ;;
     --yes) assume_yes=true; shift ;;
     --no-safety-backup) safety_backup=false; shift ;;
     --no-start) start_stack=false; shift ;;
@@ -81,8 +96,9 @@ done
 [[ -n $backup_arg ]] || { usage >&2; exit "$EXIT_USAGE"; }
 
 require_docker
-require_cmd sha256sum
+require_cmd sha256sum flock
 [[ -f $YEH_DIR/docker-compose.yml ]] || die "$EXIT_USAGE" "YEH_DIR=$YEH_DIR has no docker-compose.yml"
+[[ -z $journal_arg || -r $journal_arg ]] || die "$EXIT_PREREQUISITE" "the deletion journal $journal_arg cannot be read"
 ensure_backup_dir
 yeh_lock "${BACKUP_LOCK_WAIT_SECONDS:-600}"
 
@@ -159,6 +175,15 @@ if [[ $assume_yes != true ]]; then
   [[ $answer == "$project" ]] || die "$EXIT_USAGE" "not confirmed; nothing was changed"
 fi
 
+# --- 3b. The live deletion journal ------------------------------------------------------
+# Deletions since the last copy (timer, backup) are in the database about to
+# be replaced: copy them first. A database too damaged to read (often why one
+# restores) leaves the last copy, which is at most ~15 minutes old.
+if ((target_rows > 0)); then
+  journal_save_from_db "$pg" "$YEH_DB_NAME" \
+    || warn "the deletion journal of the database being replaced could not be read; the last copy in $DELETION_JOURNAL_FILE is used"
+fi
+
 # --- 4. Safety backup ------------------------------------------------------------------------
 if [[ $target_has_data == true && $safety_backup == true ]]; then
   log "safety backup of the data being replaced"
@@ -218,14 +243,42 @@ if grep -q 'not found locally' <<<"$status_output"; then
 elif grep -q 'Database schema is up to date' <<<"$status_output"; then
   log "migrations: the database matches the code's migration history"
 elif grep -qi 'not yet been applied' <<<"$status_output"; then
-  log "migrations: the code has migrations the backup predates; the migrate service applies them at start:"
+  log "migrations: the code has migrations the backup predates; applying them now:"
   grep -A20 -i 'not yet been applied' <<<"$status_output" | sed 's/^/  /' >&2 || true
+  dc run --rm --no-deps -T migrate >&2 || die "$EXIT_FAILURE" "applying the migrations failed; the stack stays stopped"
 else
   printf '%s\n' "$status_output" >&2
   if grep -qi 'no such image\|unable to find image\|pull access denied' <<<"$status_output"; then
     die "$EXIT_PREREQUISITE" "the stack's images are missing: run docker compose build, then restore again"
   fi
   die "$EXIT_FAILURE" "prisma migrate status failed (exit $status_rc)"
+fi
+
+# --- 8b. Deletion journal ------------------------------------------------------------------------------
+# The backup holds accounts deleted after it was taken. Replay every journal
+# entry whose account the restored database has — before the stack starts,
+# so nobody signs in to them or sees their study data meanwhile — through
+# the API image's own deletion code (with the media volume mounted: uploads
+# go too).
+journal_inputs=()
+[[ -s $DELETION_JOURNAL_FILE ]] && journal_inputs+=("$DELETION_JOURNAL_FILE")
+[[ -n $journal_arg ]] && journal_inputs+=("$journal_arg")
+if ((${#journal_inputs[@]} == 0)); then
+  warn "no deletion journal ($DELETION_JOURNAL_FILE is missing, no --journal): accounts deleted after $created_at are back — fetch deletion-journal.tsv from your off-site copy and run the restore again with --journal, or follow OPERATIONS.md \"After a restore\""
+else
+  log "deletion journal: replaying ${journal_inputs[*]} (entries after $created_at were made after the backup)"
+  replay_rc=0
+  replay_output="$(cat "${journal_inputs[@]}" \
+    | dc run --rm --no-deps -T api node dist/cli/deletion-journal.js replay --since "$created_at" 2>"$work/replay.log")" || replay_rc=$?
+  while IFS= read -r line; do [[ -z $line ]] || log "  $line"; done <<<"$replay_output"
+  case "$replay_rc" in
+    0) ;;
+    3) warn "some accounts of the journal are locked out but not purged yet; the API's deletion supervisor finishes them after the start (check: docker compose logs api | grep 'account deleted')" ;;
+    *)
+      tail -n 20 "$work/replay.log" >&2 || true
+      die "$EXIT_FAILURE" "replaying the deletion journal failed (exit $replay_rc); the stack stays stopped. Fix the cause, then: cat ${journal_inputs[*]} | docker compose run --rm --no-deps -T api node dist/cli/deletion-journal.js replay; docker compose up -d"
+      ;;
+  esac
 fi
 
 # --- 9. Executor environment images -------------------------------------------------------------------
@@ -262,4 +315,4 @@ if [[ $start_stack == true ]]; then
 else
   log "--no-start: the stack stays stopped (docker compose up -d starts it; the migrate service runs first)"
 fi
-log "restored $(basename "$backup") (taken $created_at). Everything written after that time is gone, account and data deletions included: OPERATIONS.md \"After a restore\""
+log "restored $(basename "$backup") (taken $created_at). Everything written after that time is gone — account deletions excepted, replayed from the deletion journal: OPERATIONS.md \"After a restore\""

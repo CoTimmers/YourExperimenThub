@@ -20,6 +20,12 @@
 # is missing locally: a new, empty server after a disaster deletes nothing
 # recent. Unencrypted backups are refused (set BACKUP_AGE_RECIPIENTS) unless
 # BACKUP_OFFSITE_ALLOW_PLAINTEXT=true.
+#
+# Also the off-site hook of scripts/deletion-journal.sh
+# (DELETION_JOURNAL_OFFSITE_CMD): given a FILE (the deletion journal) instead
+# of a backup directory, it replaces <remote>/<file name> with it and checks
+# the copy. The journal holds no personal data (time, random account id,
+# account type, choice), so it is copied as is.
 
 set -euo pipefail
 
@@ -27,6 +33,14 @@ src="${1:-${BACKUP_PATH:?BACKUP_PATH is not set: this hook is run by scripts/bac
 remote="${BACKUP_OFFSITE_REMOTE:?set BACKUP_OFFSITE_REMOTE, e.g. offsite:yourexperimenthub-backups}"
 remote="${remote%/}"
 name="$(basename "$src")"
+
+if [[ -f $src ]]; then
+  command -v rclone >/dev/null 2>&1 || { echo "offsite-rclone: rclone is not installed" >&2; exit 1; }
+  rclone copyto "$src" "$remote/$name"
+  rclone cat "$remote/$name" | cmp -s - "$src" || { echo "offsite-rclone: the remote copy of $name differs" >&2; exit 1; }
+  echo "offsite-rclone: copied $name to $remote"
+  exit 0
+fi
 keep_days="${BACKUP_OFFSITE_KEEP_DAYS:-${BACKUP_RETENTION_DAYS:-28}}"
 [[ $keep_days =~ ^[0-9]+$ ]] || { echo "offsite-rclone: BACKUP_OFFSITE_KEEP_DAYS must be a number of days" >&2; exit 2; }
 command -v rclone >/dev/null 2>&1 || { echo "offsite-rclone: rclone is not installed" >&2; exit 1; }

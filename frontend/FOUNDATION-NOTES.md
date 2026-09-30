@@ -79,7 +79,7 @@ Lists return `Page<T> = { items: T[]; nextCursor: string | null }` — pass
 
 ```ts
 // Server capabilities (public; lib/usePlatformCapabilities.ts caches it per page load)
-getPlatformCapabilities(options?): Promise<PlatformCapabilities>  // { videoUploads, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays } }
+getPlatformCapabilities(options?): Promise<PlatformCapabilities>  // { videoUploads, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays } }
 
 // Account (lib/accountContract.ts)
 updateAccount({ contactAgain }): Promise<User>                  // participants; a withdrawal reaches every joined study

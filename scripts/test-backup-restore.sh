@@ -8,11 +8,13 @@
 #   1. builds and starts the stack; scripts/backup-test-data.mjs creates
 #      accounts, an uploaded video, comments, a study with a participant,
 #      interactions and questionnaire answers;
-#   2. backup (unencrypted, zstd) → backup-verify; data changed after it;
-#      a restore without --force is refused;
+#   2. backup (unencrypted, zstd) → backup-verify; data changed after it,
+#      including an account deletion, copied out by scripts/deletion-journal.sh
+#      (and its off-site hook); a restore without --force is refused;
 #   3. disaster: `docker compose down -v` (database and media volumes gone),
 #      restore → the API shows the backed-up data again, media byte for byte,
-#      and none of the later changes;
+#      and none of the later changes — the account deleted after the backup
+#      is deleted again by the journal replay (with its study data);
 #   4. with `age` installed: an encrypted (gzip) backup; verification without
 #      the key fails (exit 3), --integrity-only passes, with the key passes
 #      (without age this part is skipped, and says so); then restore --force
@@ -104,7 +106,7 @@ services:
   frontend:
     image: ${images[1]}
     ports: !override
-      - "127.0.0.1:$port:80"
+      - "127.0.0.1:$port:8080"
   recommender:
     image: ${images[2]}
 EOF
@@ -164,6 +166,28 @@ pass "stack healthy"
 
 latest_backup() { find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'yeh-*' | LC_ALL=C sort | tail -n 1; }
 manifest() { sed -n "s/^$2=//p" "$1/manifest.txt"; }
+sql() { dc exec -T postgres psql -X -q -A -t -U yeh -d yourexperimenthub -c "$1"; }
+# Runs a script, keeping its output in $1 too, and checks its exit status.
+expect_status_logged() {
+  local expected=$1 description=$2 log_file=$3 status
+  shift 3
+  set +e
+  "$@" 2>&1 | tee "$log_file"
+  status=${PIPESTATUS[0]}
+  set -e
+  ((status == expected)) || fail "$description: exit $status, expected $expected"
+  pass "$description (exit $status)"
+}
+# The account deleted after the first backup: gone from the database, and
+# its deletion recorded in the restored database's journal.
+check_leaver_deleted() {
+  local leaver
+  leaver="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).leaver.id)' "$work/state.json")"
+  [[ "$(sql "SELECT count(*) FROM \"User\" WHERE id = '$leaver'")" == 0 ]] || fail "the account deleted after the backup is back ($1)"
+  [[ "$(sql "SELECT count(*) FROM \"AccountDeletionJournal\" WHERE \"accountId\" = '$leaver' AND choice = 'withdraw'")" == 1 ]] \
+    || fail "the restored database's journal lacks the replayed deletion ($1)"
+  pass "the account deleted after the backup stays deleted ($1)"
+}
 
 say "seed data through the API"
 node "$scripts/backup-test-data.mjs" seed "$base_url" "$work/state.json" || fail "seeding failed"
@@ -175,20 +199,38 @@ plain="$(latest_backup)"
 [[ "$(stat -c %a "$BACKUP_DIR")" == 700 && "$(stat -c %a "$plain")" == 700 ]] || fail "backup directories must be 0700"
 [[ -z "$(find "$plain" -type f ! -perm 600)" ]] || fail "backup files must be 0600: $(find "$plain" -type f ! -perm 600)"
 (cd "$plain" && sha256sum --quiet -c SHA256SUMS) || fail "SHA256SUMS does not match"
-[[ "$(manifest "$plain" count.User)" == 2 && "$(manifest "$plain" count.Video)" == 1 && "$(manifest "$plain" media_files)" == 2 ]] \
+[[ "$(manifest "$plain" count.User)" == 3 && "$(manifest "$plain" count.Video)" == 1 && "$(manifest "$plain" media_files)" == 2 ]] \
   || fail "manifest counts: User=$(manifest "$plain" count.User) Video=$(manifest "$plain" count.Video) media_files=$(manifest "$plain" media_files)"
 [[ -n "$(manifest "$plain" migration_latest)" && -n "$(manifest "$plain" git_commit)" ]] || fail "manifest lacks the migration or the commit"
 pass "manifest: $(manifest "$plain" migration_latest), $(manifest "$plain" media_files) media files, permissions 0700/0600"
 expect_status 0 "backup-verify.sh (latest)" bash "$scripts/backup-verify.sh"
 
-say "changes after the backup; a restore onto data needs --force"
+say "changes after the backup (an account deletion among them); a restore onto data needs --force"
 node "$scripts/backup-test-data.mjs" mutate "$base_url" "$work/state.json" || fail "post-backup changes failed"
+leaver="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).leaver.id)' "$work/state.json")"
+[[ "$(sql "SELECT count(*) FROM \"User\" WHERE id = '$leaver'")" == 0 ]] || fail "the account deletion did not complete"
+# What yeh-deletion-journal.timer does every 15 minutes, with an off-site hook.
+mkdir -m 700 "$work/journal-offsite"
+# shellcheck disable=SC2016 # $1 and $JOURNAL_OFFSITE are expanded by the hook's sh -c
+expect_status 0 "deletion-journal.sh export (with an off-site hook)" \
+  env JOURNAL_OFFSITE="$work/journal-offsite" DELETION_JOURNAL_OFFSITE_CMD='cp "$1" "$JOURNAL_OFFSITE/"' bash "$scripts/deletion-journal.sh" export
+journal="$BACKUP_DIR/deletion-journal.tsv"
+grep -q "^# yeh-deletion-journal/1" "$journal" || fail "the journal file has no format header"
+grep -qE "^[0-9T:.Z-]+"$'\t'"$leaver"$'\t'"participant"$'\t'"withdraw\$" "$journal" || fail "the journal file lacks the deletion: $(cat "$journal")"
+[[ "$(stat -c %a "$journal")" == 600 ]] || fail "the journal file must be 0600"
+cmp -s "$journal" "$work/journal-offsite/deletion-journal.tsv" || fail "the off-site copy of the journal differs"
+! grep -qF "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).leaver.email)' "$work/state.json")" "$journal" \
+  || fail "the journal holds an email address"
+pass "journal: the deletion is in $(basename "$journal") (0600, no personal data) and its off-site copy"
 expect_status 4 "restore.sh without --force onto a stack that holds data" bash "$scripts/restore.sh" --yes "$(basename "$plain")"
 
 say "disaster: volumes deleted, restore from the backup"
 dc down -v --timeout 20
 [[ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")" ]] || fail "volumes still exist"
-expect_status 0 "restore.sh --yes latest onto an empty host" bash "$scripts/restore.sh" --yes latest
+expect_status_logged 0 "restore.sh --yes latest onto an empty host" "$work/restore-1.log" bash "$scripts/restore.sh" --yes latest
+grep -q "deleted again: account $leaver (participant, withdraw" "$work/restore-1.log" || fail "the restore did not report the replayed deletion"
+grep -q "1 account(s) deleted again" "$work/restore-1.log" || fail "the restore's journal summary is missing"
+check_leaver_deleted "disaster restore"
 node "$scripts/backup-test-data.mjs" verify "$base_url" "$work/state.json" || fail "restored data differs"
 pass "restored data identical through the API"
 
@@ -219,7 +261,9 @@ fi
 say "restore --force over the running stack (two api replicas)"
 node "$scripts/backup-test-data.mjs" mutate "$base_url" "$work/state.json" || fail "post-backup changes failed"
 dc up -d --wait --wait-timeout 300 --scale api=2 >/dev/null 2>&1 || fail "scaling the api failed"
-expect_status 0 "restore.sh --force $(basename "$target")" env "${restore_env[@]}" bash "$scripts/restore.sh" --yes --force "$(basename "$target")"
+expect_status_logged 0 "restore.sh --force $(basename "$target")" "$work/restore-2.log" env "${restore_env[@]}" bash "$scripts/restore.sh" --yes --force "$(basename "$target")"
+grep -q "deletion journal: .* entr" "$work/restore-2.log" || fail "the forced restore did not replay the journal"
+check_leaver_deleted "forced restore"
 safety="$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'yeh-*-pre-restore' | head -n 1)"
 [[ -n $safety && "$(manifest "$safety" encryption)" == "$expected_safety" ]] || fail "no pre-restore safety backup (encryption $expected_safety)"
 pass "safety backup $(basename "$safety") (encryption $expected_safety)"
