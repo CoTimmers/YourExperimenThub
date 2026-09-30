@@ -66,6 +66,6 @@ cat >&2 <<'EOF'
 
 Applying migrations failed (Prisma output above). If the development database
 drifted from backend/prisma/migrations, reset it (deletes its data):
-  cd backend && npx prisma migrate reset
+  cd backend && npx --no-install prisma migrate reset
 EOF
 exit 1

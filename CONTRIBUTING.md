@@ -310,7 +310,8 @@ PostgreSQL, never on the development database: the vitest global setup
 PostgreSQL 13+ server and a role with `CREATEDB`; the URL's database is only
 used to create and drop databases), otherwise it starts — and leaves running for
 the next run — the disposable `yeh-test-postgres` container on
-`127.0.0.1:55433` (tmpfs storage; `docker rm -f yeh-test-postgres` removes it).
+`127.0.0.1:55433` (tmpfs storage; `docker rm -f yeh-test-postgres` removes it —
+do that after the postgres pin changes: an existing container keeps its image).
 It migrates one template database per run, every test file gets its own clone
 (`CREATE DATABASE … TEMPLATE`), so files run in parallel without sharing rows,
 and all of the run's databases are dropped at the end. Use
@@ -324,7 +325,8 @@ and all of the run's databases are dropped at the end. Use
 pull requests, on demand (**Run workflow**) and every Monday on `main`
 (then only `lint`, `audit` and `images`: new advisories surface without a
 push). A newer push cancels the running check of the same branch or pull
-request; every commit of `main` is checked to the end. The workflow's token
+request; every commit pushed to `main` gets its own run, which nothing
+cancels or supersedes. The workflow's token
 is read-only (`permissions: contents: read`), checkouts keep no credentials,
 and no secret is used: the stacks run with throwaway values generated per
 run.
@@ -336,11 +338,11 @@ run.
 | `frontend` | lint, tests, build | — | ~3 min | `./scripts/check.sh` |
 | `recommender` | tests, including the sandbox-surface snapshot on Python 3.12 | — | ~1 min | `./scripts/check.sh` |
 | `executor-unit` | sandbox agent / SDK / build script, executor (fake docker), egress proxy | — | ~2 min | `./scripts/check.sh` |
-| `executor-integration` | real sandboxes and an environment build under gVisor (`runsc`; runc with a warning if gVisor cannot be installed) | — | ~10–15 min | `EXECUTOR_INTEGRATION=1 ./scripts/check.sh` |
+| `executor-integration` | real sandboxes and an environment build under gVisor (`runsc`). If gVisor cannot be installed, the job fails — except on a pull request, which falls back to runc and says so in its job summary | — | ~10–15 min | `EXECUTOR_INTEGRATION=1 ./scripts/check.sh` |
 | `audit` | npm audit (production dependencies: HIGH/CRITICAL block; development ones are reported), pip-audit of the hash-locked Python files, gitleaks over the whole git history | — | ~2 min | `scripts/security-scan.sh deps`, `… secrets` |
 | `images` | every image built from its pinned base, plus postgres and caddy, scanned with Trivy (a HIGH/CRITICAL vulnerability with a fix fails); CycloneDX SBOMs | `lint` | ~10 min | `scripts/security-scan.sh images IMAGE…` |
 | `backup-restore` | `scripts/test-backup-restore.sh` with `age` installed (encrypted backups included) | `lint`, `backend`, `frontend`, `recommender` | ~8 min | `scripts/test-backup-restore.sh` |
-| `e2e` | the production topology — base stack + executor overlay (gVisor) + TLS overlay (Caddy's internal CA, reached by name over HTTPS): HTTP→HTTPS redirect and security headers, then the smoke, research-algorithm and Python-project journeys | `lint`, `backend`, `frontend`, `recommender`, `executor-unit` | ~20 min | [OPERATIONS.md](OPERATIONS.md#testing-the-tls-setup-locally) + `scripts/e2e-*.mjs` |
+| `e2e` | the production topology — base stack + executor overlay (gVisor, with the same rule as `executor-integration`) + TLS overlay (Caddy's internal CA, reached by name over HTTPS): HTTP→HTTPS redirect and security headers, then the smoke, research-algorithm and Python-project journeys | `lint`, `backend`, `frontend`, `recommender`, `executor-unit` | ~20 min | [OPERATIONS.md](OPERATIONS.md#testing-the-tls-setup-locally) + `scripts/e2e-*.mjs` |
 
 The times are estimates for GitHub's standard `ubuntu-24.04` runners; the
 critical path (`backend` → `e2e`) is about 25 minutes. One push costs
@@ -358,20 +360,36 @@ state and every service's log, 14 days — throwaway stacks, no real data).
 
 ## Dependencies and pins
 
-Everything that CI or a deployment downloads is pinned to exact content, and
-updates arrive as reviewed pull requests:
+What CI and a deployment download is pinned to exact content — except what
+the list below the table names — and updates arrive as reviewed pull
+requests:
 
 | What | Pinned as | Updated by |
 |---|---|---|
 | GitHub Actions | full commit SHA + `# vX.Y.Z` comment | Dependabot (`github-actions`, one grouped PR) |
-| Base images (every `Dockerfile` `FROM`) | `name:tag@sha256:<index digest>` | Dependabot (`docker`, one PR for all Dockerfiles) |
+| Base images (every `Dockerfile` `FROM`) | `name:tag@sha256:<index digest>` | Dependabot (`docker`, one PR per image across all Dockerfiles: `group-by: dependency-name`) |
 | Compose images (postgres, caddy) | same | Dependabot (`docker-compose`); postgres and caddy majors never automatically |
 | npm packages | `package-lock.json`; installed with `npm ci` only | Dependabot (`npm`, grouped: production / development minor+patch; Prisma CLI and client together; majors one by one) |
 | numpy (recommender) | `recommender/requirements.txt`, every published file hash-listed | `scripts/pin-recommender-requirements.sh <version>` + the sandbox-surface review ([recommender/README.md](recommender/README.md#supply-chain-and-surface-drift)) |
 | Sandbox scientific stack | `sandbox/requirements.lock` (closure resolved inside the pinned image, hash-listed) | `scripts/pin-sandbox-requirements.sh` after editing `sandbox/requirements.in` |
 | pip-audit (CI) | `security/pip-audit/requirements.txt` (pip-compile, hashes) | Dependabot (`pip`) |
-| CI tools: ShellCheck, actionlint, gitleaks, Trivy | version + SHA-256 in `scripts/ci-tools.sh` | by hand (the script's header says how) |
-| Runner image | `ubuntu-24.04` in `ci.yml` | by hand |
+| CI tools: ShellCheck, actionlint, gitleaks, Trivy | version + SHA-256 in `scripts/ci-tools.sh` (the script refuses a mismatch) | by hand (the script's header says how) |
+| Node and Python on the runners | exact versions — `.nvmrc`, `PYTHON_VERSION` in `ci.yml` — the releases of the images' `node` and `python` bases | by hand, with the base image (Dependabot does not see them) |
+| Runner image | the label `ubuntu-24.04` in `ci.yml` (GitHub updates the image behind it) | by hand |
+
+Not pinned to exact content:
+
+- the Alpine packages the API image installs when it is built
+  (`apk add ffmpeg openssl` in `backend/Dockerfile`): Alpine removes a
+  superseded version from its repository, so a version pin would break the
+  build at the next security fix. An image built later than CI's scan can
+  contain newer versions of them than the scanned one;
+- the engine binaries the locked Prisma packages download during `npm ci`
+  (for their exact version);
+- on the runners: the apt packages (`age`; gVisor's `runsc` from its
+  repository, whose signing key `scripts/install-gvisor.sh` checks against
+  the published fingerprint) and Trivy's vulnerability database, which is
+  always the latest on purpose.
 
 The executor and the egress proxy use the Python standard library only
 (nothing is installed in their images); the API image keeps no package
@@ -381,12 +399,29 @@ sandbox closure inside the image's interpreter, and a numpy change needs the
 surface review — the weekly pip-audit tells you when one of them needs a new
 version.
 
-`scripts/check-pins.py` (part of `lint`) fails when an action is not pinned
-by SHA, an image by digest, when one image is pinned to two different
-references (python, used by four Dockerfiles, must move in one change), when
-a Dockerfile or workflow runs `npm install` or `pip install` without
-`--require-hashes`, or when a new `Dockerfile`, `package-lock.json` or
-Compose file sits in a directory `.github/dependabot.yml` does not cover. The
+`scripts/check-pins.py` (part of `lint`; tests in
+`scripts/test_policy_checks.py`) fails when:
+
+- an action is not pinned by commit SHA with a `# vX.Y.Z` comment;
+- an image is not pinned as `name:tag@sha256:<digest>` — in Dockerfiles
+  (`Dockerfile`, `Dockerfile.*`, `*.Dockerfile`, `Containerfile`…): `FROM`,
+  `COPY --from=` and `RUN --mount=…,from=`, where a bare name must be an
+  earlier stage or a named build context declared in a Compose file
+  (`additional_contexts`) or a `--build-context` flag; in Compose files
+  (`compose*.yml`, `docker-compose*.yml`, `.yaml`): every `image:` except
+  the image of a service built from this repository; in workflows:
+  `container:` and `services:` images and `docker://` actions;
+- one image is pinned to two different references (python, used by four
+  Dockerfiles, must move in one change);
+- a Dockerfile `ADD`s a URL without `--checksum=`;
+- a Dockerfile, workflow or shell script runs `npm install`, `npx` /
+  `npm exec` without `--no-install`, or `pip install` without
+  `--require-hashes`;
+- a Dockerfile, `package-lock.json` or Compose file sits in a directory
+  `.github/dependabot.yml` does not cover.
+
+It does not look at `docker run` / `docker pull` in scripts, at OS packages,
+or at `scripts/ci-tools.sh` (which checks its own SHA-256 values). The
 PostgreSQL image is pinned in one place, `docker-compose.yml`: the backend
 test harness, `db:check` and `docker-compose.dev.yml` follow it.
 
@@ -435,8 +470,13 @@ reports advisories published since the last push. For each finding:
    `security/audit-exceptions.json` (npm, pip) or `security/trivyignore.yaml`
    (images) — the advisory id, the package (or the binary's path in the
    image), *why* it is acceptable and what would change that, and an expiry
-   at most 90 days ahead. Expired entries fail CI again; unused npm/pip
-   entries are reported so they get removed. Current exceptions (reviewed
+   at most 90 days ahead. In `trivyignore.yaml` scope every entry with
+   `paths` (the binary in the image) or `purls` (the distribution package at
+   its exact version, from the finding's PURL in Trivy's JSON report), or it
+   silences the finding in every image. `scripts/check-exceptions.py` (part
+   of `lint`) rejects an entry without a reason, an expiry or (Trivy) a
+   scope, or with an expiry more than 90 days ahead. Expired entries fail CI
+   again; unused npm/pip entries are reported so they get removed. Current exceptions (reviewed
    2026-09-30): Caddy 2.11.4's Go toolchain and modules (no fixed release
    yet; expires 2026-10-31), OpenSSL QUIC/DTLS CVEs in the Debian-based
    Python images (fixed in Debian on 2026-09-29, waiting for the rebuilt image;
@@ -448,8 +488,9 @@ reports advisories published since the last push. For each finding:
    Only a value that is provably not a credential (a test marker) goes into
    `security/gitleaks.toml`, scoped to its file and exact value.
 
-Lower npm severities and development-only advisories appear as warnings in
-the job summary; Dependabot proposes their fixes.
+Lower npm severities and development-only advisories are warnings, not
+failures: annotations, also listed on the `audit` job's summary page (the
+Monday run included). Dependabot proposes their fixes.
 
 ## Local files and secrets
 

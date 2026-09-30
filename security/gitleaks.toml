@@ -5,7 +5,9 @@
 # that reached the history is never allowlisted: revoke/rotate it first, then
 # rewrite the history or accept it as burnt (SECURITY.md). Scope every entry
 # to a file AND the exact value (condition = "AND"), never a whole file or a
-# whole rule.
+# whole rule, and match the value against the finding itself
+# (regexTarget = "match"), not its whole line: another secret on the same
+# line is still reported.
 
 [extend]
 useDefault = true
@@ -14,5 +16,12 @@ useDefault = true
 description = "Test fixture, not a credential: a marker the Python-project tests search for to prove participants never receive the project's files"
 condition = "AND"
 paths = ['''^backend/test/research-projects\.test\.ts$''']
-regexTarget = "line"
+regexTarget = "match"
 regexes = ['''SECRET_MARKER = "proj-secret-91af"''']
+
+[[allowlists]]
+description = "Test fixture, not a credential: a trace value the account-deletion test plants, then proves is gone from the database dump"
+condition = "AND"
+paths = ['''^backend/test/account-deletion\.test\.ts$''']
+regexTarget = "match"
+regexes = ['''questionnaire-secret-1''']

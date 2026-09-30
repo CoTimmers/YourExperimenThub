@@ -39,13 +39,23 @@ the latest release will be supported.
 
 **Supply chain** ([CONTRIBUTING.md](CONTRIBUTING.md#dependencies-and-pins))
 
-- Every GitHub Action is pinned to a commit SHA, every container image
-  (Dockerfile bases, Compose services) to a digest, every tool CI downloads
-  to a SHA-256; `scripts/check-pins.py` fails CI otherwise.
+- Every GitHub Action is pinned to a commit SHA and every container image
+  (Dockerfile bases and `COPY --from` images, Compose services, workflow
+  containers) to a digest; `scripts/check-pins.py` fails CI otherwise, and
+  also on a Dockerfile `ADD` of a URL without a checksum and on an install
+  that bypasses a lockfile (exactly what it checks:
+  [CONTRIBUTING.md](CONTRIBUTING.md#dependencies-and-pins)). The linters and
+  scanners CI downloads are pinned by SHA-256 in `scripts/ci-tools.sh`,
+  which refuses a mismatch.
 - Dependencies install only from lockfiles: `npm ci`, and
   `pip install --require-hashes` from files that list the hash of every file
   of each pinned release. The executor and the egress proxy use the Python
   standard library only; the API image keeps no package manager at run time.
+- Not pinned to exact content: the Alpine packages the API image installs
+  when it is built (ffmpeg, openssl), the engine binaries the locked Prisma
+  packages download, the runner's Node and Python (exact versions, not
+  hashes), its apt packages (age, gVisor) and Trivy's vulnerability database
+  (always the latest, on purpose).
 - Dependabot proposes updates weekly, grouped, after a few days' cooldown
   (a compromised release is usually withdrawn within days); Dependabot
   security updates, once enabled in the repository settings (below), are
@@ -57,7 +67,9 @@ the latest release will be supported.
   and `pip-audit` (any known vulnerability in the hash-locked Python files
   fails CI);
 - Trivy on every image the stack runs (a HIGH/CRITICAL vulnerability that
-  has a fix fails CI), with reviewed, expiring exceptions in `security/`;
+  has a fix fails CI), with reviewed exceptions in `security/` — each one
+  justified, scoped to the binary or package it concerns and expiring
+  within 90 days (`scripts/check-exceptions.py` enforces it);
 - gitleaks over the whole git history;
 - CycloneDX SBOMs of every image and of the lockfiles, published with every
   CI run; the scans also run every Monday on `main`.

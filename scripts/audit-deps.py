@@ -14,6 +14,11 @@ Blocking (exit 1):
 Reported, not blocking (warnings): lower npm severities, advisories that only
 affect development dependencies (build and test tooling, never shipped —
 Dependabot proposes their fixes), exceptions that no longer match anything.
+On GitHub Actions, errors and warnings are also written to the job summary.
+
+pip-audit runs once per lock file (it refuses a package pinned at two
+versions in one run, and numpy is pinned separately by the recommender and
+the sandbox); a run that fails, or that audits no package, is an error.
 
 A finding is fixed by upgrading (lockfile update, Dependabot PR, or
 regenerating a hash lock); when no fix exists yet, or the vulnerable code is
@@ -135,32 +140,65 @@ def audit_npm(exceptions: list[dict]) -> None:
         print(f"npm audit {project}/: {len(production)} advisory(ies) in production dependencies, {len(everything) - len(production)} in development-only ones")
 
 
+def pip_audit(lock: str) -> list[dict] | None:
+    """The audited dependencies of one lock file, or None after reporting an error."""
+    command = ["pip-audit", "--strict", "--disable-pip", "--require-hashes", "--progress-spinner", "off",
+               "--format", "json", "--requirement", str(ROOT / lock)]
+    result = subprocess.run(command, capture_output=True, text=True)
+    try:
+        report = json.loads(result.stdout) if result.stdout.strip() else None
+    except json.JSONDecodeError:
+        report = None
+    dependencies = report.get("dependencies") if isinstance(report, dict) else None
+    found = any(dependency.get("vulns") for dependency in dependencies or [])
+    # pip-audit exits 1 both when it finds vulnerabilities (listed in the
+    # report) and when it fails: a non-zero exit without a finding is a failure.
+    if not isinstance(dependencies, list) or (result.returncode != 0 and not found):
+        detail = (result.stderr or result.stdout).strip()[-800:] or "no report"
+        annotate("error", f"pip-audit failed on {lock} (exit {result.returncode}): {detail}")
+        return None
+    if not dependencies:
+        annotate("error", f"pip-audit audited no package in {lock}: an empty report is not a pass")
+        return None
+    return dependencies
+
+
 def audit_pip(exceptions: list[dict]) -> None:
     if not shutil.which("pip-audit"):
         annotate("error", "pip-audit is not on PATH (pip install --require-hashes -r security/pip-audit/requirements.txt)")
         return
-    command = ["pip-audit", "--strict", "--disable-pip", "--require-hashes", "--progress-spinner", "off", "--format", "json"]
+    counts = []
     for lock in PIP_LOCKS:
-        command += ["--requirement", str(ROOT / lock)]
-    result = subprocess.run(command, capture_output=True, text=True)
-    try:
-        report = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        annotate("error", f"pip-audit failed: {(result.stderr or result.stdout).strip()[-800:]}")
+        dependencies = pip_audit(lock)
+        if dependencies is None:
+            continue
+        counts.append(f"{len(dependencies)} in {lock}")
+        for dependency in dependencies:
+            if dependency.get("skip_reason"):
+                annotate("error", f"pip-audit could not audit {dependency['name']} ({lock}): {dependency['skip_reason']}")
+            for vuln in dependency.get("vulns", []):
+                ids = {vuln["id"], *vuln.get("aliases", [])}
+                fixes = ", ".join(vuln.get("fix_versions", [])) or "none yet"
+                label = f"{lock}: {dependency['name']}=={dependency['version']} — {vuln['id']} (aliases: {', '.join(vuln.get('aliases', [])) or '-'}; fixed in: {fixes})"
+                if excepted(exceptions, "pip", ids, dependency["name"]):
+                    annotate("warning", f"pip, accepted exception: {label}")
+                else:
+                    annotate("error", f"pip: {label} — regenerate the lock with a fixed version")
+    print(f"pip-audit: pinned packages audited: {'; '.join(counts) or 'none'}")
+
+
+def write_job_summary() -> None:
+    """Errors and warnings on the run's summary page (annotations alone are easy to miss)."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
         return
-    dependencies = report.get("dependencies", [])
-    for dependency in dependencies:
-        if dependency.get("skip_reason"):
-            annotate("error", f"pip-audit could not audit {dependency['name']}: {dependency['skip_reason']}")
-        for vuln in dependency.get("vulns", []):
-            ids = {vuln["id"], *vuln.get("aliases", [])}
-            fixes = ", ".join(vuln.get("fix_versions", [])) or "none yet"
-            label = f"{dependency['name']}=={dependency['version']} — {vuln['id']} (aliases: {', '.join(vuln.get('aliases', [])) or '-'}; fixed in: {fixes})"
-            if excepted(exceptions, "pip", ids, dependency["name"]):
-                annotate("warning", f"pip, accepted exception: {label}")
-            else:
-                annotate("error", f"pip: {label} — regenerate the lock with a fixed version")
-    print(f"pip-audit: {len(dependencies)} pinned packages in {', '.join(PIP_LOCKS)}")
+    verdict = "FAILED" if errors else "passed"
+    lines = ["## Dependency audit", "", f"**{verdict}**: {len(errors)} blocking finding(s), {len(warnings)} warning(s)."]
+    for title, items in (("Blocking", errors), ("Warnings (not blocking)", warnings)):
+        if items:
+            lines += ["", f"### {title}", ""] + [f"- {item.replace('<', '&lt;')}" for item in items]
+    with open(path, "a", encoding="utf-8") as summary:
+        summary.write("\n".join(lines) + "\n")
 
 
 def main() -> int:
@@ -171,6 +209,7 @@ def main() -> int:
     for entry in exceptions:
         if entry.get("_used") is False and not entry.get("_expired"):
             annotate("warning", f"exception {entry['id']} ({entry['package']}) matches no current finding: remove it")
+    write_job_summary()
     if errors:
         print(f"\nDependency audit FAILED: {len(errors)} blocking finding(s), {len(warnings)} warning(s).", file=sys.stderr)
         return 1

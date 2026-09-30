@@ -515,14 +515,18 @@ keeps everything forever.
 ## Updating a deployment
 
 Updates are commits of this repository: code, migrations and — since every
-image is pinned by digest and every dependency by lockfile — the exact
-images and packages too. Nothing updates itself (no auto-pull, no
-`latest`); Dependabot's weekly pull requests, once merged and green in CI,
-are what you deploy. Deploy often: security fixes arrive the same way.
+base image is pinned by digest and every application dependency by
+lockfile — the images' bases and packages too. The exception: the API
+image's Alpine packages (ffmpeg, openssl) are whatever Alpine serves when
+you build. Nothing updates itself (no auto-pull, no `latest`); Dependabot's
+weekly pull requests, once merged and green in CI, are what you deploy.
+Deploy often: security fixes arrive the same way.
 
 **1. Decide what you deploy.** A commit of `main` whose CI run is green
-(the `images` job scanned exactly the images you are about to run). See
-what changes and whether it brings migrations or new settings:
+(the `images` job scanned images built from the same Dockerfiles, pins and
+lockfiles; yours can differ by newer Alpine packages in the API image, and
+advisories published since the run are not covered). See what changes and
+whether it brings migrations or new settings:
 
 ```bash
 cd /opt/yourexperimenthub
@@ -551,7 +555,7 @@ bash scripts/backup.sh --tag before-upgrade && bash scripts/backup-verify.sh
 ```bash
 git merge --ff-only origin/main          # or: git checkout <commit>
 python3 scripts/check-pins.py            # every image pinned by digest, lockfile installs only
-docker compose pull                      # the pinned third-party images (postgres, caddy)
+docker compose pull --ignore-buildable   # the pinned third-party images (postgres, caddy), never ours
 docker compose build                     # our images, from their pinned bases and lockfiles
 docker compose up -d --wait              # migrate runs first, then the API replicas
 docker compose ps; docker compose logs --tail 20 migrate

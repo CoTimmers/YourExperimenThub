@@ -402,8 +402,9 @@ production behaviour.
   by the api service, never pulled). Every base and third-party image is
   pinned as `name:tag@sha256:digest` (one pin per image across the
   repository, enforced by `scripts/check-pins.py`), dependencies install
-  only from lockfiles (`npm ci`, `pip install --require-hashes`), and the
-  runtime API image carries no package manager. Dependabot proposes updates
+  only from lockfiles (`npm ci`, `pip install --require-hashes`; the API
+  image's Alpine packages, ffmpeg and openssl, are resolved at build time),
+  and the runtime API image carries no package manager. Dependabot proposes updates
   weekly; CI scans every image (Trivy), the lockfiles (npm audit,
   pip-audit) and the git history (gitleaks) and publishes CycloneDX SBOMs
   (CONTRIBUTING.md "Continuous integration", SECURITY.md).

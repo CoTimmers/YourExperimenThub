@@ -93,9 +93,10 @@ updates:
         update-types: [minor, patch]
 
   # --- Base images of the Dockerfiles (pinned as name:tag@sha256:digest) ---
-  # One group for every directory: python is the base of four images and
-  # must move in one pull request (scripts/check-pins.py enforces one pin per
-  # image repository).
+  # One pull request per base image across every directory: python is the
+  # base of four Dockerfiles and node of two, and scripts/check-pins.py
+  # enforces one pin per image repository. Without `group-by`, Dependabot
+  # opens one pull request per directory, and each would fail that rule.
   - package-ecosystem: docker
     directories:
       - /backend
@@ -116,7 +117,7 @@ updates:
       prefix: "build(images)"
     groups:
       base-images:
-        patterns: ["*"]
+        group-by: dependency-name
     ignore:
       # A Node major is a deliberate upgrade (.nvmrc, CI, engines).
       - dependency-name: node

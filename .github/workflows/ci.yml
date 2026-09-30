@@ -2,9 +2,12 @@ name: CI
 
 # What each job proves, how long it takes and how to reproduce it locally:
 # CONTRIBUTING.md "Continuous integration". Every action is pinned to a
-# commit SHA and every image to a digest (scripts/check-pins.py); the tools
-# downloaded here are pinned by SHA-256 (scripts/ci-tools.sh). No secret is
-# needed: the stacks run with throwaway values generated per run.
+# commit SHA and every image to a digest (scripts/check-pins.py); the linters
+# and scanners downloaded here are pinned by SHA-256 (scripts/ci-tools.sh);
+# Node and Python are exact versions (.nvmrc, PYTHON_VERSION below). Not
+# pinned: the runner's apt packages (age, gVisor from its repository) and
+# Trivy's vulnerability database (always the latest, on purpose). No secret
+# is needed: the stacks run with throwaway values generated per run.
 
 on:
   push:
@@ -22,10 +25,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  # A newer push supersedes a running check of the same branch or pull
-  # request; every commit of main is checked to the end.
+  # A newer push supersedes the running check of the same branch or pull
+  # request. On main every commit gets its own group, so no run of main is
+  # cancelled or left pending behind another (GitHub cancels a PENDING run
+  # of the same group even without cancel-in-progress).
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # The runner's Python, the same release as the python:3.12.N-slim base of
+  # the images (updated by hand with it; Dependabot does not see this line).
+  PYTHON_VERSION: "3.12.14"
 
 jobs:
   # Pins, shell scripts, workflows, Compose files (scripts/lint.sh).
@@ -111,11 +121,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: recommender/requirements.txt
-      # Same hash-locked pins as the Docker image; the surface-snapshot test
-      # (test_sandbox_surface.py) is enforced on this pinned interpreter.
+      # Same hash-locked pins as the Docker image, on the same Python release;
+      # the surface-snapshot test (test_sandbox_surface.py) runs here.
       - run: python -m pip install --require-hashes -r recommender/requirements.txt
       - run: python -m unittest discover -s recommender -p 'test_*.py' -v
 
@@ -133,16 +143,18 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
       - run: python -m unittest discover -s sandbox -p 'test_*.py' -v
       - run: python -m unittest discover -s executor -p 'test_*.py' -v
       - run: python -m unittest discover -s infra/egress-proxy -p 'test_*.py' -v
 
   # Real Docker daemon: builds the sandbox base image (hash-locked scientific
   # stack), runs real sandboxes and a tiny environment build through the
-  # egress proxy. gVisor is installed from its apt repository when possible
-  # (GitHub's ubuntu runners are real VMs, so systrap works); if the install
-  # step fails the suite falls back to runc with the insecure flag and says so.
+  # egress proxy, under gVisor installed from its apt repository (GitHub's
+  # ubuntu runners are real VMs, so systrap works). gVisor is the production
+  # isolation, so a failed install fails the job on pushes and dispatches;
+  # only a pull request may fall back to runc (with the insecure flag), and
+  # its job summary says so.
   executor-integration:
     name: executor-integration
     if: github.event_name != 'schedule'
@@ -154,23 +166,32 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
-      - name: Install gVisor (best effort)
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install gVisor (a failure is fatal except on pull requests)
         id: gvisor
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: sudo bash scripts/install-gvisor.sh
       - name: Choose the sandbox runtime
         env:
           GVISOR_OUTCOME: ${{ steps.gvisor.outcome }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$GVISOR_OUTCOME" = "success" ]; then
             echo "SANDBOX_RUNTIME=runsc" >> "$GITHUB_ENV"
             echo "EXECUTOR_ALLOW_INSECURE_RUNTIME=false" >> "$GITHUB_ENV"
             echo "::notice::executor integration suite runs under gVisor (runsc)"
-          else
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
             echo "SANDBOX_RUNTIME=runc" >> "$GITHUB_ENV"
             echo "EXECUTOR_ALLOW_INSECURE_RUNTIME=true" >> "$GITHUB_ENV"
             echo "::warning::gVisor could not be installed on this runner; integration suite runs under runc with EXECUTOR_ALLOW_INSECURE_RUNTIME=true"
+            {
+              echo "### gVisor NOT tested"
+              echo "gVisor could not be installed on this runner, so the executor integration suite ran under **runc** with \`EXECUTOR_ALLOW_INSECURE_RUNTIME=true\`."
+              echo "The production isolation path was not exercised by this pull-request run; the same failure on a push or a dispatch fails the job."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::gVisor is required on $EVENT_NAME runs (see the install step)"
+            exit 1
           fi
       - name: Prebuild the sandbox base image (cached layers speed up the suite)
         run: docker build -t yeh-sandbox-base:scientific-cpu-1 sandbox/
@@ -205,7 +226,7 @@ jobs:
           node-version-file: .nvmrc
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: security/pip-audit/requirements.txt
       - name: Install pip-audit (hash-locked) and the pinned gitleaks
@@ -248,8 +269,10 @@ jobs:
           docker build -t yeh-ci/sandbox-base:scan sandbox/
       - name: Scan the images (fixable HIGH/CRITICAL fail)
         run: |
-          # The digest-pinned third-party images of the Compose files.
-          mapfile -t third_party < <(sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]#]*@sha256:[0-9a-f]\{64\}\).*/\1/p' docker-compose*.yml | sort -u)
+          # The digest-pinned third-party images of the Compose files, read by
+          # the same parser as the pin policy (fails if it finds none).
+          compose_images="$(python3 scripts/check-pins.py --compose-images)"
+          mapfile -t third_party <<<"$compose_images"
           bash scripts/security-scan.sh images \
             yeh-ci/api:scan yeh-ci/frontend:scan yeh-ci/recommender:scan yeh-ci/executor:scan \
             yeh-ci/egress-proxy:scan yeh-ci/sandbox-base:scan "${third_party[@]}"
@@ -320,14 +343,20 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .nvmrc
-      - name: Install gVisor (best effort)
+      # As in executor-integration: fatal except on pull requests.
+      - name: Install gVisor (a failure is fatal except on pull requests)
         id: gvisor
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: sudo bash scripts/install-gvisor.sh
       - name: Generate the throwaway configuration
         env:
           GVISOR_OUTCOME: ${{ steps.gvisor.outcome }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          if [ "$GVISOR_OUTCOME" != "success" ] && [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "::error::gVisor is required on $EVENT_NAME runs (see the install step)"
+            exit 1
+          fi
           code="ci-researcher-$(openssl rand -hex 8)"
           {
             echo "JWT_SECRET=$(openssl rand -hex 48)"
@@ -362,6 +391,11 @@ jobs:
             echo "::notice::Python projects run under gVisor (runsc)"
           else
             echo "::warning::gVisor could not be installed on this runner; the executor runs sandboxes under runc (explicitly insecure)"
+            {
+              echo "### gVisor NOT tested"
+              echo "gVisor could not be installed on this runner, so the end-to-end stack ran Python projects under **runc** (\`EXECUTOR_ALLOW_INSECURE_RUNTIME=true\`)."
+              echo "The production isolation path was not exercised by this pull-request run; the same failure on a push or a dispatch fails the job."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Build and start the stack
         run: docker compose up -d --build --wait --wait-timeout 600

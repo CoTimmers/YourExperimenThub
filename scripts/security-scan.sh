@@ -54,11 +54,16 @@ case ${1:-} in
     failed=()
     for image in "$@"; do
       echo "== $image"
+      # An image built here (no digest) is read from the Docker daemon only,
+      # never looked up in a registry under the same name; a digest-pinned
+      # third-party image may be fetched by its digest.
+      image_src=(--image-src docker)
+      [[ $image != *@sha256:* ]] || image_src=()
       # The gate: HIGH/CRITICAL with a fixed version available (in the
       # distribution or the language ecosystem), minus the reviewed,
       # expiring exceptions of security/trivyignore.yaml.
       # gosu (postgres image) is skipped: see security/trivyignore.yaml.
-      if ! trivy image "${trivy_common[@]}" --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+      if ! trivy image "${trivy_common[@]}" "${image_src[@]}" --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
         --ignorefile security/trivyignore.yaml --skip-files usr/local/bin/gosu \
         --exit-code 1 --format table "$image"; then
         failed+=("$image")
@@ -66,9 +71,9 @@ case ${1:-} in
       if [[ -n $report_dir ]]; then
         name="$(printf '%s' "$image" | sed 's/@sha256:.*//; s#[/:]#_#g')"
         # Everything, including unfixed and lower severities, for review.
-        trivy image "${trivy_common[@]}" --scanners vuln --format json \
+        trivy image "${trivy_common[@]}" "${image_src[@]}" --scanners vuln --format json \
           --output "$report_dir/$name.vulnerabilities.json" "$image"
-        trivy image "${trivy_common[@]}" --format cyclonedx \
+        trivy image "${trivy_common[@]}" "${image_src[@]}" --format cyclonedx \
           --output "$report_dir/$name.cdx.json" "$image"
       fi
     done

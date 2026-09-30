@@ -3,7 +3,9 @@
 # ./scripts/check.sh:
 #
 #   1. pin policy (scripts/check-pins.py): actions by commit SHA, images by
-#      digest, lockfile-only installs, Dependabot coverage;
+#      digest, lockfile-only installs, Dependabot coverage; the scanner
+#      exceptions are justified, scoped and expire within 90 days
+#      (scripts/check-exceptions.py); both checkers' tests;
 #   2. every shell script: `bash -n`/`sh -n`, then ShellCheck (`-x`, all
 #      severities);
 #   3. the Node scripts under scripts/: `node --check`;
@@ -34,8 +36,14 @@ missing_tool() {
   skipped+=("$1")
 }
 
-echo "Checking pins…"
+echo "Checking pins and scanner exceptions…"
 python3 scripts/check-pins.py
+python3 scripts/check-exceptions.py
+if ! tests="$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py' 2>&1)"; then
+  echo "$tests" >&2
+  exit 1
+fi
+echo "checker tests: $(grep -m 1 '^Ran ' <<<"$tests"), OK"
 
 echo "Checking shell scripts…"
 # Tracked and new (not ignored) files, so a script is linted before its first commit.
@@ -67,7 +75,8 @@ fi
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   echo "Validating Docker Compose configurations…"
   # Each configuration gets only the variables it requires, so a base stack
-  # that suddenly needs an overlay's variable fails here.
+  # that suddenly needs an overlay's variable fails here (--env-file
+  # /dev/null: a developer's .env is not read).
   base=(JWT_SECRET=12345678901234567890123456789012 DATA_KEY_SECRET=abcdefghijklmnopqrstuvwxyz012345 POSTGRES_PASSWORD=validation-only)
   executor=(EXECUTOR_TOKEN=12345678901234567890123456789012 DOCKER_GID=0)
   tls=(PUBLIC_HOSTNAME=yeh.example.org ACME_EMAIL=ops@example.org)
@@ -77,7 +86,7 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     while [[ $1 != -- ]]; do assignments+=("$1"); shift; done
     shift
     env -u COMPOSE_FILE -u COMPOSE_PROFILES "${assignments[@]}" \
-      docker compose --project-directory "$repo_root" "$@" config --quiet
+      docker compose --project-directory "$repo_root" --env-file /dev/null "$@" config --quiet
     echo "  $label: valid"
   }
   validate "development database" -- -f docker-compose.dev.yml

@@ -10,7 +10,8 @@
 #
 # Base images are pinned by digest (tag kept for readability); Dependabot
 # proposes updates. Dependencies come from package-lock.json only (`npm ci`).
-# CONTRIBUTING.md "Dependencies and pins".
+# The Alpine packages below are NOT pinned: they are whatever Alpine's
+# repository serves at build time. CONTRIBUTING.md "Dependencies and pins".
 
 # --- Stage 1: build ----------------------------------------------------------
 FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
@@ -20,7 +21,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY prisma ./prisma
-RUN npx prisma generate
+RUN npm run db:generate
 
 COPY tsconfig.json ./
 COPY src ./src
@@ -36,6 +37,10 @@ WORKDIR /app
 
 # ffmpeg/ffprobe for thumbnails + duration probing; openssl for Prisma's
 # musl engine (alpine ships libssl3, this keeps it explicit and future-proof).
+# Resolved at build time, deliberately unpinned: Alpine removes a superseded
+# package version from its repository, so a pinned `ffmpeg=<version>` would
+# break the build at the next security fix. An image rebuilt later than CI's
+# scan may therefore carry newer versions of these packages.
 RUN apk add --no-cache ffmpeg openssl
 
 # Production dependencies exactly as locked, the Prisma CLI among them (the
