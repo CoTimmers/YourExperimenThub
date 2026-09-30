@@ -2,7 +2,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { loadParticipantStrings } from '../lib/i18n/participant'
 import * as endpoints from '../api/endpoints'
 import type { User, VideoFull } from '../api/types'
 import { AuthContext, type AuthContextValue } from '../context/auth-context'
@@ -126,6 +127,13 @@ function impressions() {
     .map((call) => call[1].interaction)
     .filter((interaction) => interaction.eventType === 'impression')
 }
+
+// fr/nl/de are lazy chunks: load them up front so a slow first import (a cold
+// CI runner) cannot race the assertions. The lazy path itself is covered in
+// lib/i18n/participant.test.tsx.
+beforeAll(async () => {
+  await Promise.all((['fr', 'nl', 'de'] as const).map((language) => loadParticipantStrings(language)))
+})
 
 beforeEach(() => {
   vi.resetAllMocks()

@@ -2,7 +2,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { loadParticipantStrings } from '../lib/i18n/participant'
 import { ApiError } from '../api/client'
 import * as endpoints from '../api/endpoints'
 import type { User } from '../api/types'
@@ -195,6 +196,13 @@ function setInputValue(input: HTMLInputElement | HTMLSelectElement, value: strin
 }
 
 let online = true
+
+// fr/nl/de are lazy chunks: load them up front so a slow first import (a cold
+// CI runner) cannot race the assertions. The lazy path itself is covered in
+// lib/i18n/participant.test.tsx.
+beforeAll(async () => {
+  await Promise.all((['fr', 'nl', 'de'] as const).map((language) => loadParticipantStrings(language)))
+})
 
 beforeEach(() => {
   vi.resetAllMocks()
