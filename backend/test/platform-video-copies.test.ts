@@ -179,4 +179,26 @@ describe('platform video copies', () => {
     });
     expect(copied).toMatchObject({ source: 'platform', title: ownUnlisted.video.title, channelTitle: `Test ${owner.handle}` });
   });
+
+  it('copies a shared dataset that contains its author\'s unlisted videos, but never a private one', async () => {
+    const author = await createTestUser({ accountType: 'researcher' });
+    const copier = await createTestUser({ accountType: 'researcher' });
+    const unlisted = await createTestVideo({ ownerId: author.id, visibility: 'unlisted', title: 'Shared unlisted stimulus' });
+    const { draft: source } = await createExperiment(app, author, {
+      status: 'published', datasetMode: 'platform', videoIds: unlisted.id,
+    }, { videos: [platformRow(unlisted.id, 1)] });
+    const copy = () => {
+      const draft = experimentDraft({ datasetMode: 'existing' });
+      return putExperiment(app, copier, draft, experimentDatabase(draft, { videos: [platformRow(unlisted.id, 1)] }));
+    };
+
+    // Not shared yet: someone else's unlisted video stays out of reach.
+    expect((await copy()).statusCode).toBe(400);
+    await prisma.researchExperiment.update({ where: { id: source.id }, data: { shareData: true } });
+    const copied = await copy();
+    expect(copied.statusCode, copied.body).toBe(200);
+    // Made private afterwards: no new copy can take it.
+    await prisma.video.update({ where: { id: unlisted.id }, data: { visibility: 'private' } });
+    expect((await copy()).statusCode).toBe(400);
+  });
 });

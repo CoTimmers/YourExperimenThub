@@ -93,12 +93,14 @@ const NAMED_REFUSALS = 5;
 
 /**
  * A save may add platform videos only under the picker's rules (R5): a public
- * video, or one of the study owner's own uploads that is not private. Rows the
- * study already has are kept whatever the video became (its copies follow the
- * catalog). Locks every platform video the save names FOR SHARE (in id order)
- * until the save commits, so a concurrent visibility change or deletion waits
- * for the save and then rewrites the copies the save wrote. Unknown, private
- * and other accounts' unlisted videos are refused alike (no existence oracle).
+ * video, one of the study owner's own uploads that is not private, or an
+ * unlisted video that a shared dataset already contains (its owner shared it:
+ * copying that dataset must keep working). Rows the study already has are kept
+ * whatever the video became (its copies follow the catalog). Locks every
+ * platform video the save names FOR SHARE (in id order) until the save
+ * commits, so a concurrent visibility change or deletion waits for the save
+ * and then rewrites the copies the save wrote. Unknown, private and other
+ * accounts' unshared unlisted videos are refused alike (no existence oracle).
  */
 export async function assertPlatformVideosAllowed(
   tx: Prisma.TransactionClient,
@@ -123,12 +125,23 @@ export async function assertPlatformVideosAllowed(
   const allowed = new Set(catalog
     .filter((video) => video.visibility === 'public' || (video.ownerId === ownerId && video.visibility !== 'private'))
     .map((video) => video.id));
+  const unlistedElsewhere = catalog
+    .filter((video) => video.visibility === 'unlisted' && !allowed.has(video.id))
+    .map((video) => video.id);
+  if (unlistedElsewhere.length > 0) {
+    const shared = await tx.$queryRaw<Array<{ videoId: string }>>`
+      SELECT DISTINCT v."videoId" FROM "ResearchExperimentVideo" v
+      JOIN "ResearchExperiment" e ON e."id" = v."experimentId"
+      WHERE e."shareData" = true AND e."status" = 'published' AND e."id" <> ${experimentId}
+        AND v."videoId" = ANY(${unlistedElsewhere}::text[]) AND lower(btrim(v."source")) = 'platform'`;
+    for (const row of shared) allowed.add(row.videoId);
+  }
   const refused = ids.filter((id) => !kept.has(id) && !allowed.has(id));
   if (refused.length === 0) return;
   const named = refused.slice(0, NAMED_REFUSALS).join(', ');
   const more = refused.length > NAMED_REFUSALS ? ` and ${refused.length - NAMED_REFUSALS} more` : '';
   throw badRequest(
-    `database.videos: A study can use public platform videos and your own unlisted uploads only; not available: ${named}${more}`,
+    `database.videos: A study can use public platform videos, your own unlisted uploads and videos of shared datasets only; not available: ${named}${more}`,
   );
 }
 

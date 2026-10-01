@@ -593,8 +593,10 @@ row) is a video hosted on this platform:
 - it names the video once: `sourceId` must equal `videoId` (`400
   VALIDATION` otherwise);
 - a save may add one only under the builder's picker rules: a public video,
-  or one of the study owner's own uploads that is not private. Anything else —
-  another account's unlisted or private video, an unknown id — is `400
+  one of the study owner's own uploads that is not private, or an unlisted
+  video that a shared dataset (published with `shareData`) already contains,
+  so copying a shared dataset keeps working. Anything else — another account's
+  unshared unlisted video, a private video, an unknown id — is `400
   VALIDATION` naming the ids ("not available: …"; unknown and private are not
   told apart), in every dataset mode. A video the study already has is kept
   whatever it became;
