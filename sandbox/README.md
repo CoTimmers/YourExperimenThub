@@ -250,6 +250,10 @@ experiment's ranking, which it controls anyway. See `executor/README.md`
 `pip install --only-binary=:all: --no-cache-dir --prefix /work/overlay -r …`
 (pip output goes to stderr = the build log) and streams
 `/work/overlay/lib/python3.12/site-packages` as a tar to stdout, which the
-executor sanitizes before turning it into an image layer. `--prefix` rather
+executor sanitizes before turning it into an image layer. It lists the whole
+tree first (types from `lstat`, never a directory entry's `d_type`) and logs
+the files per top-level entry and the `*.dist-info` directories it found; a
+listing error fails the build (exit 3) instead of silently leaving a
+directory out. `--prefix` rather
 than `--target` so packages already in the base are *not* copied into every
 environment (`--target` implies `--ignore-installed`).

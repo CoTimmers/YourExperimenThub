@@ -210,7 +210,7 @@ class LocalSandboxDriver:
 FAKE_BUILD_SCRIPT = r"""
 import io, json, os, sys, tarfile, time
 scenario = sys.argv[1]
-request = json.loads(sys.stdin.read())
+request = json.loads(sys.stdin.readline())  # one line; stdin stays open until the executor has the archive
 sys.stderr.write("[fake-build] requirements: " + request["requirements"].replace("\n", " ") + "\n")
 if scenario == "fail":
     sys.stderr.write("ERROR: No matching distribution found for nope==1.0\n[yeh-build] pip failed with exit code 1\n")
@@ -221,7 +221,18 @@ if scenario == "nospace":
 if scenario == "hang":
     time.sleep(60)
     sys.exit(0)
+if scenario == "unlistable":
+    sys.stderr.write("[yeh-build] cannot list the installed files: [Errno 22] Invalid argument\n")
+    sys.exit(3)
 out = os.fdopen(1, "wb", buffering=0)
+if scenario == "truncated":  # the stream stops inside the second member's header
+    whole = io.BytesIO()
+    with tarfile.open(fileobj=whole, mode="w|") as archive:
+        for name, data in (("site-packages/tinypkg/__init__.py", b"x = 1\n"),
+                           ("site-packages/tinypkg-0.1.0.dist-info/METADATA", b"Name: TinyPkg\nVersion: 0.1.0\n")):
+            info = tarfile.TarInfo(name); info.size = len(data); archive.addfile(info, io.BytesIO(data))
+    out.write(whole.getvalue()[:1024 + 100])
+    sys.exit(0)
 tar = tarfile.open(fileobj=out, mode="w|")
 def add(name, data=b"", mode=0o644, kind=None):
     info = tarfile.TarInfo(name); info.size = len(data); info.mode = mode
@@ -233,6 +244,10 @@ if scenario == "ok":
     add("site-packages/tinypkg/__init__.py", b"VERSION='0.1.0'\n")
     add("site-packages/tinypkg-0.1.0.dist-info", kind=tarfile.DIRTYPE, mode=0o755)
     add("site-packages/tinypkg-0.1.0.dist-info/METADATA", b"Metadata-Version: 2.1\nName: TinyPkg\nVersion: 0.1.0\n")
+elif scenario == "nometadata":
+    add("site-packages/tinypkg", kind=tarfile.DIRTYPE, mode=0o755)
+    add("site-packages/tinypkg/__init__.py", b"VERSION='0.1.0'\n")
+    add("site-packages/tinypkg-0.1.0.dist-info", kind=tarfile.DIRTYPE, mode=0o755)
 elif scenario == "conflict":
     add("site-packages/numpy-1.26.4.dist-info", kind=tarfile.DIRTYPE, mode=0o755)
     add("site-packages/numpy-1.26.4.dist-info/METADATA", b"Name: numpy\nVersion: 1.26.4\n")
@@ -245,6 +260,11 @@ elif scenario == "traversal":
     add("site-packages/../../etc/cron.d/x", b"boom")
 tar.close()
 sys.stderr.write("[fake-build] done\n")
+# As build.py: exit only once the executor closed stdin (it has the archive).
+import select
+if not select.select([sys.stdin], [], [], 10)[0] or sys.stdin.read():
+    sys.stderr.write("[fake-build] the executor never confirmed the archive\n")
+    sys.exit(9)
 """
 
 

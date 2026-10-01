@@ -69,6 +69,31 @@ class CleanTarTests(unittest.TestCase):
         ], base_packages={"numpy": "2.5.3"})
         self.assertEqual(info.base_conflicts, [{"name": "numpy", "version": "1.26.4", "baseVersion": "2.5.3"}])
 
+    def test_metadata_of_any_size_is_read_and_copied_whole(self) -> None:
+        """tabulate's METADATA is 34 KB (more than one copy block); some
+        projects ship one larger than MAX_METADATA_BYTES. Both are listed,
+        checked against the base, and copied byte for byte."""
+        from yeh_executor.tarclean import MAX_METADATA_BYTES
+
+        medium = b"Metadata-Version: 2.1\nName: tabulate\nVersion: 0.9.0\n\n" + b"d" * 34_000
+        large = b"Metadata-Version: 2.1\nName: numpy\nVersion: 1.26.4\n\n" + b"e" * (MAX_METADATA_BYTES + 40_000)
+        source = dirty_tar([
+            ("site-packages/tabulate-0.9.0.dist-info/METADATA", medium, None, tarfile.REGTYPE),
+            ("site-packages/numpy-1.26.4.dist-info/METADATA", large, None, tarfile.REGTYPE),
+            ("site-packages/tabulate/__init__.py", b"x = 1\n", None, tarfile.REGTYPE),
+        ])
+        out = io.BytesIO()
+        info = clean_overlay_tar(source, out, dockerfile=DOCKERFILE, max_bytes=4 * 1024 * 1024, max_files=10,
+                                 base_packages={"numpy": "2.5.3"})
+        self.assertEqual(info.packages, [{"name": "numpy", "version": "1.26.4"}, {"name": "tabulate", "version": "0.9.0"}])
+        self.assertEqual(info.base_conflicts, [{"name": "numpy", "version": "1.26.4", "baseVersion": "2.5.3"}])
+        self.assertEqual(info.bytes, len(medium) + len(large) + 6)
+        out.seek(0)
+        with tarfile.open(fileobj=out, mode="r:") as archive:
+            self.assertEqual(archive.extractfile("site-packages/tabulate-0.9.0.dist-info/METADATA").read(), medium)
+            self.assertEqual(archive.extractfile("site-packages/numpy-1.26.4.dist-info/METADATA").read(), large)
+            self.assertEqual(archive.extractfile("site-packages/tabulate/__init__.py").read(), b"x = 1\n")
+
     def test_rejects_symlinks_traversal_absolute_and_outside_root(self) -> None:
         cases = [
             [("site-packages/evil", None, None, tarfile.SYMTYPE)],
@@ -95,6 +120,44 @@ class CleanTarTests(unittest.TestCase):
         truncated = io.BytesIO(buffer.getvalue()[:1024])
         with self.assertRaises(TarCleanError):
             clean_overlay_tar(truncated, io.BytesIO(), dockerfile=DOCKERFILE, max_bytes=10_000, max_files=10)
+
+    def test_a_stream_cut_short_at_or_inside_a_header_is_truncated(self) -> None:
+        """tarfile itself ends a stream silently when it stops at a member
+        boundary or inside a header: CI under gVisor received the overlay
+        without its last 275-byte .pyc and *.dist-info and built it."""
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w|", format=tarfile.PAX_FORMAT) as archive:  # as build.py writes it
+            for name, data in [("site-packages/pkg/__init__.py", b"x" * 95290),
+                               ("site-packages/pkg/__pycache__/__init__.cpython-312.pyc", b"y" * 91773),
+                               ("site-packages/pkg/__pycache__/version.cpython-312.pyc", b"z" * 275),
+                               ("site-packages/pkg-1.0.dist-info/METADATA", b"Name: pkg\nVersion: 1.0\n")]:
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+        whole = buffer.getvalue()
+        with tarfile.open(fileobj=io.BytesIO(whole), mode="r:") as archive:
+            members = archive.getmembers()
+        third = members[2].offset  # header of version.cpython-312.pyc
+        after_last = members[3].offset_data + (members[3].size + 511) // 512 * 512
+        info = clean_overlay_tar(io.BytesIO(whole), io.BytesIO(), dockerfile=DOCKERFILE, max_bytes=10**6, max_files=10)
+        self.assertEqual((info.files, info.packages), (4, [{"name": "pkg", "version": "1.0"}]))
+        # At the third member's header, inside it, and after the last member
+        # (every member there, the end-of-archive marker missing).
+        for cut, received in ((third, "2 files, 187063 bytes"), (third + 100, "2 files, 187063 bytes"),
+                              (after_last, "4 files")):
+            with self.subTest(cut=cut), self.assertRaises(TarCleanError) as caught:
+                clean_overlay_tar(io.BytesIO(whole[:cut]), io.BytesIO(), dockerfile=DOCKERFILE, max_bytes=10**6, max_files=10)
+            self.assertIn("truncated stream", str(caught.exception))
+            self.assertIn(received, str(caught.exception))
+
+    def test_an_empty_archive_is_complete(self) -> None:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w|", format=tarfile.PAX_FORMAT):
+            pass
+        info = clean_overlay_tar(io.BytesIO(buffer.getvalue()), io.BytesIO(), dockerfile=DOCKERFILE, max_bytes=10, max_files=1)
+        self.assertEqual((info.files, info.bytes), (0, 0))
+        with self.assertRaises(TarCleanError):
+            clean_overlay_tar(io.BytesIO(buffer.getvalue()[:512]), io.BytesIO(), dockerfile=DOCKERFILE, max_bytes=10, max_files=1)
 
     def test_garbage_is_an_error(self) -> None:
         with self.assertRaises(TarCleanError):

@@ -406,13 +406,17 @@ class BuildManager:
                 tail.feed(chunk)
 
         threading.Thread(target=watchdog, name=f"{name}-watchdog", daemon=True).start()
-        threading.Thread(target=drain_stderr, name=f"{name}-stderr", daemon=True).start()
+        stderr_reader = threading.Thread(target=drain_stderr, name=f"{name}-stderr", daemon=True)
+        stderr_reader.start()
         info: OverlayInfo | None = None
         clean_error: str | None = None
+        assert process.stdin is not None and process.stdout is not None
         try:
-            assert process.stdin is not None and process.stdout is not None
-            process.stdin.write(json.dumps({"requirements": "\n".join(record.requirements) + "\n"}).encode("utf-8"))
-            process.stdin.close()
+            # One JSON line; stdin stays open: build.py exits only after we
+            # close it, once the whole archive is here (below), so the end of
+            # its output can never be lost to the container's exit.
+            process.stdin.write(json.dumps({"requirements": "\n".join(record.requirements) + "\n"}).encode("utf-8") + b"\n")
+            process.stdin.flush()
         except (BrokenPipeError, OSError):
             pass
         try:
@@ -426,8 +430,16 @@ class BuildManager:
                 process.stdout.close()
             except OSError:
                 pass
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
         exit_code = process.wait()
         done.set()
+        # The last lines (build.py's "streamed N files" summary) may still be
+        # in the pipe: read it to its end (the process has exited) first.
+        stderr_reader.join(timeout=5)
         spool.flush()
         log = tail.text()
         if record.cancelled.is_set():
@@ -444,11 +456,23 @@ class BuildManager:
                 message = f"The environment exceeds the {config.env_max_mb} MB size cap.{hint}"
             elif exit_code in (125, 126, 127):
                 message = "The build sandbox could not be started."
+            elif exit_code == 3:
+                message = "The build could not list the installed files; see the build log."
             elif exit_code != 0:
                 message = "pip could not install the requirements; see the build log for the failing package."
             else:
                 message = f"The build produced an invalid layer: {clean_error or 'empty stream'}"
             self._finish(record, status="failed", error=message, log=log, started=started)
+            return
+        if info.files and not info.packages:
+            # Every installed wheel has a *.dist-info/METADATA; without one
+            # the packages can be neither listed nor checked against the base.
+            # The received counts against build.py's "streamed N files" line
+            # tell a truncated stream from a listing that missed the files.
+            self._finish(record, status="failed", log=log, started=started, error=(
+                "The build installed files but no package metadata (*.dist-info/METADATA) reached the executor "
+                f"({info.files} files, {info.bytes} bytes received); see the build log."
+            ))
             return
         if info.base_conflicts:
             conflict = info.base_conflicts[0]

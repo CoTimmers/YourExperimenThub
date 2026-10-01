@@ -120,6 +120,34 @@ class BuildManagerTests(unittest.TestCase):
         self.assertIn("base image provides numpy 2.5.3", result["error"])
         self.assertEqual(driver.images, {})
 
+    def test_files_without_package_metadata_fail_the_build(self) -> None:
+        """CI under gVisor once reported `ready` with `packages: []`: the
+        dist-info never reached the executor. Such a layer can be neither
+        listed nor checked against the base, so the build fails."""
+        manager, driver = self.manager("nometadata")
+        _, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
+        result = self.wait(manager, body["buildId"])
+        self.assertEqual(result["status"], "failed", result)
+        self.assertIn("no package metadata", result["error"])
+        self.assertEqual(driver.images, {})
+
+    def test_a_truncated_stream_fails_the_build(self) -> None:
+        manager, driver = self.manager("truncated")
+        _, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
+        result = self.wait(manager, body["buildId"])
+        self.assertEqual(result["status"], "failed", result)
+        self.assertIn("invalid layer: truncated stream", result["error"])
+        self.assertEqual(driver.images, {})
+
+    def test_an_unlistable_overlay_is_reported(self) -> None:
+        manager, driver = self.manager("unlistable")
+        _, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
+        result = self.wait(manager, body["buildId"])
+        self.assertEqual(result["status"], "failed", result)
+        self.assertIn("could not list the installed files", result["error"])
+        self.assertIn("Invalid argument", result["log"])
+        self.assertEqual(driver.images, {})
+
     def test_invalid_layers(self) -> None:
         for scenario in ("symlink", "traversal"):
             manager, driver = self.manager(scenario)

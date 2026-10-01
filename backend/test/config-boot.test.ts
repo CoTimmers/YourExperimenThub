@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+
+// Every test boots config.ts in one or more child processes (node + tsx, a few
+// seconds each while the whole suite runs in parallel): up to six in one test,
+// more than the suite's 20 s unit-test default allows on a loaded machine.
+vi.setConfig({ testTimeout: 90_000 });
 
 const backendRoot = resolve(import.meta.dirname, '..');
 // An empty working directory: config.ts loads `.env` from the cwd whenever

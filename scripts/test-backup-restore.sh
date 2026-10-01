@@ -8,7 +8,8 @@
 #   1. builds and starts the stack; scripts/backup-test-data.mjs creates
 #      accounts, an uploaded video, comments, a study with a participant,
 #      interactions and questionnaire answers;
-#   2. backup (unencrypted, zstd) → backup-verify; data changed after it,
+#   2. backup (unencrypted, zstd) → backup-verify (refused, before anything
+#      is created, when Docker's disk lacks room); data changed after it,
 #      including an account deletion, copied out by scripts/deletion-journal.sh
 #      (and its off-site hook); a restore without --force is refused;
 #   3. disaster: `docker compose down -v` (database and media volumes gone),
@@ -216,8 +217,20 @@ plain="$(latest_backup)"
 [[ "$(manifest "$plain" count.User)" == 3 && "$(manifest "$plain" count.Video)" == 1 && "$(manifest "$plain" media_files)" == 2 ]] \
   || fail "manifest counts: User=$(manifest "$plain" count.User) Video=$(manifest "$plain" count.Video) media_files=$(manifest "$plain" media_files)"
 [[ -n "$(manifest "$plain" migration_latest)" && -n "$(manifest "$plain" git_commit)" ]] || fail "manifest lacks the migration or the commit"
-pass "manifest: $(manifest "$plain" migration_latest), $(manifest "$plain" media_files) media files, permissions 0700/0600"
+[[ "$(manifest "$plain" db_bytes)" =~ ^[1-9][0-9]*$ ]] || fail "manifest db_bytes: '$(manifest "$plain" db_bytes)'"
+pass "manifest: $(manifest "$plain" migration_latest), database $(manifest "$plain" db_bytes) bytes, $(manifest "$plain" media_files) media files, permissions 0700/0600"
 expect_status 0 "backup-verify.sh (latest)" bash "$scripts/backup-verify.sh"
+# Room for the restore test (database + media + BACKUP_MIN_FREE_GB) is checked
+# before anything is created; Docker's data directory must be on this machine
+# to be measured (not under Docker Desktop or a remote daemon).
+docker_root="$(docker info --format '{{.DockerRootDir}}')"
+if [[ -d $docker_root ]]; then
+  expect_status_logged 1 "backup-verify.sh when Docker's disk lacks room for the restore test" "$work/verify-space.log" \
+    env BACKUP_MIN_FREE_GB=1000000 bash "$scripts/backup-verify.sh"
+  grep -q "not enough disk space for the restore test" "$work/verify-space.log" || fail "the refusal does not name the cause"
+else
+  say "Docker's data directory ($docker_root) is not on this machine: the free-space refusal is NOT tested"
+fi
 
 say "changes after the backup (an account deletion among them); a restore onto data needs --force"
 node "$scripts/backup-test-data.mjs" mutate "$base_url" "$work/state.json" || fail "post-backup changes failed"

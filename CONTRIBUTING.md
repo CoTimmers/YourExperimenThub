@@ -492,7 +492,9 @@ reports advisories published since the last push. For each finding:
    2026-09-30): Caddy 2.11.4's Go toolchain and modules (no fixed release
    yet; expires 2026-10-31), OpenSSL QUIC/DTLS CVEs in the Debian-based
    Python images (fixed in Debian on 2026-09-29, waiting for the rebuilt image;
-   2026-10-31), libexpat in the nginx image (never loaded; 2026-12-15); the
+   2026-10-31), PCRE2 in the same images (no service compiles a pattern with
+   it; reviewed 2026-10-01, waiting for the rebuilt image; 2026-10-31),
+   libexpat in the nginx image (never loaded; 2026-12-15); the
    postgres image's `gosu` is not scanned (its upstream policy and the
    reasons are in `security/trivyignore.yaml`).
 4. **A secret in the history is never allowlisted.** Revoke or rotate it

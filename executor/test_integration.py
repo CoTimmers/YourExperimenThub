@@ -286,13 +286,18 @@ class IntegrationTests(unittest.TestCase):
             time.sleep(2)
             status, body = self.call("GET", f"/environments/builds/{body['buildId']}")
             self.assertEqual(status, 200, body)
-        self.assertEqual(body["status"], "ready", body)
-        names = {p["name"].lower() for p in body["packages"]}
-        self.assertIn("tabulate", names)
-        self.assertNotIn("numpy", names)
-        self.assertGreater(body["sizeBytes"], 0)
-        self.assertLess(body["sizeBytes"], 2 * 1024 * 1024)
-        self.assertIn("Requirement already satisfied: numpy", body["log"])
+        # On failure, print the whole build record, its build log included
+        # (pip's output and build.py's listing of the installed files).
+        detail = "build record:\n" + json.dumps({k: v for k, v in body.items() if k != "log"}, indent=1) \
+            + "\nbuild log:\n" + str(body.get("log", ""))
+        self.assertEqual(body["status"], "ready", detail)
+        names = {p["name"].lower() for p in body.get("packages", [])}
+        self.assertIn("tabulate", names, detail)
+        self.assertNotIn("numpy", names, detail)
+        self.assertGreater(body["sizeBytes"], 0, detail)
+        self.assertLess(body["sizeBytes"], 2 * 1024 * 1024, detail)
+        self.assertIn("Requirement already satisfied: numpy", body["log"], detail)
+        self.assertIn("[yeh-build] dist-info directories: tabulate-0.9.0.dist-info\n", body["log"], detail)
         labels = json.loads(docker("image", "inspect", "--format", "{{json .Config.Labels}}", tag))
         self.assertEqual(labels["yeh.env"], "1")
         status, info = self.call("GET", f"/environments/images/{tag}")

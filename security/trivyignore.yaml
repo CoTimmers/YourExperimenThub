@@ -129,6 +129,22 @@ vulnerabilities:
     statement: "DTLS handshake retransmission information disclosure; no DTLS here; fixed in Debian 3.5.7-1~deb13u3, waiting for the rebuilt python base image."
     expired_at: 2026-10-31
 
+  # --- PCRE2 of the python:3.12.14-slim images (recommender, executor,
+  # egress-proxy, sandbox base) — reviewed 2026-10-01. Debian fixed it in
+  # 10.46-1~deb13u3; the official python image (digest f77ac9e4…, Debian
+  # 13.7) has not been rebuilt yet. libpcre2-8-0 is only loaded by system
+  # tools (through libselinux1, grep): no service compiles a regular
+  # expression with PCRE2 — Python's `re` is its own engine and the
+  # executor, the egress proxy and the recommender are Python processes —
+  # and researcher code in a sandbox already runs arbitrary code there
+  # (inside gVisor), so a PCRE2 bug gives it nothing more. Scoped to the
+  # vulnerable build: a rebuilt base image is scanned normally.
+  - id: CVE-2026-103111
+    purls:
+      - pkg:deb/debian/libpcre2-8-0@10.46-1~deb13u2
+    statement: "PCRE2 out-of-bounds write via a crafted pattern; no service here compiles a pattern with PCRE2 (Python's re is separate); fixed in Debian 10.46-1~deb13u3, waiting for the rebuilt python base image."
+    expired_at: 2026-10-31
+
   # --- libexpat of the nginx image (frontend) — reviewed 2026-09-30. Only
   # fontconfig depends on it (for the optional image_filter module's libgd);
   # infra/nginx-main.conf loads no dynamic module, so nginx never loads it.

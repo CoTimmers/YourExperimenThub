@@ -165,7 +165,10 @@ Consequences and mitigations:
   `site-packages/`, bounded size and count, fixed ownership/modes/mtimes) into
   a context the executor wrote itself before `docker build --network none`
   ever sees it (`tarclean.py`). Package names come from `*.dist-info/METADATA`
-  in that stream, not from pip's output.
+  in that stream, not from pip's output. A stream that ends without the tar
+  end-of-archive marker (cut short) fails the build, and so does a layer
+  with files but no METADATA (its packages could be neither listed nor
+  checked against the base).
 - **Kernel isolation is gVisor's job — and it is verified, not assumed.**
   `runc` gives researcher code a namespaced view of the *host kernel*;
   `runsc` interposes a user-space kernel (systrap platform, no `/dev/kvm`
