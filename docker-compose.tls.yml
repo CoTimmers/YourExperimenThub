@@ -116,7 +116,9 @@ networks:
   # own address (without it Docker's userland proxy would present every IPv6
   # client as one IPv4 address — one shared rate-limit budget — or, with
   # userland-proxy disabled, not accept IPv6 at all). PUBLIC_IPV6=false on a
-  # host whose kernel has IPv6 disabled.
+  # host whose kernel has IPv6 disabled. Needs Docker Engine >= 27, which
+  # gives the network an IPv6 subnet by itself (older engines refuse to
+  # create it: set PUBLIC_IPV6=false, or add an IPv6 subnet under ipam).
   public:
     enable_ipv6: ${PUBLIC_IPV6:-true}
   # Caddy -> nginx only; no gateway. Fixed subnet: nginx trusts it (above).

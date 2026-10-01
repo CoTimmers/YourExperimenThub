@@ -2,7 +2,8 @@
 // YourExperimenThub end-to-end smoke test — plain Node (>= 20), zero deps.
 //
 // Exercises the REAL stack over HTTP through the nginx ingress:
-//   capabilities -> registration-options -> register -> login -> upload mp4
+//   capabilities -> registration-options -> register -> login -> a 31 MiB
+//   study save through the ingress (not 413) -> upload mp4
 //   -> fetch video -> Range-stream (206) -> comment -> like -> subscribe
 //   (from a 2nd user) -> view counting ({ counted }) -> search -> refresh
 //   (HttpOnly cookie + CSRF header) -> logout -> personal-data export and
@@ -232,6 +233,26 @@ async function main() {
     assertNoRefreshTokenInBody(json, 'login');
     alice.token = json.accessToken; // use the freshest token from here on
     alice.cookie = sessionCookieFrom(setCookies, 'login');
+  });
+
+  // The ingress must let a study save through up to the API's own 32 MiB
+  // limit (a 25 000-row import is ~11-24 MB), far above nginx's 8 MB default
+  // for other routes. A 31 MiB body that is not a valid save: the API itself
+  // must answer (400 VALIDATION), never the proxy with 413.
+  await step('a 31 MiB study save passes the ingress and reaches the API (400 VALIDATION, not 413)', async () => {
+    const id = `smoke-size-${uniq}`;
+    const padding = 'x'.repeat(31 * 1024 * 1024);
+    const res = await fetch(`${BASE_URL}/api/v1/research/experiments/${id}/database`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${alice.token}`, 'content-type': 'application/json' },
+      body: `{"experiment":{"id":"${id}"},"padding":"${padding}"}`,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* an HTML error page of a proxy */ }
+    assert(res.status !== 413, `the ingress refused a 31 MiB study save with 413 (client_max_body_size): ${text.slice(0, 120)}`);
+    expectStatus(res, json, 400, 'oversized-but-allowed study save');
+    assert(json?.error?.code === 'VALIDATION', `expected the API's VALIDATION error, got ${text.slice(0, 200)}`);
   });
 
   let video = null;

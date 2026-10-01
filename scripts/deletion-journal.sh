@@ -17,8 +17,12 @@
 # it changed; e.g. 'bash /opt/yourexperimenthub/infra/backup/offsite-rclone.sh').
 #
 # Exit status: 0 done (also when the stack is not running: nothing can be
-# deleted then); 1 failed; 2 usage; 4 the file is up to date but the off-site
-# copy failed.
+# deleted then); 1 failed; 2 usage; 3 Docker missing; 4 the file is up to date
+# but the off-site copy failed. `export` reports a failure (non-zero, which
+# fires the alert) only on the 4th failed run in a row — an hour of the timer
+# — and then once a day while it keeps failing, so a Docker outage or a
+# restore that has the database dropped for a while does not alert every 15
+# minutes; the runs in between log the error and exit 0.
 
 set -euo pipefail
 
@@ -40,6 +44,30 @@ case "${1:-}" in
   -h | --help) usage; exit 0 ;;
   *) usage >&2; exit "$EXIT_USAGE" ;;
 esac
+
+# Consecutive failed runs, counted in a file next to the journal; a success
+# removes it. See "Exit status" above.
+failures_file="$(dirname "$DELETION_JOURNAL_FILE")/.$(basename "$DELETION_JOURNAL_FILE").failures"
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
+count_failures() {
+  local status=$? failures
+  trap - EXIT
+  if ((status == 0)); then
+    rm -f -- "$failures_file"
+    exit 0
+  fi
+  failures="$(cat "$failures_file" 2>/dev/null || true)"
+  [[ $failures =~ ^[0-9]+$ ]] || failures=0
+  failures=$((failures + 1))
+  { printf '%s\n' "$failures" >"$failures_file"; } 2>/dev/null || true
+  if ((failures == 4 || failures % 96 == 0)); then
+    log "failed $failures times in a row (every 15 minutes): alerting"
+    exit "$status"
+  fi
+  log "failed (exit $status), $failures time(s) in a row; the alert fires at the 4th, then once a day"
+  exit 0
+}
+trap count_failures EXIT
 
 require_docker
 require_cmd flock sha256sum

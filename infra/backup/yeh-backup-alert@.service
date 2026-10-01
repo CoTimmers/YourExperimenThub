@@ -8,5 +8,7 @@ Description=Alert: %i failed
 [Service]
 Type=oneshot
 User=root
-EnvironmentFile=/etc/yeh-backup.env
+# No sandboxing: BACKUP_ALERT_CMD may be anything (mail's sendmail is setgid).
+# Optional ("-"): without it alert.sh still logs that the unit failed.
+EnvironmentFile=-/etc/yeh-backup.env
 ExecStart=/bin/bash /opt/yourexperimenthub/infra/backup/alert.sh %i

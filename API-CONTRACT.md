@@ -2,6 +2,9 @@
 
 All responses are JSON (except media streams). Errors follow
 `{ "error": { "code": string, "message": string } }` with proper HTTP status.
+Every `/api/v1` response is sent with `cache-control: no-store` (errors
+included) unless its route documents another policy (the participant study
+payload: `private, no-cache` with an ETag); `/media` sets its own.
 Authenticated endpoints require `Authorization: Bearer <accessToken>`. Browser
 sessions are renewed through an HttpOnly refresh cookie (see [Auth](#auth)).
 
@@ -516,7 +519,9 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   `retry-after: 5` (retry the same body). A client that disconnects while
   queued gives its turn up; once a slot is granted the body must arrive in
   full within 60 s, else the connection is closed (a trickled body cannot
-  hold a slot).
+  hold a slot). The production ingress (nginx) accepts this route's bodies
+  up to 33 MiB and streams them to the API as they arrive, so these rules
+  apply to the client's own upload.
 
 #### Structural lock
 Data collection has started once any participant row exists that is bound to

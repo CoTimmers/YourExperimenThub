@@ -153,7 +153,11 @@ with `no-new-privileges`, pids/memory limits, a healthcheck and the
 `x-logging` anchor (OPERATIONS.md "Container hardening"). A new service
 follows the same baseline; something it writes goes to a tmpfs or a volume.
 Security headers live in `infra/nginx.conf` only (never in a location
-block with its own `add_header`, which would drop them all).
+block with its own `add_header`, which would drop them all); Caddy sets a
+strict baseline on the few responses it makes itself (redirect, 502/504).
+A route whose body can exceed nginx's 8 MB default needs its own location
+with the matching `client_max_body_size` (the study save and the upload
+route have one; `scripts/e2e-smoke.mjs` checks the study save).
 
 Account deletion (`backend/src/modules/account/deletion.ts`) is replayed after
 a restore from the deletion journal (`deletion-journal.ts`): keep the purge
@@ -183,6 +187,14 @@ and the `"Video"` fillfactor last). Its schema was compared with the old
 chain's (`pg_dump --schema-only`): identical apart from the simplifications made
 with the reset. Schema changes from now on are ordinary migrations on top of
 it (steps below).
+
+Until the first production deployment there is no backward compatibility:
+`20260929000000_init` itself may still be amended (as it was for
+`AccountDeletionJournal`), and Prisma does not notice — a database or a
+backup made before an amendment lacks the change while `migrate status`
+says it is up to date (a restore of such a backup then fails at the journal
+replay, after replacing the data). Recreate such databases (below) and
+discard such backups; take new ones.
 
 A database created before the reset still carries the old history, which no
 migration upgrades: `prisma migrate deploy` fails with P3005, or with P3018 and

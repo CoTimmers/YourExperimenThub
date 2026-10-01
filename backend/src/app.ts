@@ -75,6 +75,15 @@ export async function buildApp(options: BuildAppOptions = {}) {
     },
   });
 
+  // API answers are per user and change with every write: no browser or
+  // shared cache keeps them (errors included). A route that allows
+  // revalidation sets its own Cache-Control (the participant study payload:
+  // `private, no-cache` + ETag), which is kept; /media sets its own too.
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (req.url.startsWith('/api/') && !reply.hasHeader('cache-control')) reply.header('cache-control', 'no-store');
+    return payload;
+  });
+
   await app.register(errorPlugin);
   await app.register(nulGuard);
   await app.register(authPlugin);

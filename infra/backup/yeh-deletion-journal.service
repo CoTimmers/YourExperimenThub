@@ -20,3 +20,14 @@ ExecStart=/bin/bash /opt/yourexperimenthub/scripts/deletion-journal.sh export
 UMask=0077
 Nice=10
 TimeoutStartSec=15min
+# Light sandboxing, compatible with the Docker CLI (the socket is still
+# root-equivalent: this guards against mistakes, not against the job). The
+# file system is read-only but for BACKUP_DIR — create it first (OPERATIONS.md
+# "Install") and change this path together with BACKUP_DIR /
+# DELETION_JOURNAL_FILE — and root's rclone configuration and cache (the
+# off-site hook refreshes tokens there); /tmp is private.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/yourexperimenthub
+ReadWritePaths=-/root/.config/rclone -/root/.cache/rclone

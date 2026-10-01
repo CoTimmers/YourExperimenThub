@@ -3,8 +3,9 @@
 # YEH_DIR (this repository by default): the PostgreSQL database and the media
 # volume. OPERATIONS.md "Restore" and "Disaster recovery" are the runbooks.
 #
-# Usage: scripts/restore.sh [--force] [--yes] [--no-safety-backup] [--no-start] [--journal FILE] <backup>
+# Usage: scripts/restore.sh [--force] [--yes] [--no-safety-backup] [--no-start] [--journal FILE] [--allow-journal-gap] <backup>
 #   <backup>             a backup directory, a name in BACKUP_DIR, or `latest`
+#                        (the newest untagged backup; tagged ones by name only)
 #   --force              replace a target that already holds data (accounts,
 #                        videos, studies, media files); refused otherwise
 #   --yes                do not ask for confirmation (required without a terminal)
@@ -12,13 +13,19 @@
 #   --no-start           leave the stack stopped after the restore
 #   --journal FILE       a deletion journal to replay besides the local one
 #                        (e.g. the copy fetched from off-site on a new server)
+#   --allow-journal-gap  restore a backup older than the deletion journal's
+#                        coverage (accounts deleted in the gap come back)
 #
 # What it does, in order (no data is changed before step 4):
 #   1. checks the backup: SHA256SUMS, format, and for an encrypted backup that
 #      BACKUP_AGE_IDENTITY (the age identity file) opens it;
 #   2. starts the postgres service alone (creating the stack's volumes on a
-#      new host) and looks at the target; a target holding data is refused
-#      without --force;
+#      new host) and looks at the target; a target holding data — or whose
+#      rows cannot be counted — is refused without --force. Refused too: a
+#      backup taken by newer code (its migration is unknown to the stack's
+#      image; the image missing altogether is exit 3), and a backup older
+#      than the deletion journal keeps entries (the journal could not delete
+#      again the accounts deleted in between) without --allow-journal-gap;
 #   3. asks for confirmation, then copies the target database's deletion
 #      journal (if it can still be read) into the journal file;
 #   4. with --force, backs the current data up first (scripts/backup.sh --tag
@@ -34,8 +41,7 @@
 #      against the backup's index and the restored database's references;
 #   8. runs `prisma migrate status` with the stack's own image: pending
 #      migrations (a backup older than the code) are applied (by the migrate
-#      service, before the journal replay); migrations the code does not know
-#      stop the restore;
+#      service, before the journal replay);
 #   8b. replays the deletion journal ($DELETION_JOURNAL_FILE and --journal,
 #      OPERATIONS.md "The deletion journal"): accounts deleted after the backup
 #      was taken — which the backup brings back — are deleted again, each with
@@ -52,10 +58,12 @@
 # the safety backup.
 #
 # Exit status: 0 restored; 1 failed (the stack is left stopped when the data
-# was already being replaced); 2 usage; 3 prerequisite missing (Docker, the
-# backup, age or its identity, the stack's images); 4 refused: the target
-# holds data and --force was not given; 75 another backup/restore/verification
-# is running.
+# was already being replaced: the log ends with the exact command that
+# finishes the job); 2 usage; 3 prerequisite missing (Docker, the backup, age
+# or its identity, the stack's images); 4 refused: the target holds data and
+# --force was not given, or the backup is older than the deletion journal's
+# coverage and --allow-journal-gap was not given; 75 another backup/restore/
+# verification is running.
 
 set -euo pipefail
 
@@ -64,18 +72,20 @@ YEH_SCRIPT_NAME=restore
 source "$(dirname "${BASH_SOURCE[0]}")/backup-lib.sh"
 
 usage() {
-  sed -n '6,14p' "${BASH_SOURCE[0]}" | sed 's/^# //'
+  sed -n '6,17p' "${BASH_SOURCE[0]}" | sed 's/^# //'
 }
 
 force=false
 assume_yes=false
 safety_backup=true
 start_stack=true
+allow_journal_gap=false
 backup_arg=""
 journal_arg=""
 while (($# > 0)); do
   case "$1" in
     --force) force=true; shift ;;
+    --allow-journal-gap) allow_journal_gap=true; shift ;;
     --journal)
       [[ $# -ge 2 && -n $2 ]] || { usage >&2; exit "$EXIT_USAGE"; }
       journal_arg=$2
@@ -121,18 +131,51 @@ esac
 # Interpolated into the helper's shell: accept only what backup.sh writes.
 [[ $media_owner =~ ^[0-9]+:[0-9]+$ && $media_mode =~ ^[0-7]{3,4}$ ]] || die "$EXIT_FAILURE" "invalid media_owner/media_mode in the manifest"
 created_at="$(manifest_get "$manifest" created_at)"
-log "backup $(basename "$backup"): taken $created_at, migration $(manifest_get "$manifest" migration_latest), commit $(manifest_get "$manifest" git_commit | cut -c1-12), encryption $(manifest_get "$manifest" encryption)"
+created_epoch="$(date -u -d "$created_at" +%s 2>/dev/null)" || die "$EXIT_FAILURE" "invalid created_at in the manifest"
+backup_migration="$(manifest_get "$manifest" migration_latest)"
+[[ -n $backup_migration ]] || die "$EXIT_FAILURE" "the manifest names no migration_latest"
+log "backup $(basename "$backup"): taken $created_at, migration $backup_migration, commit $(manifest_get "$manifest" git_commit | cut -c1-12), encryption $(manifest_get "$manifest" encryption)"
 
 # --- 2. The target -----------------------------------------------------------------
 dc config --quiet || die "$EXIT_USAGE" "the stack's Compose configuration is invalid (see above; is its .env in place?)"
 project="$(compose_project)"
 mapfile -t services < <(dc config --services)
 log "target: Compose project '$project' in $YEH_DIR (services: ${services[*]})"
+
+# The deletion journal keeps an entry only so many days (journal_keep_days:
+# PRIVACY_BACKUP_RETENTION_DAYS + 1 by default). A backup taken before that
+# window holds accounts deleted between the backup and the window's start,
+# and no journal entry deletes them again: refused unless accepted.
+keep_days="$(journal_keep_days)"
+if ((keep_days > 0)); then
+  coverage_start=$(($(date -u +%s) - keep_days * 86400))
+  if ((created_epoch < coverage_start)); then
+    gap="accounts deleted between $created_at and $(date -u -d "@$coverage_start" +%Y-%m-%dT%H:%M:%SZ) are in this backup but no longer in the deletion journal (it keeps $keep_days days), so the restore would bring them back"
+    [[ $allow_journal_gap == true ]] \
+      || die 4 "the backup is older than the deletion journal's coverage: $gap. Restore a newer backup, or pass --allow-journal-gap and delete those accounts again by hand (OPERATIONS.md \"After a restore\"); nothing was changed"
+    warn "--allow-journal-gap: $gap — delete them again by hand (OPERATIONS.md \"After a restore\")"
+  fi
+fi
+
 dc up -d --wait postgres >&2 || die "$EXIT_PREREQUISITE" "the postgres service does not start"
 pg="$(running_container postgres)"
 [[ -n $pg ]] || die "$EXIT_PREREQUISITE" "the postgres service is not running"
 pg_image="$(docker inspect -f '{{.Config.Image}}' "$pg")"
 wait_for_postgres "$pg" 120 || die "$EXIT_PREREQUISITE" "PostgreSQL does not accept connections"
+
+# The stack's image must know the backup's migration. A backup taken by newer
+# code is refused here, before anything changes (the migrations a backup
+# predates are applied after the restore, step 8).
+image_migrations="$(dc run --rm --no-deps -T migrate ls -1 prisma/migrations </dev/null 2>&1)" || {
+  printf '%s\n' "$image_migrations" >&2
+  if grep -qi 'no such image\|unable to find image\|pull access denied' <<<"$image_migrations"; then
+    die "$EXIT_PREREQUISITE" "the stack's images are missing: run docker compose build, then restore again"
+  fi
+  die "$EXIT_FAILURE" "cannot list the migrations of the stack's image"
+}
+grep -qxF -- "$backup_migration" <<<"$image_migrations" \
+  || die "$EXIT_FAILURE" "the backup was taken by a newer version (migration $backup_migration, commit $(manifest_get "$manifest" git_commit)), unknown to the stack's image: check that version (or a newer one) out, rebuild (docker compose build) and restore again; nothing was changed"
+log "migrations: the stack's image knows the backup's migration"
 
 media_volume="$(compose_volume "$project" media)"
 if [[ -z $media_volume ]]; then
@@ -147,22 +190,47 @@ if [[ -z $media_volume ]]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/yeh-restore.XXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
+# From step 5 on, a failure leaves the stack stopped: the log then names the
+# backup being restored and the exact command that finishes the job.
+replacing=false
+retry_command=""
+safety_name=""
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
+on_exit() {
+  local status=$?
+  rm -rf -- "$work"
+  if ((status != 0)) && [[ $replacing == true ]]; then
+    log "the restore of $(basename "$backup") did not finish and the stack stays stopped.${safety_name:+ The data it was replacing is in the safety backup $safety_name.}"
+    log "fix the cause, then run the restore again with exactly (same environment): $retry_command"
+  fi
+}
+trap on_exit EXIT
 
 # Rows in any table but the migration history, and files in the media volume.
+# Fails closed: a database whose rows cannot be counted (damaged, missing)
+# counts as holding data.
 target_rows=0
-if db_row_counts "$pg" "$YEH_DB_NAME" >"$work/target-counts" 2>/dev/null; then
+target_counted=true
+if db_row_counts "$pg" "$YEH_DB_NAME" >"$work/target-counts" 2>"$work/target-counts.err"; then
   target_rows="$(awk -F '\t' '$1 != "_prisma_migrations" { s += $2 } END { printf "%d", s }' "$work/target-counts")"
+else
+  target_counted=false
+  warn "cannot count the rows of the target database ($(head -n 1 "$work/target-counts.err")): it counts as holding data"
 fi
 volume_listing "$pg_image" "$media_volume" >"$work/target-media" || die "$EXIT_FAILURE" "cannot read the media volume $media_volume"
 target_files="$(wc -l <"$work/target-media")"
 target_has_data=false
-if ((target_rows > 0 || target_files > 0)); then
+if [[ $target_counted != true ]] || ((target_rows > 0 || target_files > 0)); then
   target_has_data=true
-  if [[ $force != true ]]; then
-    die 4 "the target holds data ($target_rows database row(s), $target_files media file(s)); pass --force to replace it (a safety backup is taken first)"
+  if [[ $target_counted == true ]]; then
+    target_what="$target_rows database row(s), $target_files media file(s)"
+  else
+    target_what="a database that cannot be read, $target_files media file(s)"
   fi
-  log "the target holds $target_rows database row(s) and $target_files media file(s): they will be replaced"
+  if [[ $force != true ]]; then
+    die 4 "the target holds data ($target_what); pass --force to replace it (a safety backup is taken first; --no-safety-backup if the current data cannot or need not be saved)"
+  fi
+  log "the target holds $target_what: they will be replaced"
 fi
 
 # --- 3. Confirmation ------------------------------------------------------------------
@@ -179,7 +247,7 @@ fi
 # Deletions since the last copy (timer, backup) are in the database about to
 # be replaced: copy them first. A database too damaged to read (often why one
 # restores) leaves the last copy, which is at most ~15 minutes old.
-if ((target_rows > 0)); then
+if [[ $target_has_data == true ]]; then
   journal_save_from_db "$pg" "$YEH_DB_NAME" \
     || warn "the deletion journal of the database being replaced could not be read; the last copy in $DELETION_JOURNAL_FILE is used"
 fi
@@ -189,7 +257,20 @@ if [[ $target_has_data == true && $safety_backup == true ]]; then
   log "safety backup of the data being replaced"
   bash "$yeh_scripts_dir/backup.sh" --no-lock --no-prune --no-offsite --tag pre-restore \
     || die "$EXIT_FAILURE" "the safety backup failed; nothing was changed (--no-safety-backup skips it)"
+  safety_name="$(list_backups | grep -- '-pre-restore$' | tail -n 1)" || true
 fi
+
+# The command that finishes the job if a later step fails: the same backup
+# (by path, never `latest`), over whatever the failure left (--force), without
+# a safety backup of that half-restored state.
+retry=(bash "$yeh_scripts_dir/restore.sh" --force --yes --no-safety-backup)
+[[ $allow_journal_gap == true ]] && retry+=(--allow-journal-gap)
+[[ $start_stack == true ]] || retry+=(--no-start)
+[[ -n $journal_arg ]] && retry+=(--journal "$(cd "$(dirname "$journal_arg")" && pwd)/$(basename "$journal_arg")")
+retry+=("$backup")
+retry_command="$(printf '%q ' "${retry[@]}")"
+retry_command="${retry_command% }"
+[[ "$(manifest_get "$manifest" encryption)" == age ]] && retry_command="BACKUP_AGE_IDENTITY=$(printf '%q' "$BACKUP_AGE_IDENTITY") $retry_command"
 
 # --- 5. Stop everything but postgres ------------------------------------------------
 others=()
@@ -202,6 +283,7 @@ scale=()
 ((api_replicas > 1)) && scale=(--scale "api=$api_replicas")
 log "stopping ${others[*]}"
 dc stop "${others[@]}" >/dev/null 2>&1 || die "$EXIT_FAILURE" "stopping the services failed"
+replacing=true
 log "services stopped: from here on a failure leaves the stack stopped"
 
 # --- 6. Database ---------------------------------------------------------------------------------
@@ -307,6 +389,9 @@ elif ((ready_environments > 0)); then
 fi
 
 # --- 10. Start -------------------------------------------------------------------------------------------
+# The data is in place: a failure to start is fixed by looking at the logs
+# and `docker compose up -d`, not by restoring again.
+replacing=false
 if [[ $start_stack == true ]]; then
   log "starting the stack"
   dc up -d --wait --wait-timeout "${RESTORE_WAIT_TIMEOUT_SECONDS:-900}" "${scale[@]}" \

@@ -382,8 +382,12 @@ production behaviour.
   `PUBLIC_HOSTNAME` (`caddy_data` volume), redirects HTTP, speaks HTTP/2 and
   HTTP/3, and proxies to nginx over the internal `ingress` network. Its
   `public` network has IPv6 so IPv6 clients keep their address through
-  Docker's port forwarding. The overlay derives `PUBLIC_APP_URL`/`CORS_ORIGIN`
-  from `PUBLIC_HOSTNAME` and turns HSTS on.
+  Docker's port forwarding (Docker Engine ≥ 27). The overlay derives
+  `PUBLIC_APP_URL`/`CORS_ORIGIN` from `PUBLIC_HOSTNAME` and turns HSTS on.
+  Caddy fails fast when nginx is unreachable (5 s dial timeout, 502) and
+  bounds a silently dead connection (330 s for response headers, beyond
+  nginx's longest 300 s); only its own responses (the redirect, 502/504)
+  carry headers it sets — a strict baseline — proxied ones keep nginx's.
 - **Logs:** one `x-logging` anchor per Compose file (`LOG_DRIVER`: `local`,
   size-rotated, or `journald`, age-bounded by the host's journald
   retention); the notice's log retention (`PRIVACY_LOG_RETENTION_DAYS`) is
@@ -420,11 +424,17 @@ production behaviour.
   missing binaries log a prominent warning and surface in `/readyz`;
   graceful fallback is for bare-metal dev only.
 - **nginx specifics** (in `infra/nginx.conf`): `client_max_body_size` 8 MB
-  for JSON (the API accepts ≤ 3 MB) and, on the upload route only, matched
-  to `MAX_UPLOAD_MB` + headroom (520m for the default 500; raise both
-  together); `proxy_request_buffering off` on the upload
-  route; `proxy_buffering off` on `/media` and no response temp files
-  (the temp directory is a tmpfs); Docker-DNS `resolver 127.0.0.11`
+  by default (the API's JSON routes take ≤ 3 MB, 1 MB unless raised), and
+  two routes with their own location: the study save
+  (`PUT /research/experiments/:id/database`, 33m for the API's 32 MiB,
+  with the authoring rate limit) and the upload route (matched to
+  `MAX_UPLOAD_MB` + headroom, 520m for the default 500; raise both
+  together); both stream their body (`proxy_request_buffering off`): the
+  API authenticates before it reads a body and gates large saves itself,
+  so nothing anonymous is spooled into nginx's tmpfs;
+  `proxy_buffering off` on `/media` and no response temp files
+  (the temp directory is a tmpfs); `proxy_connect_timeout 5s` (a gone
+  replica fails fast with 502/504); Docker-DNS `resolver 127.0.0.11`
   with the upstream in a variable so scaled replica IPs re-resolve; one
   access-log format without the query string (mediaToken never logged);
   `POST /research/projects/validate` has its own location with a 180 s read
@@ -515,11 +525,17 @@ production behaviour.
   stated retention, an off-site hook, one lock shared with restore and
   verification. `scripts/backup-verify.sh` restores into isolated containers
   and compares migration, per-table row counts, media index and the
-  database's media references; `scripts/restore.sh` stops every writer and
-  cache holder (api, recommender, executor), recreates the database, checks
-  `prisma migrate status`, marks executor environments whose image is
-  missing as failed, replays the **deletion journal** and restarts the
-  stack. The journal (`AccountDeletionJournal`: random account id, type,
+  database's media references (after checking Docker's disk has room;
+  the throwaway PostgreSQL is memory-capped); `scripts/restore.sh` refuses,
+  before changing anything, a target it cannot inspect without `--force`, a
+  backup whose migration the image does not know, and a backup older than
+  the deletion journal's coverage without `--allow-journal-gap`; then it
+  stops every writer and cache holder (api, recommender, executor),
+  recreates the database, checks `prisma migrate status`, marks executor
+  environments whose image is missing as failed, replays the **deletion
+  journal** and restarts the stack (a failure on the way prints the exact
+  command that finishes it). `latest` is the newest untagged backup, never a
+  `pre-restore` safety copy. The journal (`AccountDeletionJournal`: random account id, type,
   choice, time — written with the flag that locks the account out) is copied
   out of the database every 15 minutes (`scripts/deletion-journal.sh`, and
   at every backup/restore) into a file next to the backups (optionally
@@ -527,6 +543,9 @@ production behaviour.
   replay` in the API image before the stack starts, so accounts deleted
   after the backup was taken are deleted again with their owners' choices.
   Entries expire with the backups (`PRIVACY_BACKUP_RETENTION_DAYS` + 1).
+  The retention refuses to delete anything when the clock looks wrong (the
+  newest backup dated in the future), and the timers wait for time
+  synchronization.
 
 ## Dev vs prod
 

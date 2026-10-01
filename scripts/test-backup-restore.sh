@@ -20,9 +20,12 @@
 #      (without age this part is skipped, and says so); then restore --force
 #      of it (else of the first backup) over the running stack scaled to two
 #      api replicas: safety backup taken, replicas back, data checked again;
+#      `latest` then still names that backup, not the newer safety backup;
 #   5. a damaged backup is refused by backup-verify and restore (exit 1),
 #      the stack untouched; a backup whose row count or media index was
-#      altered (checksums recomputed) fails verification; the off-site hook
+#      altered (checksums recomputed) fails verification; a backup taken by
+#      newer code (unknown migration) and one older than the deletion
+#      journal's coverage are refused before anything changes; the off-site hook
 #      (copy, then failure → exit 4); the lock (exit 75); the retention on 60
 #      days of synthetic backups (plus same-day and tagged ones);
 #   6. nothing printed contains the stack's secrets; nothing is left in Docker.
@@ -282,6 +285,14 @@ pass "safety backup $(basename "$safety") (encryption $expected_safety)"
 pass "both api replicas are back"
 node "$scripts/backup-test-data.mjs" verify "$base_url" "$work/state.json" || fail "restored data differs"
 pass "restored data identical through the API"
+# `latest` = the newest UNTAGGED backup, never the safety backup that is now
+# the newest of all (a failed restore re-run with `latest` would otherwise
+# restore the data it was replacing).
+expect_status_logged 0 "backup-verify.sh --integrity-only (latest) after the restore" "$work/verify-latest.log" \
+  bash "$scripts/backup-verify.sh" --integrity-only
+grep -q "verifying $(basename "$target") (integrity)" "$work/verify-latest.log" \
+  || fail "latest is not $(basename "$target"): $(grep -m 1 'verifying' "$work/verify-latest.log")"
+pass "latest is $(basename "$target"), not the safety backup $(basename "$safety")"
 
 say "damaged backup"
 damaged="$BACKUP_DIR/yeh-20000101T000000Z"
@@ -303,6 +314,24 @@ sed -i "s/^sha256\.media-index\.tsv=.*/sha256.media-index.tsv=$(sha256sum "$tamp
 (cd "$tampered" && sha256sum "$(manifest "$tampered" file.db)" "$(manifest "$tampered" file.media)" media-index.tsv manifest.txt >SHA256SUMS)
 expect_status 1 "backup-verify.sh when a media file's size differs from the index" bash "$scripts/backup-verify.sh" "$tampered"
 rm -rf -- "$tampered"
+# Refused before anything changes: a backup taken by newer code (its
+# migration unknown to the stack's image), and one older than the deletion
+# journal keeps entries (PRIVACY_BACKUP_RETENTION_DAYS + 1 = 31 days here).
+reseal() { (cd "$1" && sha256sum "$(manifest "$1" file.db)" "$(manifest "$1" file.media)" media-index.tsv manifest.txt >SHA256SUMS); }
+newer="$BACKUP_DIR/yeh-20000103T000000Z"
+cp -a "$plain" "$newer"
+sed -i 's/^migration_latest=.*/migration_latest=29991231000000_from_newer_code/' "$newer/manifest.txt"
+reseal "$newer"
+expect_status_logged 1 "restore.sh --force of a backup taken by newer code" "$work/restore-newer.log" bash "$scripts/restore.sh" --yes --force "$newer"
+grep -q "taken by a newer version" "$work/restore-newer.log" || fail "the refusal does not name the cause"
+! grep -q "services stopped" "$work/restore-newer.log" || fail "the stack was stopped before the migration check"
+rm -rf -- "$newer"
+old="$BACKUP_DIR/yeh-20000104T000000Z"
+cp -a "$plain" "$old"
+sed -i 's/^created_at=.*/created_at=2000-01-04T00:00:00Z/' "$old/manifest.txt"
+reseal "$old"
+expect_status 4 "restore.sh --force of a backup older than the deletion journal's coverage" bash "$scripts/restore.sh" --yes --force "$old"
+rm -rf -- "$old"
 node "$scripts/backup-test-data.mjs" verify "$base_url" "$work/state.json" || fail "a refused restore changed the data"
 pass "the stack is untouched"
 

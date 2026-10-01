@@ -71,7 +71,10 @@ gVisor cannot run); `/dev/kvm` is not needed. As root on the new server:
    `[sshd]`, `enabled = true`, `backend = systemd`.
 5. **Time.** `timedatectl` must say `System clock synchronized: yes`
    (`timedatectl set-ntp true`, systemd-timesyncd; or chrony). Certificates,
-   session expiry, backup names and retention depend on it.
+   session expiry, backup names and retention depend on it. Also
+   `systemctl enable systemd-time-wait-sync.service` (with chrony:
+   `chrony-wait.service`), so that the backup timers, which wait for
+   `time-sync.target`, never run on an unsynchronized clock after a boot.
 6. **Swap** — a buffer against a memory spike, not extra capacity (the
    container limits of [Sizing](#sizing) are what bounds memory):
    ```bash
@@ -79,7 +82,8 @@ gVisor cannot run); `/dev/kvm` is not needed. As root on the new server:
    echo '/swapfile none swap sw 0 0' >>/etc/fstab
    echo 'vm.swappiness=10' >/etc/sysctl.d/90-yeh-swap.conf && sysctl --system
    ```
-7. **Docker Engine** with the Compose plugin (≥ 2.24) from Docker's apt
+7. **Docker Engine** ≥ 27 (the TLS overlay's IPv6 network) with the Compose
+   plugin (≥ 2.24) from Docker's apt
    repository (docs.docker.com, "Install Docker Engine on Ubuntu/Debian"),
    then the [daemon settings](#docker-daemon-settings) below.
 8. **With Python projects:** `sudo scripts/install-gvisor.sh` after cloning
@@ -193,7 +197,7 @@ only (`INGRESS_SUBNET`, default `10.214.0.0/24`), and HSTS on
 | `HTTP_PORT`, `HTTPS_PORT` | `80`, `443` | `[address:]port` published on the host |
 | `STRICT_TRANSPORT_SECURITY` | `max-age=31536000` | the HSTS header; empty = none |
 | `INGRESS_SUBNET` | `10.214.0.0/24` | the Caddy → nginx network (nginx trusts it) |
-| `PUBLIC_IPV6` | `true` | IPv6 on Caddy's network; `false` if the host kernel has IPv6 disabled |
+| `PUBLIC_IPV6` | `true` | IPv6 on Caddy's network (Docker Engine ≥ 27 picks its subnet; older engines refuse it); `false` if the host kernel has IPv6 disabled |
 | `CADDY_MEM_LIMIT` | `256m` | Caddy's memory limit |
 
 The certificates, their keys and the ACME account are in the `caddy_data`
@@ -289,9 +293,12 @@ instead of the overlay:
 
 ### Security headers
 
-Every response carries the same headers, set in one place — the frontend
-nginx ([`infra/nginx.conf`](infra/nginx.conf)); neither Caddy nor a host
-proxy adds any:
+Every response of the site carries the same headers, set in one place — the
+frontend nginx ([`infra/nginx.conf`](infra/nginx.conf)); neither Caddy nor a
+host proxy adds any to them. The only responses nginx never sees — Caddy's
+redirect to HTTPS and its own 502/504 while nginx is down — get a strict
+baseline from the Caddyfile instead (`default-src 'none'` CSP, `nosniff`,
+`DENY`, `no-referrer`, CORP):
 
 | Header | Value | Why |
 |---|---|---|
@@ -360,6 +367,26 @@ a client sending its own `X-Forwarded-For` keeps its own budget; two clients
 get separate budgets. Behind a CDN or a load balancer in front of Caddy,
 Caddy would need that proxy in `trusted_proxies` — not configured here.
 
+### Timeouts and request sizes
+
+A dead upstream fails fast instead of holding the client:
+
+- **Caddy → nginx:** 502 when nginx cannot be reached within 5 s
+  (`dial_timeout`); 504 when response headers do not come within 330 s of
+  the request being sent (`response_header_timeout`) — a backstop for a
+  connection that died without a reset, longer than any wait nginx allows
+  itself, so nginx's own 504 answers first otherwise.
+- **nginx → API:** 5 s to connect (`proxy_connect_timeout`: a replica that
+  is gone gives 502/504 at once); 75 s to answer, except the Python-project
+  validation (180 s) and the upload (300 s); `/media` streams.
+- **Request bodies:** 8 MB by default (the API's JSON routes take ≤ 3 MB).
+  The study save (`PUT /api/v1/research/experiments/<id>/database`) allows
+  33 MB — the API's 32 MiB, a large imported history — and the upload
+  route `MAX_UPLOAD_MB` + 20 MB; both stream to the API without being
+  spooled in nginx's tmpfs (the API authenticates before it reads them). A
+  save above 256 KB must reach the API within 60 s (API-CONTRACT.md "Saving
+  a study"; the web app retries a dropped save).
+
 ## Container hardening
 
 Every service of the stack runs with the same baseline, and each one has
@@ -398,8 +425,8 @@ To look for yourself:
 
 The container limits are ceilings, not reservations: the host needs RAM for
 what runs at the same time, plus ~0.5 GB for the system and Docker. The
-worst case is the sum of the limits; keep it at or below the RAM (swap is a
-buffer, not capacity). Limits and budgets come from the Compose files and
+worst case is the sum of the limits plus those 0.5 GB; keep it at or below
+the RAM (swap is a buffer, not capacity). Limits and budgets come from the Compose files and
 the services' own startup checks (recommender and executor refuse to start
 when their budget does not fit their limit).
 
@@ -412,22 +439,26 @@ when their budget does not fit their limit).
 | recommender | 3 GB | research slots × (512 + 160 MB) + 128 MB dataset cache + 256 MB = 2 400 MB | `RECOMMENDER_MEM_LIMIT`, `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS` (1 slot: 1 056 MB, 2: 1 728 MB) |
 | frontend | 256 MB | nginx, rate-limit zones, spooled request bodies | `FRONTEND_MEM_LIMIT` |
 | caddy (TLS overlay) | 256 MB | TLS, HTTP/3 | `CADDY_MEM_LIMIT` |
-| migrate | 512 MB | a few seconds at each start | — |
+| migrate | 512 MB | a few seconds at each start, before the api replicas start: never adds to their peak | — |
+| backup verification (weekly, full mode) | 512 MB | the throwaway PostgreSQL of `backup-verify.sh` (its tar helpers need little) | `BACKUP_VERIFY_MEMORY` |
+| system and Docker | ~0.5 GB | always | — |
 | executor (overlay) | 640 MB | the executor process and its docker clients (590 MB budget) | `EXECUTOR_MEM_LIMIT`, `EXECUTOR_BODY_BUDGET_MB` |
 | executor sandboxes | 6 × 1 GB warm + 2 × 1 GB validations + 1 × 2 GB build = **10 GB** | researcher projects, environment builds | `MAX_WARM_SANDBOXES`, `EXECUTOR_SANDBOX_MEMORY_MB`, `MAX_CONCURRENT_VALIDATIONS`, `MAX_CONCURRENT_BUILDS`, `BUILD_MEMORY_MB` |
 | egress-proxy (overlay) | 128 MB | builds' PyPI traffic | — |
 
-**Profiles** (values for `.env`; the sums are the worst case):
+**Profiles** (values for `.env`; the sums are the worst case, in GB as Docker counts them: 1g = 1024m):
 
 | | Small | Medium | Large |
 |---|---|---|---|
 | Host | 4 GB RAM, 2 vCPU, 2 GB swap | 8 GB RAM, 4 vCPU, 2 GB swap | 32 GB RAM, 8 vCPU |
 | Python projects (executor) | no | yes, reduced | yes, defaults |
+| Backup verification on the server | `BACKUP_VERIFY_MODE=integrity` (the full restore test in the monthly drill, on your workstation) | same as small | full (default) |
 | postgres | `POSTGRES_MEM_LIMIT=1g`, `POSTGRES_SHARED_BUFFERS=256MB`, `POSTGRES_EFFECTIVE_CACHE_SIZE=1GB`, `POSTGRES_MAINTENANCE_WORK_MEM=128MB`, `POSTGRES_SHM_SIZE=128m`, `POSTGRES_MAX_CONNECTIONS=50` | same as small | defaults (2 GB) |
 | api | `API_MEM_LIMIT=1g` (uploads off, or `MAX_UPLOAD_MB=200`) | `API_MEM_LIMIT=1g` | defaults, `--scale api=2` (4 GB) |
-| recommender | `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS=1`, `RECOMMENDER_MEM_LIMIT=1280m` | same as small | defaults (3 GB) |
-| executor | — | `MAX_WARM_SANDBOXES=2`, `EXECUTOR_SANDBOX_MEMORY_MB=768`, `MAX_CONCURRENT_VALIDATIONS=1`, `MAX_CONCURRENT_EXECUTIONS=2`, `BUILD_MEMORY_MB=1024` (sandboxes ≤ 3.3 GB) + 640 MB + 128 MB | defaults (10 GB + 0.8 GB) |
-| Sum of limits | 1 + 1 + 1.25 + 0.25 + 0.25 = **3.75 GB** | 3.75 + 0.77 + 3.3 = **7.8 GB** | 2 + 4 + 3 + 0.5 + 10.8 = **20.3 GB** |
+| recommender | `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS=1`, `RECOMMENDER_MEM_LIMIT=1152m` (budget 1 056 MB) | same as small | defaults (3 GB) |
+| caddy (TLS overlay) | `CADDY_MEM_LIMIT=128m` | same as small | default (256 MB) |
+| executor | — | `MAX_WARM_SANDBOXES=2`, `EXECUTOR_SANDBOX_MEMORY_MB=768`, `MAX_CONCURRENT_VALIDATIONS=1`, `MAX_CONCURRENT_EXECUTIONS=2`, `BUILD_MEMORY_MB=1024` (sandboxes ≤ 3.25 GB) + 640 MB + 128 MB | defaults (10 GB + 0.8 GB) |
+| Sum of limits + system | 1 + 1 + 1.125 + 0.25 + 0.125 + 0.5 = **4.0 GB** | 3.5 + 0.75 + 3.25 + 0.5 = **8.0 GB** | 2 + 4 + 3 + 0.5 + 10.8 + 0.5 + 0.5 (verification) = **21.3 GB** |
 | Disk | 40 GB (uploads off) | 100 GB, or a second volume for backups | 500 GB+, backups on their own volume |
 
 CPU: nothing is CPU-capped but the sandboxes (`SANDBOX_CPUS`, `BUILD_CPUS`,
@@ -444,11 +475,13 @@ core per active query (`POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER`, 1).
 | Database | grows with studies: interactions, answers, synthetic-run audit rows (roughly 1 GB per few million interactions) |
 | Media | ≤ `MEDIA_TOTAL_MAX_GB` (50), and uploads keep `MEDIA_MIN_FREE_GB` (5) free |
 | Local backups | up to `BACKUP_KEEP_DAILY` + `BACKUP_KEEP_WEEKLY` (11) × (compressed dump + media archive); media barely compresses, so with 50 GB of media plan ~550 GB — or keep fewer local copies (e.g. `BACKUP_KEEP_DAILY=3`, `BACKUP_KEEP_WEEKLY=0`) and the rest off-site |
+| Backup verification (full mode, while it runs) | on Docker's disk: the restored database (≈ its live size) + every media file uncompressed, + `BACKUP_MIN_FREE_GB` (2) kept free — `backup-verify.sh` checks it before it starts and fails otherwise; with 50 GB of media, plan 50+ GB free on that disk or verify in integrity mode |
 | Logs | `local`: ≤ 100 MB per container (5 × 20 MB, compressed when rotated), ~1 GB for the whole stack; `journald`: `SystemMaxUse` |
 | Caddy's certificates | < 10 MB |
 
 A small VPS: set the small profile's variables, keep uploads off (or a low
-`MEDIA_TOTAL_MAX_GB`), leave the executor out, and move backups to a
+`MEDIA_TOTAL_MAX_GB`), leave the executor out, verify backups in integrity
+mode on the server (and fully in the monthly drill), and move backups to a
 second volume or reduce local retention as above.
 
 ## Logs
@@ -644,7 +677,11 @@ sudo editor /etc/yeh-backup.env
 sudo apt install age rclone
 
 # 3. Timers: a backup every night, a verification every Sunday, the deletion
-#    journal copied every 15 minutes, alerts on failure.
+#    journal copied every 15 minutes, alerts on failure. The units see a
+#    read-only file system except BACKUP_DIR: create it first (another
+#    BACKUP_DIR: change ReadWritePaths= in the three .service files too). They
+#    wait for time-sync.target (host checklist, "Time").
+sudo install -d -m 700 -o root -g root /var/backups/yourexperimenthub
 sudo cp /opt/yourexperimenthub/infra/backup/yeh-*.service \
         /opt/yourexperimenthub/infra/backup/yeh-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -690,7 +727,11 @@ of the server — the [off-site copy](#off-site-copies) does.
 5. Writes `manifest.txt` and `SHA256SUMS`, renames `.partial-<name>/` to
    `<name>/` (an interrupted run leaves no half backup), applies the
    retention, warns when the privacy notice promises a shorter retention
-   than the configured one, and runs the off-site hook.
+   than the configured one, and runs the off-site hook. The retention trusts
+   the clock, so it deletes nothing — and the run fails, which alerts — when
+   the clock looks wrong: the newest backup dated more than an hour in the
+   future (the clock went back), or a date before 2026. Fix the time
+   (`timedatectl`), then `bash scripts/backup.sh --prune-only`.
 
 **Consistency between database and media.** The dump comes first. Uploads
 write their files before their database row, and deletions remove the row
@@ -717,7 +758,8 @@ in place.
 
 `manifest.txt` records: `created_at`, `completed_at`, `host`,
 `compose_project`, `git_commit` (+ `git_dirty`) of the code that took it,
-`postgres_image` and `postgres_version`, `migration_latest` (the last
+`postgres_image` and `postgres_version`, `db_bytes` (the database's size on
+disk), `migration_latest` (the last
 applied Prisma migration) and `migrations_applied`, `encryption`
 (`none`/`age`), `media_compression`, the media volume's owner and mode,
 `media_files`, `media_bytes`, the name, `size.*` and `sha256.*` of every file,
@@ -735,7 +777,7 @@ cd /opt/yourexperimenthub
 
 bash scripts/backup.sh --tag before-upgrade   # a tagged backup (kept 7 days like the dailies)
 ls -l "$BACKUP_DIR"                           # the backups
-bash scripts/backup-verify.sh                 # verify the latest (or: … <name>)
+bash scripts/backup-verify.sh                 # verify the latest untagged backup (or: … <name>)
 bash scripts/backup.sh --prune-only           # apply the retention now (after lowering it)
 journalctl -u yeh-backup -n 50                # the last runs
 ```
@@ -749,17 +791,21 @@ at start and is not reversible otherwise.
 | Code | `backup.sh` | `restore.sh` | `backup-verify.sh` |
 |---|---|---|---|
 | 0 | backup stored (and copied off-site) | restored, stack healthy | verified |
-| 1 | failed, nothing kept | failed (a failure after the services stopped leaves the stack stopped) | a check failed: damage, mismatch, or the latest backup is too old |
+| 1 | failed, nothing kept — or stored, but the retention refused to run (clock) | failed (a failure after the services stopped leaves the stack stopped, and the log ends with the command that finishes the job) | a check failed: damage, mismatch, the latest backup is too old, or not enough disk space for the restore test |
 | 2 | usage / configuration | usage / configuration, or not confirmed | usage / configuration |
 | 3 | Docker, the running stack or `age` missing | Docker, the backup, `age`, the identity or the stack's images missing | Docker, a backup, `age` or the identity (full mode, encrypted backup) missing |
-| 4 | stored locally, **off-site copy failed** | refused: the target holds data and `--force` was not given | — |
+| 4 | stored locally, **off-site copy failed** | refused: the target holds data (or cannot be read) and `--force` was not given, or the backup is older than the deletion journal's coverage and `--allow-journal-gap` was not given | — |
 | 75 | another backup / restore / verification holds the lock | same | same |
 
 ### Alerts
 
-A backup that silently stops is the usual way to lose data. Both services
+A backup that silently stops is the usual way to lose data. The services
 run [`infra/backup/alert.sh`](infra/backup/alert.sh) on failure
-(`OnFailure=yeh-backup-alert@%n.service`; the cron file calls it too). Set
+(`OnFailure=yeh-backup-alert@%n.service`; the cron file calls it too). The
+deletion journal copy runs every 15 minutes, so it alerts only when it failed
+4 times in a row (an hour; e.g. Docker down, or a long restore with the
+database dropped), then once a day while it keeps failing — the runs in
+between log the error. Set
 `BACKUP_ALERT_CMD` in `/etc/yeh-backup.env` to anything that reaches you —
 mail, an ntfy/Matrix/Slack webhook — it gets the failed job as `$1` and its
 last log lines on stdin. The weekly verification also fails when the newest
@@ -841,6 +887,16 @@ and object lock (or append-only credentials) whose retention equals yours,
 and set `BACKUP_OFFSITE_PRUNE=false` so the provider's lifecycle rule, not
 the server, deletes old copies.
 
+**Checksums detect damage, not tampering.** `SHA256SUMS` and the manifest
+are not signed, and age encrypts to public keys: whoever can write the
+off-site location could replace a backup with one of their own making that
+verifies, decrypts and restores. The protection is the same as above:
+credentials that cannot overwrite or delete (object lock / append-only), so
+a stored copy stays what the server wrote. After a compromise of the server
+(whose credentials could still add new copies), restore from a copy taken
+before it. (Signing would need a key on the server — exactly what a
+compromised server would give away.)
+
 If the media store grows large (tens of GB), daily full archives become
 expensive to keep off-site; a deduplicating tool (restic, borg, kopia) for
 the media volume, with the same retention, is then the better off-site
@@ -852,10 +908,11 @@ counted in the privacy notice too.
 ## Verifying backups
 
 `yeh-backup-verify.timer` runs [`scripts/backup-verify.sh`](scripts/backup-verify.sh)
-every Sunday. In `full` mode (default) it restores the latest backup into a
+every Sunday. In `full` mode (default) it restores the latest backup (the
+newest untagged one: a nightly, never a `pre-restore` copy) into a
 PostgreSQL container of the backup's own image, with its own volumes (label
-`yeh.backup-verify`, no network, removed afterwards, never the stack's), and
-checks:
+`yeh.backup-verify`, no network, memory capped at `BACKUP_VERIFY_MEMORY`,
+512 MB, removed afterwards, never the stack's), and checks:
 
 - the latest backup is younger than `BACKUP_VERIFY_MAX_AGE_HOURS`;
 - `SHA256SUMS` and the manifest (format, the manifest's own checksums);
@@ -865,6 +922,13 @@ checks:
 - every media file of the archive is extracted with the size of the index,
   and every video file and thumbnail the database references exists — video
   files with the size the database recorded.
+
+Before creating anything it checks that Docker's disk (`docker info`'s
+`DockerRootDir`, usually the disk of the live database) can take the
+restored database and every media file and still keep `BACKUP_MIN_FREE_GB`
+free — otherwise it fails (exit 1, alert) rather than fill the disk under
+PostgreSQL ([Sizing](#sizing)). With a remote or virtualized Docker daemon
+whose directory is not on this machine it can only warn.
 
 `integrity` mode (`BACKUP_VERIFY_MODE=integrity` or `--integrity-only`) stops
 after the checksums: that is all a server without the key can do.
@@ -918,6 +982,10 @@ a restore applies it again.
 - **Retention:** an entry is kept `PRIVACY_BACKUP_RETENTION_DAYS` + 1 days —
   by then no backup that could hold the account is left — in the database
   (the API's daily retention job) and in the file (`DELETION_JOURNAL_KEEP_DAYS`).
+  A backup older than that (a copy kept longer than the notice says, a
+  provider snapshot) holds accounts whose deletion the journal no longer
+  records: `restore.sh` refuses it (exit 4) unless `--allow-journal-gap` —
+  then [After a restore](#after-a-restore) says what to do.
 - **The remaining window:** deletions not yet copied when the database is
   lost at once (a failed disk, a mistaken `docker compose down -v`): at most
   the last 15 minutes; for a lost server, those not yet copied off-site
@@ -937,7 +1005,7 @@ the drill above), export what is needed there, and leave production alone.
 sudo -i
 set -a; . /etc/yeh-backup.env; set +a
 cd /opt/yourexperimenthub
-bash scripts/restore.sh yeh-20261001T021503Z   # or `latest`, or a directory path
+bash scripts/restore.sh yeh-20261001T021503Z   # or `latest` (the newest untagged backup), or a directory path
 ```
 
 For an encrypted backup, bring the private key for the duration of the
@@ -948,9 +1016,16 @@ What it does (no data changes before step 4):
 
 1. checks `SHA256SUMS`, the format and, for an encrypted backup, that the
    identity opens it;
-2. starts the `postgres` service alone (creating the volumes on a new host)
-   and looks at the target: if it holds any data — a row in any table, a
-   media file — it stops with exit 4 unless you pass `--force`;
+2. refuses a backup older than the [deletion journal](#the-deletion-journal)
+   keeps entries (exit 4, `--allow-journal-gap` to accept); starts the
+   `postgres` service alone (creating the volumes on a new host); refuses a
+   backup whose migration the stack's image does not know — taken by newer
+   code: check out its `git_commit` or later, `docker compose build`, and
+   run it again (exit 1; the image missing altogether: exit 3); and looks
+   at the target: if it holds any data — a row in any table, a media file —
+   or its rows cannot even be counted, it stops with exit 4 unless you pass
+   `--force` (add `--no-safety-backup` if the current database cannot be
+   backed up);
 3. asks you to type the project name (`--yes` skips it; without a terminal
    `--yes` is required), then copies the target database's deletion journal
    into the journal file (if the database can still be read);
@@ -968,9 +1043,6 @@ What it does (no data changes before step 4):
    against the index and the restored database's references;
 8. runs `prisma migrate status` with the stack's own image: pending
    migrations (the code is newer than the backup) are applied now;
-   migrations the code does not know (the backup is newer than the
-   checkout) stop the restore — check out the manifest's `git_commit` or
-   later, `docker compose build`, and run it again;
    then replays the [deletion journal](#the-deletion-journal) (the local
    copy, plus `--journal FILE`): accounts deleted after the backup was taken
    are deleted again, before the stack starts;
@@ -979,8 +1051,12 @@ What it does (no data changes before step 4):
 10. starts the stack and waits until every service is healthy (`--no-start`
     leaves it stopped).
 
-A failure from step 5 on leaves the stack stopped with a message; fix the
-cause and run the restore again (`--force`), or restore the safety backup.
+A failure from step 5 on leaves the stack stopped; the log ends with the
+backup being restored, the safety backup (if one was taken), and the exact
+command that finishes the job — the same backup by its path (never
+`latest`), `--force --yes --no-safety-backup` (a safety backup of the
+half-restored state would be useless). Fix the cause and run it, or restore
+the safety backup instead.
 
 ### After a restore
 
@@ -995,6 +1071,14 @@ data this matters as much as for research data:
   and replay it before anyone uses the site. Deletions in the journal's
   window (the last ≤ 15 minutes before the database was lost) are not in
   it.
+- **With `--allow-journal-gap`** (a backup older than the journal's
+  coverage), accounts deleted between the backup and the start of that
+  coverage — the restore log gives both times — are back and nothing
+  deletes them again: find them in your records (privacy requests, the
+  API's `account deleted` log lines if still kept), delete them again — a
+  journal line per account (`<time>\t<account id>\t<researcher|participant>\t<withdraw|anonymize|->`)
+  replayed with the command of [The deletion journal](#the-deletion-journal)
+  — and record it.
 - **Other changes made after the backup are undone** — consent
   withdrawals, studies or videos deleted, everything participants and
   researchers did. Note the backup time and the incident in your records;
@@ -1145,9 +1229,11 @@ delete that account again from the journal; with
 and a `--force` restore over the running stack with its safety backup; after
 each restore the API must show the backed-up state — accounts sign in, the
 video and its thumbnail byte for byte, comments, the study's result tables,
-progress — and none of the later changes; damaged and tampered backups
-refused; the off-site hook, the lock, and the retention on synthetic
-backups. Everything it created in Docker is removed at the end, and it
+progress — and none of the later changes; `latest` still naming the
+restored backup, not the newer safety backup; damaged and tampered backups
+refused, and — before anything changes — a backup taken by newer code and
+one older than the deletion journal's coverage; the off-site hook, the
+lock, and the retention on synthetic backups. Everything it created in Docker is removed at the end, and it
 fails if anything is left.
 
 ```bash
@@ -1175,10 +1261,11 @@ without `age` the encrypted part is skipped (and says so).
 | `BACKUP_OFFSITE_CMD` | — | off-site hook (`sh -c`, `$1` = the new backup) |
 | `BACKUP_OFFSITE_TIMEOUT_SECONDS` | 21600 | the hook's time limit |
 | `BACKUP_OFFSITE_REMOTE`, `BACKUP_OFFSITE_KEEP_DAYS`, `BACKUP_OFFSITE_PRUNE`, `BACKUP_OFFSITE_ALLOW_PLAINTEXT` | —, local retention, `true`, `false` | settings of `infra/backup/offsite-rclone.sh` |
-| `BACKUP_MIN_FREE_GB` | 2 | disk to keep free after a backup |
+| `BACKUP_MIN_FREE_GB` | 2 | disk to keep free after a backup, and on Docker's disk during a full verification |
 | `BACKUP_LOCK_WAIT_SECONDS` | 3600 (restore: 600) | wait for another run |
 | `BACKUP_VERIFY_MODE` | `full` | `full` (restore test) or `integrity` (checksums) |
 | `BACKUP_VERIFY_MAX_AGE_HOURS` | 36 | the latest backup must be younger |
+| `BACKUP_VERIFY_MEMORY` | `512m` | memory limit of the verification's throwaway PostgreSQL |
 | `BACKUP_ALERT_CMD` | — | failure notification (`$1` = job, log on stdin) |
 | `RESTORE_WAIT_TIMEOUT_SECONDS` | 900 | how long `restore.sh` waits for the stack to become healthy |
 | `DELETION_JOURNAL_FILE` | `$BACKUP_DIR/deletion-journal.tsv` | the copy of the deletion journal |

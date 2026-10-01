@@ -351,8 +351,9 @@ services:
     read_only: true
     tmpfs:
       # Uploads spool under /app/uploads/tmp (the volume), not here; /tmp only
-      # needs room for runtime scratch files. tmpfs is charged to mem_limit.
-      - /tmp:rw,nosuid,nodev,size=128m
+      # needs room for runtime scratch files (nothing is executed from it).
+      # tmpfs is charged to mem_limit.
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
     cap_drop:
       - ALL
     security_opt:

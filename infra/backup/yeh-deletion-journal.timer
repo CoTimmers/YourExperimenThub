@@ -7,6 +7,12 @@
 
 [Unit]
 Description=YourExperimenThub deletion journal copy, every 15 minutes
+# Not before the clock is synchronized: backup names and the retention
+# depend on it (systemd-time-wait-sync.service, or chrony-wait.service, makes
+# time-sync.target wait for the first synchronization: OPERATIONS.md "Host
+# checklist").
+Wants=time-sync.target
+After=time-sync.target
 
 [Timer]
 OnCalendar=*:0/15

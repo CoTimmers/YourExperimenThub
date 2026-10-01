@@ -42,9 +42,11 @@
 # restore.sh report it; it was being deleted anyway). The upload spool tmp/
 # is left out.
 #
-# Exit status: 0 done; 1 failed; 2 usage/configuration; 3 prerequisite
-# missing (Docker, the running stack, age); 4 the backup is stored locally but
-# the off-site hook failed; 75 another backup/restore/verification is running.
+# Exit status: 0 done; 1 failed (nothing kept) — or the backup is stored but
+# the retention refused to run because the clock looks wrong; 2 usage/
+# configuration; 3 prerequisite missing (Docker, the running stack, age); 4 the
+# backup is stored locally but the off-site hook failed; 75 another backup/
+# restore/verification is running.
 
 set -euo pipefail
 
@@ -97,6 +99,10 @@ retention_days=$((keep_daily > 7 * keep_weekly ? keep_daily : 7 * keep_weekly))
 #   - weekly: the newest backup of each of the last $keep_weekly ISO weeks.
 # All of them are younger than max(keep_daily, 7 x keep_weekly) days when it
 # runs (the newest backup excepted, when backups stopped).
+# The retention trusts the clock, so it refuses to run (returns 1, deletes
+# nothing) when the clock looks wrong: before 2026, or earlier than the
+# newest backup's time (by more than an hour). The timers wait for time
+# synchronization (After=time-sync.target).
 prune_backups() {
   local now today dow week_start daily_cutoff weekly_cutoff name day backup_dow backup_week_start week keep in_daily_window
   local -A seen_day=() seen_week=()
@@ -109,6 +115,11 @@ prune_backups() {
   weekly_cutoff="$(date -u -d "$week_start -$((keep_weekly > 0 ? (keep_weekly - 1) * 7 : 0)) days" +%Y%m%d)"
   mapfile -t names < <(list_backups | LC_ALL=C sort -r)
   ((${#names[@]} > 0)) || return 0
+  # 1767225600 = 2026-01-01T00:00:00Z.
+  if ((now < 1767225600 || $(backup_epoch "${names[0]}") > now + 3600)); then
+    log "ERROR: retention refused, nothing deleted: the clock ($(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ)) looks wrong — the newest backup is ${names[0]}. Check the time synchronization (timedatectl), then: bash scripts/backup.sh --prune-only"
+    return 1
+  fi
   for name in "${names[@]}"; do
     keep=false
     day="${name:4:8}"
@@ -150,7 +161,7 @@ if [[ $take_lock == true ]]; then
 fi
 
 if [[ $prune_only == true ]]; then
-  prune_backups
+  prune_backups || exit "$EXIT_FAILURE"
   exit 0
 fi
 
@@ -269,7 +280,7 @@ IFS='|' read -r db_bytes pg_version <<<"$(sed -n 2p "$work/.facts")"
 
 # Room for the dump and the archive (upper bound: database size + media) plus
 # the floor, on the disk that probably also holds the live volumes.
-free_bytes="$(df -P -B1 "$BACKUP_DIR" | awk 'NR == 2 { print $4 }')"
+free_bytes="$(free_space_bytes "$BACKUP_DIR")"
 need_bytes=$((db_bytes + media_kib * 1024 + min_free_gb * 1024 * 1024 * 1024))
 ((free_bytes >= need_bytes)) \
   || die "$EXIT_FAILURE" "not enough disk space in $BACKUP_DIR: $((free_bytes / 1048576)) MiB free, up to $((need_bytes / 1048576)) MiB needed (database $((db_bytes / 1048576)) MiB + media $((media_kib / 1024)) MiB + BACKUP_MIN_FREE_GB=$min_free_gb)"
@@ -338,6 +349,7 @@ fi
   printf 'postgres_version=%s\n' "$pg_version"
   printf 'db_name=%s\n' "$YEH_DB_NAME"
   printf 'db_snapshot=%s\n' "$snapshot"
+  printf 'db_bytes=%s\n' "$db_bytes"
   printf 'migration_latest=%s\n' "$migration_latest"
   printf 'migrations_applied=%s\n' "$migrations_applied"
   printf 'encryption=%s\n' "$encryption"
@@ -364,8 +376,9 @@ finished=true
 log "done: $name — database $(stat -c %s "$final/$db_file") bytes, media $media_files file(s) / $media_bytes bytes → $(stat -c %s "$final/$media_file") bytes"
 
 # --- Retention ------------------------------------------------------------------------
+retention_refused=false
 if [[ $prune == true ]]; then
-  prune_backups
+  prune_backups || retention_refused=true
 fi
 
 # The privacy notice states how long backups are kept (PRIVACY_BACKUP_RETENTION_DAYS,
@@ -391,3 +404,4 @@ if [[ $offsite == true && -n ${BACKUP_OFFSITE_CMD:-} ]]; then
     exit 4
   fi
 fi
+[[ $retention_refused == false ]] || die "$EXIT_FAILURE" "the backup $name is stored, but the retention did not run (see above)"

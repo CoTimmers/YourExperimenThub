@@ -418,7 +418,10 @@ Operational notes:
   (Docker bypasses ufw for published ports, so nothing else publishes; the
   frontend's own port is loopback-only). Security headers — CSP, HSTS,
   `nosniff`, frame, referrer and permissions policies, COOP/CORP — are set in
-  one place, the frontend nginx ([OPERATIONS.md](OPERATIONS.md#security-headers)).
+  one place, the frontend nginx ([OPERATIONS.md](OPERATIONS.md#security-headers));
+  Caddy adds a strict baseline only to the responses it makes itself (the
+  redirect, 502/504). A dead upstream fails fast (connect timeouts of 5 s;
+  [OPERATIONS.md](OPERATIONS.md#timeouts-and-request-sizes)).
 - **Sessions over HTTPS** — the refresh cookie is `Secure` by default
   (`COOKIE_SECURE=true`), always when `PUBLIC_APP_URL` is https (the API
   refuses `COOKIE_SECURE=false` then). Browsers accept it on

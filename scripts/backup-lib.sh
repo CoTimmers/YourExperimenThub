@@ -142,6 +142,11 @@ yeh_lock() {
   printf 'pid=%s script=%s since=%s\n' "$$" "$YEH_SCRIPT_NAME" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$lockfile"
 }
 
+# Free bytes of the file system that holds a path (which must exist).
+free_space_bytes() {
+  df -P -B1 "$1" | awk 'NR == 2 { print $4 }'
+}
+
 # --- Backup directory ------------------------------------------------------------
 ensure_backup_dir() {
   umask 077
@@ -160,12 +165,16 @@ list_backups() {
   done | LC_ALL=C sort
 }
 
-# A backup given as a path, a name inside BACKUP_DIR, or `latest`.
+# A backup given as a path, a name inside BACKUP_DIR, or `latest`: the newest
+# UNTAGGED backup (the nightly ones). Tagged backups (--tag: pre-restore,
+# before-upgrade, …) are chosen by name only — a pre-restore safety backup
+# is always the newest, and `latest` must never mean the data a restore was
+# replacing.
 resolve_backup() {
   local arg=$1 name
   if [[ $arg == latest ]]; then
-    name="$(list_backups | tail -n 1)"
-    [[ -n $name ]] || die "$EXIT_PREREQUISITE" "no backup in $BACKUP_DIR"
+    name="$(list_backups | grep -E '^yeh-[0-9]{8}T[0-9]{6}Z$' | tail -n 1)" || true
+    [[ -n $name ]] || die "$EXIT_PREREQUISITE" "no untagged backup in $BACKUP_DIR (name a tagged one explicitly)"
     printf '%s\n' "$BACKUP_DIR/$name"
   elif [[ -d $arg ]]; then
     (cd "$arg" && pwd)
