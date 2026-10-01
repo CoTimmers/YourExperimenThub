@@ -35,6 +35,12 @@ RUN npm run build
 # root filesystem, a tmpfs on /tmp and no capability.
 FROM nginx:1.31.6-alpine@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2
 
+# Alpine's security fixes (pcre2, OpenSSL, libexpat…) between two upstream
+# rebuilds of the pinned image: resolved at build time like the API image's
+# packages (CONTRIBUTING.md "Not pinned"). nginx itself comes from nginx.org's
+# repository, which the image does not keep, so it is not touched.
+RUN apk upgrade --no-cache
+
 # Process-level settings (pid, temp paths, workers; infra/nginx-main.conf) and
 # the site: SPA + proxy + security headers + limit_req + access-log format.
 COPY --from=infra nginx-main.conf /etc/nginx/nginx.conf

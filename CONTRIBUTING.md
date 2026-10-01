@@ -426,7 +426,8 @@ Not pinned to exact content:
   build at the next security fix. An image built later than CI's scan can
   contain newer versions of them than the scanned one; likewise the Debian
   package the sandbox base installs (`libgomp1` in `sandbox/Dockerfile`, the
-  OpenMP runtime lightgbm/xgboost wheels need);
+  OpenMP runtime lightgbm/xgboost wheels need) and the Alpine security
+  updates the frontend image applies (`apk upgrade` in `frontend/Dockerfile`);
 - the engine binaries the locked Prisma packages download during `npm ci`
   (for their exact version);
 - on the runners: the apt packages (`age`; gVisor's `runsc` from its
@@ -524,8 +525,9 @@ reports advisories published since the last push. For each finding:
    yet; expires 2026-10-31), OpenSSL QUIC/DTLS CVEs in the Debian-based
    Python images (fixed in Debian on 2026-09-29, waiting for the rebuilt image;
    2026-10-31), PCRE2 in the same images (no service compiles a pattern with
-   it; reviewed 2026-10-01, waiting for the rebuilt image; 2026-10-31),
-   libexpat in the nginx image (never loaded; 2026-12-15); the
+   it; reviewed 2026-10-01, waiting for the rebuilt image; 2026-10-31); the
+   frontend image applies Alpine's security updates at build time instead
+   (`apk upgrade`), so it needs no exception; the
    postgres image's `gosu` is not scanned (its upstream policy and the
    reasons are in `security/trivyignore.yaml`).
 4. **A secret in the history is never allowlisted.** Revoke or rotate it

@@ -144,13 +144,3 @@ vulnerabilities:
       - pkg:deb/debian/libpcre2-8-0@10.46-1~deb13u2
     statement: "PCRE2 out-of-bounds write via a crafted pattern; no service here compiles a pattern with PCRE2 (Python's re is separate); fixed in Debian 10.46-1~deb13u3, waiting for the rebuilt python base image."
     expired_at: 2026-10-31
-
-  # --- libexpat of the nginx image (frontend) — reviewed 2026-09-30. Only
-  # fontconfig depends on it (for the optional image_filter module's libgd);
-  # infra/nginx-main.conf loads no dynamic module, so nginx never loads it.
-  # Fixed in Alpine's 2.8.5-r0; the next nginx image rebuild brings it.
-  # Scoped to the nginx image's package (libexpat 2.8.4-r0, Alpine 3.24).
-  - id: CVE-2026-93990
-    purls: [pkg:apk/alpine/libexpat@2.8.4-r0]
-    statement: "libexpat is only a dependency of fontconfig (image_filter module), which this nginx never loads; waiting for the rebuilt nginx image."
-    expired_at: 2026-12-15
