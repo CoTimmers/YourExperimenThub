@@ -32,6 +32,7 @@
  */
 
 import type { ApiErrorBody } from './types.ts'
+import { TERMS_ERROR_CODES, TERMS_REQUIRED_EVENT } from '../lib/terms.ts'
 
 const API_BASE = '/api/v1'
 const SESSION_HEADER = 'X-YEH-Session'
@@ -432,6 +433,8 @@ function errorFromBody(status: number, text: string, retryAfter?: string | null)
     }
   }
   const err = readErrorEnvelope(data)
+  // The account has not accepted the Terms of Use in force: the terms gate asks for them.
+  if (status === 403 && err.code === TERMS_ERROR_CODES.notAccepted) dispatch(TERMS_REQUIRED_EVENT)
   return new ApiError(status, err.code ?? 'UNKNOWN', err.message ?? `Request failed (${status})`, parseRetryAfter(retryAfter))
 }
 

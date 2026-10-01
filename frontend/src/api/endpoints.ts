@@ -85,6 +85,8 @@ export type RegisterInput =
       password: string
       /** The required "I have read the privacy notice" box. */
       privacyNoticeAcknowledged: true
+      /** The required "I accept the Terms of Use" box: the version the form showed (`TERMS_VERSION`). */
+      termsVersion: string
       /** "May contact me again for future studies" (off unless ticked); changed later with `updateAccount`. */
       contactAgain?: boolean
       /** The study link's language (`?lang=`): the email confirmation is written in it. */
@@ -100,6 +102,8 @@ export type RegisterInput =
       researcherSignupCode?: string
       /** The required "I have read the privacy notice" box. */
       privacyNoticeAcknowledged: true
+      /** The required "I accept the Terms of Use" box: the version the form showed (`TERMS_VERSION`). */
+      termsVersion: string
     }
 
 /** `GET /capabilities` (public): what this server offers (uploads), validated field by field. */
@@ -148,6 +152,15 @@ export async function me(options?: RequestOptions): Promise<User> {
  * A withdrawal reaches every study the account joined; a grant applies to
  * studies joined from then on.
  */
+/**
+ * `POST /account/terms` — accepts the Terms of Use `version` (the one this
+ * page shows); `409 TERMS_CHANGED` when the server's version is another one.
+ */
+export async function acceptTerms(version: string): Promise<User> {
+  const res = await api.post<{ user: User }>('/account/terms', { version })
+  return res.user
+}
+
 export async function updateAccount(input: { contactAgain: boolean }): Promise<User> {
   const res = await api.patch<{ user: User }>('/account', input)
   return res.user

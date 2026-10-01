@@ -13,6 +13,7 @@ import Navbar from '../components/Navbar'
 import { AuthContext, type AuthContextValue } from '../context/auth-context'
 import { resetPlatformCapabilitiesForTests } from '../lib/usePlatformCapabilities'
 import AdminPage from './AdminPage'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/admin', () => ({
   listAdminUsers: vi.fn(),
@@ -36,7 +37,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 function account(overrides: Partial<User> = {}): User {
   return {
     id: 'admin-1', email: 'admin@example.org', handle: 'operator', displayName: 'Operator', description: '', avatarColor: '#000',
-    accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, isAdmin: true, ...overrides,
+    accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null, isAdmin: true, ...overrides,
   }
 }
 

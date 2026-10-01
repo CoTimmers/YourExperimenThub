@@ -1,4 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
+import { Link } from 'react-router-dom'
 import { EXPERIMENT_LIMITS, PARTICIPANT_LANGUAGES, isParticipantLanguage, type ParticipantLanguage } from '../../lib/experimentContract.ts'
 import type { ExperimentPurpose, VideoFormat } from '../../lib/experiments.ts'
 import { FORMAT_OPTIONS, PURPOSE_OPTIONS } from './options.ts'
@@ -142,7 +143,9 @@ export default function StudyStep({
           Each participant row keeps when they agreed and which text ({consentText.length.toLocaleString()} / {EXPERIMENT_LIMITS.consentTextMaxLength.toLocaleString()} characters).
           Write it in the participant language; the surrounding buttons follow that language.
           {structureLocked ? ' Locked: participants have already agreed to this text.' : ' Once the first participant joins, the text can no longer change.'}
-          {' '}Leave it empty for no consent step.
+          {' '}Leave it empty for no consent step. You are the controller of your participants’ data: the text must meet
+          your ethics approval and the law (see the <Link to="/terms" target="_blank" rel="noopener" style={{ color: 'var(--link)' }}>Terms of Use</Link>{' '}
+          and the <Link to="/guide#consent-and-data-protection" target="_blank" rel="noopener" style={{ color: 'var(--link)' }}>researcher guide</Link>).
         </span>
       </div>
     </section>

@@ -17,6 +17,7 @@ import ForgotPasswordPage from './ForgotPasswordPage'
 import LoginPage from './LoginPage'
 import ResetPasswordPage from './ResetPasswordPage'
 import VerifyEmailPage from './VerifyEmailPage'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 // Password reset and email confirmation in the web app (API-CONTRACT.md
 // "Auth"): the token is read from the URL fragment and removed from the
@@ -45,12 +46,12 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const TOKEN = 'A'.repeat(20) + 'b_-'.repeat(7) + 'xy'
 const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null, logRetentionDays: null }
-const CAPABILITIES: PlatformCapabilities = { videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR }
+const CAPABILITIES: PlatformCapabilities = { videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } }
 
 function account(accountType: 'participant' | 'researcher', overrides: Partial<User> = {}): User {
   return {
     id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000',
-    accountType, createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: false, ...overrides,
+    accountType, createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: false, termsVersion: TERMS_VERSION, termsAcceptedAt: null, ...overrides,
   }
 }
 

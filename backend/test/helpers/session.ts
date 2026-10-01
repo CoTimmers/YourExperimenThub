@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import type { BuildAppOptions } from '../../src/app.js';
+import { TERMS_VERSION } from '../../src/modules/account/terms.js';
 
 // Registration and password changes hash at BCRYPT_ROUNDS; the default cost
 // (12) would add ~250 ms per call. Set before the app (and config) loads.
@@ -27,6 +28,8 @@ export interface RegisterBody {
   researcherSignupCode?: string;
   /** The required "I have read the privacy notice" box (`true`). */
   privacyNoticeAcknowledged?: boolean;
+  /** The required "I accept the Terms of Use" box: the version the form showed. */
+  termsVersion?: string;
   /** Participants only: "may contact me again for future studies". */
   contactAgain?: boolean;
   /** Participants only: the study link's language (the email confirmation's language). */
@@ -42,6 +45,7 @@ export function registerBody(overrides: Partial<RegisterBody> = {}): RegisterBod
     password: 'password123',
     accountType,
     privacyNoticeAcknowledged: true,
+    termsVersion: TERMS_VERSION,
     ...(accountType === 'researcher' ? { handle: `h_${suffix}`, displayName: `User ${suffix}` } : {}),
     ...overrides,
   };

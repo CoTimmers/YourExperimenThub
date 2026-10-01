@@ -180,6 +180,9 @@ export async function* personalDataChunks(userId: string, now = new Date()): Asy
       contactAgain: user.contactAgain,
       contactAgainUpdatedAt: iso(user.contactAgainUpdatedAt),
       privacyNoticeAcknowledgedAt: iso(user.privacyNoticeAcknowledgedAt),
+      // The Terms of Use accepted ("" = none) and when.
+      termsVersion: user.termsVersion,
+      termsAcceptedAt: iso(user.termsAcceptedAt),
     },
   };
   yield JSON.stringify(head).slice(0, -1);

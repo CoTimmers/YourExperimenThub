@@ -67,10 +67,12 @@ import {
   attachmentName,
   countTable,
   csvChunks,
+  exportFileTimestamp,
   exportStream,
   jsonArrayChunks,
   ownerRowSerializer,
   readTablePage,
+  studyExportMeta,
   studyJsonChunks,
   tableRows,
 } from './tables.js';
@@ -622,18 +624,25 @@ export default async function syncRoutes(app: FastifyInstance) {
     });
     if (!row) throw notFound('Experiment database not found');
     const table = query.table;
+    // The file name says what was exported and when (UTC): CODE-table[-source]-20261001T143005Z.csv.
+    const generatedAt = new Date();
+    const stamp = exportFileTimestamp(generatedAt);
     let chunks: AsyncIterable<string>;
     let filename: string;
     if (table) {
       const batches = tableRows(table, id, ownerRowSerializer(table), { source: query.source });
       chunks = query.format === 'csv' ? csvChunks(OWNER_TABLE_COLUMNS[table], batches) : jsonArrayChunks(batches);
-      filename = attachmentName([row.code, table, ...(query.source ? [query.source] : [])], query.format);
+      filename = attachmentName([row.code, table, ...(query.source ? [query.source] : []), stamp], query.format);
     } else {
-      chunks = studyJsonChunks(toDraft(row as Parameters<typeof toDraft>[0]), RESEARCH_TABLES.map((name) => ({
-        name,
-        batches: () => tableRows(name, id, ownerRowSerializer(name)),
-      })));
-      filename = attachmentName([row.code], 'json');
+      chunks = studyJsonChunks(
+        studyExportMeta('owner', row, generatedAt),
+        toDraft(row as Parameters<typeof toDraft>[0]),
+        RESEARCH_TABLES.map((name) => ({
+          name,
+          batches: () => tableRows(name, id, ownerRowSerializer(name)),
+        })),
+      );
+      filename = attachmentName([row.code, stamp], 'json');
     }
     reply
       .header('content-type', query.format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8')

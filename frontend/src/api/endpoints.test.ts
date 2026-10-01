@@ -15,6 +15,7 @@ import {
   register,
   submitResearchExperimentQuestionnaire,
 } from './endpoints'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('./client', async (importOriginal) => {
   const original = await importOriginal<typeof import('./client')>()
@@ -51,13 +52,13 @@ describe('personal-data export (GET /account/export)', () => {
 
 describe('request payloads match API-CONTRACT.md', () => {
   it('registers a participant with credentials only, a researcher with handle and display name', async () => {
-    await register({ accountType: 'participant', email: 'p@example.com', password: 'secret-123', privacyNoticeAcknowledged: true, contactAgain: true })
+    await register({ accountType: 'participant', email: 'p@example.com', password: 'secret-123', privacyNoticeAcknowledged: true, termsVersion: TERMS_VERSION, contactAgain: true })
     expect(vi.mocked(api.post).mock.calls[0]).toEqual(['/auth/register', {
-      accountType: 'participant', email: 'p@example.com', password: 'secret-123', privacyNoticeAcknowledged: true, contactAgain: true,
+      accountType: 'participant', email: 'p@example.com', password: 'secret-123', privacyNoticeAcknowledged: true, termsVersion: TERMS_VERSION, contactAgain: true,
     }])
-    await register({ accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab', privacyNoticeAcknowledged: true })
+    await register({ accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab', privacyNoticeAcknowledged: true, termsVersion: TERMS_VERSION })
     expect(vi.mocked(api.post).mock.calls[1]![1]).toEqual({
-      accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab', privacyNoticeAcknowledged: true,
+      accountType: 'researcher', email: 'r@example.com', password: 'secret-123', handle: 'lab', displayName: 'Lab', privacyNoticeAcknowledged: true, termsVersion: TERMS_VERSION,
     })
   })
 

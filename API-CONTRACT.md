@@ -40,7 +40,7 @@ applies the same check as `GET /videos/:id`:
 ## Capabilities
 | Method | Path | Auth | Returns |
 |---|---|---|---|
-| GET | /capabilities | – | `{ videoUploads: boolean, accountEmails: boolean, emailVerificationRequired: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `accountEmails`: password reset and email confirmation links can be sent (email delivery configured — `RESEND_API_KEY` — or a development/test server, which prints them; [Auth](#password-reset-and-email-confirmation)); `false` hides "Forgot your password?". `emailVerificationRequired`: researchers must confirm their address before research actions (`EMAIL_VERIFICATION_REQUIRED`, default `true`). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload (a direct visit explains it) but keeps "Your videos" (`/studio`); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR"), and `logRetentionDays`: the longest time server logs are kept (`PRIVACY_LOG_RETENTION_DAYS`, whole days 1–3650, or `null` when the operator states none; OPERATIONS.md "Logs") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured |
+| GET | /capabilities | – | `{ videoUploads: boolean, accountEmails: boolean, emailVerificationRequired: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays }, terms: { version, governingLaw, jurisdiction } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `accountEmails`: password reset and email confirmation links can be sent (email delivery configured — `RESEND_API_KEY` — or a development/test server, which prints them; [Auth](#password-reset-and-email-confirmation)); `false` hides "Forgot your password?". `emailVerificationRequired`: researchers must confirm their address before research actions (`EMAIL_VERIFICATION_REQUIRED`, default `true`). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload (a direct visit explains it) but keeps "Your videos" (`/studio`); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR"), and `logRetentionDays`: the longest time server logs are kept (`PRIVACY_LOG_RETENTION_DAYS`, whole days 1–3650, or `null` when the operator states none; OPERATIONS.md "Logs") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured. `terms`: the [Terms of Use](#terms-of-use) — `version` in force (`TERMS_VERSION`), and the governing law and the competent courts as the operator names them (`TERMS_GOVERNING_LAW`, `TERMS_JURISDICTION`, ≤ 200 characters each, `""` when not configured; the API warns at startup in production while they are unset); the web app's `/terms` page shows them |
 
 Researcher-only integrations are `GET /research/capabilities` (below). The web
 app reads both field by field (frontend `lib/platformCapabilities.ts` and
@@ -51,7 +51,7 @@ answers).
 | Method | Path | Auth | Body | Returns |
 |---|---|---|---|---|
 | GET | /auth/registration-options | – | – | `{ researcherSignup: "open" \| "code" \| "closed" }` |
-| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, contactAgain?, language? }` (`language` ∈ `en \| fr \| nl \| de`, default `en`: the study link's language, for the confirmation email) — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie; an email confirmation link is sent ([below](#password-reset-and-email-confirmation)) |
+| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true, termsVersion }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, termsVersion, contactAgain?, language? }` (`language` ∈ `en \| fr \| nl \| de`, default `en`: the study link's language, for the confirmation email) — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie; an email confirmation link is sent ([below](#password-reset-and-email-confirmation)). `409 TERMS_CHANGED` when `termsVersion` is not the version in force ([Terms of Use](#terms-of-use)) |
 | POST | /auth/login | – | `{ email, password }` | `{ user, accessToken }` + session cookie; `401` "Invalid credentials"; `403 ACCOUNT_SUSPENDED` for a [suspended](#administration) account (only with the right password) |
 | POST | /auth/refresh | cookie + `X-YEH-Session: 1` | – | `{ user, accessToken }` + rotated session cookie |
 | POST | /auth/logout | cookie + `X-YEH-Session: 1` | – | `204`, deletes the presented refresh token and clears the cookie (idempotent; no Bearer needed) |
@@ -93,13 +93,17 @@ registration carrying `handle`, `displayName` or `researcherSignupCode` is
 Researcher handles are 3–30 characters `[a-z0-9_]` (lower-cased) and may not
 start with `participant_` (`400 VALIDATION`).
 
-`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt, contactAgain, contactAgainUpdatedAt, emailVerified, isAdmin }` (`isAdmin`: a platform [administrator](#administration)).
+`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt, contactAgain, contactAgainUpdatedAt, emailVerified, isAdmin, termsVersion, termsAcceptedAt }` (`isAdmin`: a platform [administrator](#administration); `termsVersion` / `termsAcceptedAt`: the [Terms of Use](#terms-of-use) the account accepted, `""` / `null` for none).
 Public shapes never include `email`.
 
 Registration consents: `privacyNoticeAcknowledged` is the form's required
 "I have read the privacy notice" box — anything but `true` is `400
 VALIDATION` ("Confirm that you have read the privacy notice"); its time is
-stored with the account. `contactAgain` (participants only, default `false`)
+stored with the account. `termsVersion` is the form's required "I accept the
+Terms of Use" box: the version the form showed (missing or blank: `400
+VALIDATION` "Accept the Terms of Use"; another version than the one in force:
+`409 TERMS_CHANGED`, nothing created); the version and the time are stored
+with the account. `contactAgain` (participants only, default `false`)
 is "research teams may contact me again for future studies": stored with the
 account together with the time it was chosen (`contactAgainUpdatedAt`; `null`
 for researchers, whose `contactAgain` is always `false`) and changed with
@@ -177,6 +181,7 @@ the constants, drift-tested).
 | Method | Path | Auth | Body → Returns / notes |
 |---|---|---|---|
 | PATCH | /account | ✓ participant | `{ contactAgain: boolean }` (strict) → `{ user }` (own shape). A researcher is `400 VALIDATION` (no contact preference). Setting it `false` also sets `contactAgain: false` on every study row of the account (a withdrawal reaches every study already joined); `true` applies to studies joined from then on (a study keeps what was given when joining). `contactAgainUpdatedAt` is set either way |
+| POST | /account/terms | ✓ | `{ version }` (strict) → `{ user }` (own shape): accepts the [Terms of Use](#terms-of-use) in force — `409 TERMS_CHANGED` for another version (reload and read the current one). Accepting the version already accepted keeps the first time. Allowed to an account that has not accepted the version in force (it is the way out). 60/min per account |
 | GET | /account/export | ✓ | The personal-data export: a streamed JSON attachment (`content-disposition: attachment; filename="personal-data-<YYYY-MM-DD>.json"`, `cache-control: no-store`), read in keyset batches of at most 500 rows. See below. 5 per hour per account |
 | GET | /account/deletion-preview | ✓ | `{ accountType, participation: { studies, interactions, questionnaireResponses }, platform: { comments, commentLikes, reactions, subscriptions, watchHistory, videos, videoBytes }, invitations, research }` — what `DELETE /account` removes; `research` (researchers, else `null`): `{ studies, publishedStudies, sharedDatasets, participants, interactions, questionnaireResponses, activeSyntheticRuns, environments, publishedAlgorithms }` |
 | DELETE | /account | ✓ | `{ password, choice? }` (strict; `choice` ∈ `withdraw \| anonymize`, required for a participant account — `400 VALIDATION` without it — and refused for a researcher account) → `204` (deleted within about 10 seconds) or `202 { status: "pending" }` (the account is locked out and the rest is removed in the background: a large researcher account, or a purge that failed part-way; see below). The refresh cookie is cleared either way. Wrong password: `403 INVALID_PASSWORD`, nothing changes. 5/min per account, and nginx bounds it per IP like the credential endpoints. Re-authentication lock: wrong passwords of `DELETE /account` and `PATCH /auth/password` are counted per account; after 5 in a row each further one locks both for 1, 2, 4… minutes (at most an hour) — `429 RATE_LIMITED` with `retry-after`, the password not even checked; a correct password resets the count |
@@ -187,7 +192,8 @@ videoReactions, subscriptions, watchHistory, viewDeduplication, research,
 complete: true }`): `account` = the own
 shape (with `emailVerifiedAt` instead of `emailVerified`; `isAdmin` included) plus `subscriberCount` and `storageUsedBytes` (a decimal string);
 `consents` = `{ contactAgain, contactAgainUpdatedAt,
-privacyNoticeAcknowledgedAt }`; `sessions` = `[{ createdAt, expiresAt,
+privacyNoticeAcknowledgedAt, termsVersion, termsAcceptedAt }` (the [Terms of
+Use](#terms-of-use) accepted, `""` / `null` for none); `sessions` = `[{ createdAt, expiresAt,
 replacedAt }]` (never a token or its hash; the password hash never appears
 either); `emailLinks` = `[{ purpose, sentAt, expiresAt, usedOrReplacedAt }]`
 (password reset and email confirmation links, without the token or its hash); `videos` = the account's uploads (metadata, not the files); comments,
@@ -296,6 +302,30 @@ the choice and the counts.
   studies that listed the account's platform videos keep their rows; those
   videos become unplayable and their rows lose the video's details (see
   [platform rows](#platform-rows)).
+
+### Terms of Use
+The platform's Terms of Use (the web app's `/terms`, en/fr/nl/de) have a
+version, `TERMS_VERSION` (backend `modules/account/terms.ts`, frontend
+`lib/terms.ts`, drift-tested; `GET /capabilities` → `terms.version`), bumped
+when the text changes in substance. Registration records the version
+accepted ([Auth](#auth)); `POST /account/terms` accepts a new one.
+
+An account whose accepted version is not the one in force may still read
+(`GET`, `HEAD`, `OPTIONS`), accept the terms (`POST /account/terms`), sign
+out and refresh its session (cookie routes), download its data (`GET
+/account/export`), delete itself (`DELETE /account`), change its contact
+consent (`PATCH /account` — withdrawing a consent never waits for the terms),
+change its password (`PATCH /auth/password`) and ask for a new email
+confirmation link (`POST /auth/email/verification`); **every other
+state-changing request answers `403 TERMS_NOT_ACCEPTED`** before doing
+anything — research writes included (the web app keeps a participant's
+queued study events and sends them once the terms are accepted). On the
+routes that also serve anonymous visitors (`POST /videos/:id/view`, the
+administration), such an account counts as anonymous. The web app asks for
+the new version in a dialog that replaces the page (in a study, in the
+study's language); the terms, the privacy notice and the account settings
+stay usable. A page older than the terms in force gets `409 TERMS_CHANGED`
+on acceptance, and is asked to reload.
 
 ## Administration
 Platform administrators: accounts with `isAdmin`, which only the operator
@@ -425,7 +455,7 @@ owner routes (existence is not revealed).
 | GET | /research/experiments/:id/database | owner | Study summary `{ experiment, database: { experiment, videos, algorithms, feedbackQuestions }, counts: { videos, users, interactions, questionnaireResponses, syntheticLlmCalls, rankingEvents }, unavailableVideos: [{ videoId, participants, lastReportedAt }] }`: `experiment` is the complete draft (raw imports included), `videos` omit `metadataJson`. `unavailableVideos` lists the videos participants reported they could not play (`video_unavailable` events; each is [skipped](#completion) for that participant), most reported first, at most 200. Result tables are read with the tables endpoint or exported |
 | GET | /research/experiments/:id/tables/:table | owner | `?limit=1–500 (100)&cursor=` → `{ items, nextCursor, total }` for `table` ∈ `videos \| users \| interactions \| questionnaireResponses \| syntheticLlmCalls \| rankingEvents \| algorithms \| feedbackQuestions` (unknown table `400 VALIDATION`). A page holds at most `limit` rows **and** about 8 MiB of rows (at least one): pages of large rows — LLM calls keep prompts and answers of up to 200 000 characters each — are shorter than `limit`; follow `nextCursor` until it is `null`. Cursors (≤ 8 000 characters) are sealed and bound to the read they came from: the experiment (and its incarnation: an id deleted and created again does not match), the scope (the owner's tables or the [shared dataset](#published-algorithms-and-shared-datasets)), the table and the `source` filter — any other cursor is `400 VALIDATION` "Invalid cursor". Rows are the [table row shapes](#table-rows); keyset order: videos `(position, videoId)`, users `participantId`, interactions `interactionId`, questionnaire responses `(participantId, questionId)`, LLM calls `(createdAt, callId)`, ranking events newest first `(createdAt, id)`, algorithms `algorithmId`, questions `(position, questionId)`. `total` is the table's row count. `?source=imported\|runtime\|synthetic` (interactions only; any other table or value `400 VALIDATION`) reads the interactions of that source, newest first `(createdAt, interactionId)` descending — the order of the `(experimentId, source, createdAt DESC, interactionId DESC)` index; its cursors resume only that filtered view (another view's cursor `400`) and `total` counts the filtered rows |
 | GET | /research/experiments/:id/ranking-summary | owner | `{ total, firstAt, lastAt, groups: [{ algorithmId, source, outcome, reason, count, withWarnings, latencyMsTotal }], topWarnings: [{ message, count }] }` — every [ranking event](#ranking-events) of the experiment aggregated server-side (no row limit): one group per (arm, `source`, `outcome`, `reason`) with its event count, the events whose `warnings` list is not empty and the sum of `latencyMs` (average = `latencyMsTotal / count`), groups sorted by those four keys (code-point order); `firstAt`/`lastAt` the oldest/newest `createdAt` (ISO, `null` without events); `topWarnings` the five most frequent trimmed non-blank warning texts (occurrences over all events, most frequent first, ties by text). Rate limit as the tables endpoint |
-| GET | /research/experiments/:id/export | owner | `?format=csv\|json&table=<table>` → streamed attachment (`content-disposition: attachment; filename="<CODE>-<table>.<ext>"`, `cache-control: no-store`), read in keyset batches of at most 1 000 rows and about 8 MiB (at least one row) and written in chunks of about 1 MiB, so memory stays bounded whatever the rows hold. `format=json` + `table` → JSON array of rows; `format=json` without `table` → the whole study `{ experiment: <complete draft>, tables: { videos, users, interactions, questionnaireResponses, syntheticLlmCalls, rankingEvents, algorithms, feedbackQuestions } }`; `format=csv` requires `table` (`400` otherwise). `&source=imported\|runtime\|synthetic` (with `table=interactions` only, `400` otherwise) exports the interactions of that source in the filtered order of the tables endpoint (`filename="<CODE>-interactions-<source>.<ext>"`). CSV: UTF-8 BOM, header line, CRLF line ends, RFC 4180 quoting (cells with `,` `"` CR or LF are quoted, `"` doubled), cells starting with `=` `+` `-` `@` TAB or CR are prefixed with `'` (spreadsheet formula injection) |
+| GET | /research/experiments/:id/export | owner | `?format=csv\|json&table=<table>` → streamed attachment (`content-disposition: attachment; filename="<CODE>-<table>-<YYYYMMDDTHHMMSSZ>.<ext>"`, the UTC time of the export; `cache-control: no-store`), read in keyset batches of at most 1 000 rows and about 8 MiB (at least one row) and written in chunks of about 1 MiB, so memory stays bounded whatever the rows hold. `format=json` + `table` → JSON array of rows; `format=json` without `table` → the whole study `{ meta, experiment: <complete draft>, tables: { videos, users, interactions, questionnaireResponses, syntheticLlmCalls, rankingEvents, algorithms, feedbackQuestions } }` (`filename="<CODE>-<YYYYMMDDTHHMMSSZ>.json"`) where `meta` = `{ format: "yourexperimenthub-study-export", exportFormatVersion: 1, scope: "owner" \| "shared", generatedAt, studyId, studyCode ("" for a shared dataset), dataEpoch, syncVersion, appVersion (the API package version), appCommit (the image's `APP_COMMIT` build argument, "" when unknown), codebook (`${PUBLIC_APP_URL}/guide/codebook`) }` — every column, value and meaning is in [docs/CODEBOOK.md](docs/CODEBOOK.md), which a backend test keeps complete; `format=csv` requires `table` (`400` otherwise). `&source=imported\|runtime\|synthetic` (with `table=interactions` only, `400` otherwise) exports the interactions of that source in the filtered order of the tables endpoint (`filename="<CODE>-interactions-<source>-<YYYYMMDDTHHMMSSZ>.<ext>"`). CSV: UTF-8 BOM, header line, CRLF line ends, RFC 4180 quoting (cells with `,` `"` CR or LF are quoted, `"` doubled), cells starting with `=` `+` `-` `@` TAB or CR are prefixed with `'` (spreadsheet formula injection) |
 | PATCH | /research/experiments/:id | owner | `{ status?, shareData?, shareAlgorithm? }` (any other field → `400`) → `{ experiment: draftSummary }` (bumps `syncVersion`; raw import fields left out like `mine`). Publishing a study that is not published needs a confirmed email address (`403 EMAIL_NOT_VERIFIED`). The only way to change the sharing flags (a save keeps them): `shareData` requires the resulting status to be `published` (`400` otherwise); `shareAlgorithm` also sets `shared` on the built-in and researcher arm rows. **Publishing applies the draft's sharing choice**: a PATCH that makes a non-published study `published` without `shareData` sets `shareData` to the stored `shareDataOnPublish` (saved with the draft) in the same update, whichever client publishes; an explicit `shareData` wins. An explicit `shareData` on a study that stays published also becomes its `shareDataOnPublish` (the researcher's current choice); leaving `published` (unpublish, archive — which must withdraw a shared dataset with `shareData: false`) keeps the choice for the next publication. These rules and `shareData ⇒ published` are checked on the locked row, so concurrent PATCHes (archive + share) cannot both pass |
 | DELETE | /research/experiments/:id | owner | `204` |
 | POST | /research/experiments/:id/videos/enrich | owner | `{ force? = false, limit? 1–25 (25), youtubeApiKey? }` (any other field → `400`) → `{ summary: { scanned, enriched, partial, skipped, failed, remaining }, videos: [videoRow] }` where `videos` are the full rows (≤ 200) this call enriched plus rows another claimant finished while it waited. One bounded batch per request; `force: true` first re-marks every video for enrichment. When another claimant (the batch started by a save, the worker, another replica) holds the videos, the call waits for it (≤ 20 s) and `remaining` counts every video not enriched yet, including those in flight. Clients loop with `force: false` until `remaining === 0` or a batch makes no progress. Without the researcher's `youtubeApiKey` only public oEmbed fields are resolved |
@@ -459,7 +489,8 @@ What the participant pages record through `POST …/interactions` (all
 
 - `impression` — a set of videos shown to the participant. `recommendationSetId`
   is the `slateId` of the ranking event that produced the set (fixed
-  sequences — warm-up, training — use the phase name), `recommendedVideoIds`
+  sequences use the phase name: `warmup`, or `collection` for a
+  training-data study), `recommendedVideoIds`
   the set in order, `rank` the 1-based position of `videoId` in it. The id is
   derived from (participant, set, video, position), so revisits and reloads
   record it once. On a watch page (`metadata.role`):
@@ -1108,7 +1139,7 @@ include ranking events or LLM audit rows.
 | GET | /research/shared-datasets | researcher | `?limit&cursor` → `{ items: [{ id, name, ownerDisplayName, datasetName, videoFormat, participantCount, videoCount, userCount, interactionCount, algorithmCount, updatedAt, createdAt }], nextCursor }` — no study `code` (it is a participant credential) |
 | GET | /research/shared-datasets/:id/database | researcher | `{ experiment, database: { experiment, videos, algorithms, feedbackQuestions }, counts: { videos, users, interactions, questionnaireResponses } }` — anonymized summary: no `researcherId`, `code: ""` in both experiment objects (the study code is a participant credential), videos without `metadataJson` and with `enrichmentError: ""` |
 | GET | /research/shared-datasets/:id/tables/:table | researcher | `?limit=1–500 (100)&cursor=&source=` → `{ items, nextCursor, total }`, `table` ∈ `videos \| users \| interactions \| questionnaireResponses \| algorithms \| feedbackQuestions` (LLM calls and ranking events are never shared: `400`); `source` filters the interactions exactly like the owner tables endpoint; pages are bounded in bytes like the owner's, and a cursor of the owner's tables or of another dataset is `400` "Invalid cursor" (cursors seal raw ids: replayed elsewhere they would reveal them). Shared `users`, `interactions` and `questionnaireResponses` (without `source`) are ordered by a keyed hash of the raw id (secret, per experiment incarnation), never by the raw ids, so the order of the pseudonyms reveals nothing about the raw ids; exports follow the same order |
-| GET | /research/shared-datasets/:id/export | researcher | `?format=csv\|json&table=&source=` → streamed attachment like the owner export (anonymized rows; the whole-study JSON holds the shared experiment, without `code`, and the shared tables; `source` as for the owner export) |
+| GET | /research/shared-datasets/:id/export | researcher | `?format=csv\|json&table=&source=` → streamed attachment like the owner export (`filename="shared-<id>[-<table>][-<source>]-<YYYYMMDDTHHMMSSZ>.<ext>"`; anonymized rows; the whole-study JSON holds `meta` with `scope: "shared"` and `studyCode: ""`, the shared experiment, without `code`, and the shared tables; `source` as for the owner export) |
 
 Shared rows are explicit allow-lists: participant ids, interaction ids, slate
 ids (`recommendationSetId`) and questionnaire `submissionId`s are replaced by
@@ -1260,7 +1291,7 @@ client stops reading Python responses after 2 MiB.
     registration options 60/min
   - core mutations: 60/min/user · `POST /videos`: 10/hour/user · `POST /videos/:id/view`: 30/min/IP
   - administration (`/admin/*`, administrators only): reads 120/min · actions 30/min
-  - account: `PATCH /account` 60/min · `GET /account/export` 5/hour ·
+  - account: `PATCH /account` and `POST /account/terms` 60/min · `GET /account/export` 5/hour ·
     `GET /account/deletion-preview` 30/min · `DELETE /account` 5/min per
     account, and 10/min per IP (burst 5) at nginx
   - research: validate 30/min · rank 120/min per user, and per participant and
@@ -1282,13 +1313,13 @@ client stops reading Python responses after 2 MiB.
   ownership/CSRF `403 FORBIDDEN` · uploads disabled on this server
   `403 UPLOADS_DISABLED` · account deletion with a wrong password
   `403 INVALID_PASSWORD` · a research action before the email confirmation
-  `403 EMAIL_NOT_VERIFIED` · sign-in of a suspended account `403 ACCOUNT_SUSPENDED` · an unknown, used or expired account link
+  `403 EMAIL_NOT_VERIFIED` · a change before accepting the Terms of Use in force `403 TERMS_NOT_ACCEPTED` · sign-in of a suspended account `403 ACCOUNT_SUSPENDED` · an unknown, used or expired account link
   `400 INVALID_TOKEN` · no email delivery `503 EMAIL_DELIVERY_UNAVAILABLE` · missing-or-private `404 NOT_FOUND` ·
   conflicts `409 CONFLICT` (plus `CODE_TAKEN`, `EXPERIMENT_LOCKED`,
   `SYNTHETIC_RESULTS_EXIST`, `SYNTHETIC_RUN_ACTIVE`, `ENVIRONMENT_QUOTA_EXCEEDED`,
   `ENVIRONMENT_IN_USE`, `COMPUTE_QUOTA_EXCEEDED`, `QUESTIONNAIRE_ALREADY_SUBMITTED`,
   `QUESTIONNAIRE_CHANGED`, `INVITATION_QUOTA_EXCEEDED`, `INTERACTION_CONFLICT`,
-  `CONSENT_REQUIRED`, `CONSENT_CHANGED`) · size/quota
+  `CONSENT_REQUIRED`, `CONSENT_CHANGED`, `TERMS_CHANGED`) · size/quota
   `413 PAYLOAD_TOO_LARGE` / `QUOTA_EXCEEDED` · rate `429 RATE_LIMITED` · search
   `400 SEARCH_TERMS_TOO_SHORT`, `503 SEARCH_TIMEOUT` · study save `503 SAVE_BUSY` ·
   study join `503 STUDY_BUSY` ·

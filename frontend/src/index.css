@@ -410,7 +410,7 @@ fieldset.field {
   width: 100%;
 }
 
-/* Every page ends with the privacy notice link (Layout's SiteFooter). */
+/* Every page ends with the privacy notice and Terms of Use links (Layout's SiteFooter). */
 .site-footer {
   display: flex;
   justify-content: center;

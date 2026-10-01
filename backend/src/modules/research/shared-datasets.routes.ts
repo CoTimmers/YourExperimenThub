@@ -24,10 +24,12 @@ import {
   attachmentName,
   countTable,
   csvChunks,
+  exportFileTimestamp,
   exportStream,
   jsonArrayChunks,
   readTablePage,
   sharedRowSerializer,
+  studyExportMeta,
   studyJsonChunks,
   tableRows,
 } from './tables.js';
@@ -144,19 +146,25 @@ export default async function sharedDatasetsRoutes(app: FastifyInstance) {
     const query = SharedExportQuery.parse(req.query ?? {});
     const row = await sharedExperimentOrThrow(id);
     const table = query.table;
+    const generatedAt = new Date();
+    const stamp = exportFileTimestamp(generatedAt);
     let chunks: AsyncIterable<string>;
     let filename: string;
     if (table) {
       const shared = { experimentId: id, dataEpoch: row.dataEpoch };
       const batches = tableRows(table, id, sharedRowSerializer(table, row), { source: query.source }, undefined, shared);
       chunks = query.format === 'csv' ? csvChunks(SHARED_TABLE_COLUMNS[table], batches) : jsonArrayChunks(batches);
-      filename = attachmentName(['shared', id, table, ...(query.source ? [query.source] : [])], query.format);
+      filename = attachmentName(['shared', id, table, ...(query.source ? [query.source] : []), stamp], query.format);
     } else {
-      chunks = studyJsonChunks(toSharedExperiment(row), SHARED_RESEARCH_TABLES.map((name) => ({
-        name,
-        batches: () => tableRows(name, id, sharedRowSerializer(name, row), {}, undefined, { experimentId: id, dataEpoch: row.dataEpoch }),
-      })));
-      filename = attachmentName(['shared', id], 'json');
+      chunks = studyJsonChunks(
+        studyExportMeta('shared', row, generatedAt),
+        toSharedExperiment(row),
+        SHARED_RESEARCH_TABLES.map((name) => ({
+          name,
+          batches: () => tableRows(name, id, sharedRowSerializer(name, row), {}, undefined, { experimentId: id, dataEpoch: row.dataEpoch }),
+        })),
+      );
+      filename = attachmentName(['shared', id, stamp], 'json');
     }
     reply
       .header('content-type', query.format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8')

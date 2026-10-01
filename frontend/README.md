@@ -68,6 +68,21 @@ at http://localhost:3001.
     actions; `components/AdminGate.tsx` shows everyone else the not-found
     page, and the Navbar lists "Administration" for administrators only.
     Requests in `src/api/admin.ts`.
+  - `TermsPage.tsx` (`/terms`: the Terms of Use, texts in
+    `lib/i18n/terms/`, lazy per language like the privacy notice; the
+    operator, the governing law and the courts come from `GET
+    /capabilities`). `components/TermsGate.tsx` (in the layout) replaces the
+    page with the acceptance when the signed-in account has not accepted
+    `lib/terms.ts` `TERMS_VERSION` (in a study, in the study's language),
+    keeps `/terms`, `/privacy` and `/account` open with the acceptance above
+    them, and asks for a reload when the API answers `403
+    TERMS_NOT_ACCEPTED` to a page older than the server's terms.
+  - `GuidePage.tsx` (`/guide`, `/guide/codebook`): the researcher guide and
+    the export codebook, `../docs/*.md` imported with `?raw` at build time
+    (`vite.config.ts` and `vitest.config.ts` allow `../docs`; the Docker
+    build gets it as the named context `docs`) and rendered by
+    `lib/markdown.tsx` (a small renderer to React elements: no raw HTML,
+    only http(s), anchor, app and document links).
 - `src/components/` contains reusable interface elements, including the
   `DatabaseViewer` shared by the dashboard and public datasets.
 - `src/api/client.ts` owns authentication-aware HTTP behavior (in-memory access

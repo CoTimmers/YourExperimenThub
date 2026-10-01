@@ -19,6 +19,7 @@ import { config } from '../src/config.js';
 import { prisma } from '../src/lib/prisma.js';
 import { newId } from '../src/lib/ids.js';
 import { avatarColorFor } from '../src/lib/serialize.js';
+import { TERMS_VERSION } from '../src/modules/account/terms.js';
 import { ffmpegAvailable, generateThumbnail, probeDurationSec } from '../src/lib/ffmpeg.js';
 
 const execFileAsync = promisify(execFile);
@@ -468,7 +469,13 @@ async function main(): Promise<void> {
     accountType: 'researcher' as const,
     subscriberCount: 0, // set below from actual subscription rows
     createdAt: new Date(now - (560 + randInt(0, 90)) * DAY),
-  })).map((user) => ({ ...user, emailVerifiedAt: user.createdAt })); // demo addresses count as confirmed
+  })).map((user) => ({
+    ...user,
+    emailVerifiedAt: user.createdAt, // demo addresses count as confirmed
+    // Demo accounts accepted the Terms of Use in force.
+    termsVersion: TERMS_VERSION,
+    termsAcceptedAt: user.createdAt,
+  }));
 
   // ---- Subscriptions (each user follows 2–5 others) ------------------------
   const subscriptions: { subscriberId: string; channelId: string; createdAt: Date }[] = [];

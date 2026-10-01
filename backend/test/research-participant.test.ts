@@ -933,7 +933,7 @@ describe('shared datasets (C15)', () => {
       headers: viewer.headers,
     });
     expect(csv.statusCode).toBe(200);
-    expect(csv.headers['content-disposition']).toMatch(/filename="shared-.*-interactions-runtime\.csv"/);
+    expect(csv.headers['content-disposition']).toMatch(/filename="shared-.*-interactions-runtime-\d{8}T\d{6}Z\.csv"/);
     expect(csv.body.replace(/^\uFEFF/, '').trim().split('\r\n')).toHaveLength(7);
   });
 
@@ -945,7 +945,7 @@ describe('shared datasets (C15)', () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/csv');
-    expect(response.headers['content-disposition']).toMatch(/attachment; filename="shared-.*-users\.csv"/);
+    expect(response.headers['content-disposition']).toMatch(/attachment; filename="shared-.*-users-\d{8}T\d{6}Z\.csv"/);
     const lines = response.body.replace(/^﻿/, '').trim().split('\r\n');
     expect(lines[0]).toBe('experimentId,userId,source,profile,contactAgain,algorithmId,assignmentSource,joinedAt,consentedAt,consentTextHash,skippedVideoCount');
     expect(lines).toHaveLength(4);

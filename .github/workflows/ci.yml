@@ -262,7 +262,7 @@ jobs:
       - name: Build every image from its pinned base
         run: |
           docker build -t yeh-ci/api:scan backend/
-          docker build -t yeh-ci/frontend:scan --build-context infra=./infra frontend/
+          docker build -t yeh-ci/frontend:scan --build-context infra=./infra --build-context docs=./docs frontend/
           docker build -t yeh-ci/recommender:scan recommender/
           docker build -t yeh-ci/executor:scan --build-context sandbox=./sandbox executor/
           docker build -t yeh-ci/egress-proxy:scan infra/egress-proxy/

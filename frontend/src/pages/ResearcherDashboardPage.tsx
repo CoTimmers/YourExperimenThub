@@ -511,9 +511,14 @@ export default function ResearcherDashboardPage() {
           <h1>Researcher dashboard</h1>
           <p>{user ? `${user.displayName}'s private experiment workspace` : 'Private experiment workspace'}</p>
         </div>
-        <Link to="/researcher/experiments/new" className="btn btn-primary">
-          Create new experiment
-        </Link>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <Link to="/guide" className="btn">
+            Researcher guide
+          </Link>
+          <Link to="/researcher/experiments/new" className="btn btn-primary">
+            Create new experiment
+          </Link>
+        </div>
       </div>
 
       <div className="dash-stats" aria-label="Experiment summary">

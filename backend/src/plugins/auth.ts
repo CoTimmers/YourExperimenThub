@@ -2,8 +2,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
-import { unauthorized } from '../lib/errors.js';
+import { AppError, unauthorized } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
+import { TERMS_ERROR_CODES, termsAccepted } from '../modules/account/terms.js';
 
 export interface AuthUser {
   id: string;
@@ -18,6 +19,8 @@ export interface RequestUser extends AuthUser {
   emailVerified: boolean;
   /** A platform administrator (granted by the operator's CLI); modules/admin. */
   isAdmin: boolean;
+  /** The account accepted the Terms of Use in force (`termsVersion` = TERMS_VERSION). */
+  termsAccepted: boolean;
 }
 
 declare module 'fastify' {
@@ -84,6 +87,7 @@ async function authenticatedUser(token: string): Promise<RequestUser | null> {
       emailVerifiedAt: true,
       isAdmin: true,
       suspendedAt: true,
+      termsVersion: true,
     },
   });
   // A deletion or a suspension bumps authVersion too; the flags also cover a
@@ -96,8 +100,38 @@ async function authenticatedUser(token: string): Promise<RequestUser | null> {
     authVersion: user.authVersion,
     emailVerified: user.emailVerifiedAt !== null,
     isAdmin: user.isAdmin,
+    termsAccepted: termsAccepted(user.termsVersion),
   };
 }
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * What an account that has not accepted the Terms of Use in force may still
+ * change: accepting them, deleting the account (its data export is a GET;
+ * sign-out and the session refresh use the cookie, not this plugin), its
+ * contact consent (withdrawing a consent must stay as easy as giving it), its
+ * password, and asking for a new email confirmation link.
+ */
+const TERMS_EXEMPT_ROUTES = new Set([
+  'POST /api/v1/account/terms',
+  'DELETE /api/v1/account',
+  'PATCH /api/v1/account',
+  'PATCH /api/v1/auth/password',
+  'POST /api/v1/auth/email/verification',
+]);
+
+/** A state-changing request the account may not make before accepting the Terms of Use. */
+function blockedByTerms(req: FastifyRequest, user: RequestUser): boolean {
+  if (user.termsAccepted || SAFE_METHODS.has(req.method)) return false;
+  return !TERMS_EXEMPT_ROUTES.has(`${req.method} ${req.routeOptions.url ?? ''}`);
+}
+
+const termsNotAccepted = () => new AppError(
+  403,
+  TERMS_ERROR_CODES.notAccepted,
+  'The Terms of Use have changed: accept the new version to continue (POST /api/v1/account/terms).',
+);
 
 function extractBearer(req: FastifyRequest): string | null {
   const header = req.headers.authorization;
@@ -120,6 +154,8 @@ export default fp(async function authPlugin(app: FastifyInstance) {
     const token = extractBearer(req);
     const user = token ? await authenticatedUser(token) : null;
     if (!user) throw unauthorized();
+    // API-CONTRACT.md "Terms of Use": nothing changes before the new terms are accepted.
+    if (blockedByTerms(req, user)) throw termsNotAccepted();
     req.user = user;
   });
 
@@ -129,6 +165,9 @@ export default fp(async function authPlugin(app: FastifyInstance) {
     const token = extractBearer(req);
     if (!token) return;
     const user = await authenticatedUser(token);
-    if (user) req.user = user;
+    // A state-changing request of an account that has not accepted the Terms
+    // of Use counts as anonymous here (a view count; the administration
+    // routes then answer like an unknown route, as for anyone else).
+    if (user && !blockedByTerms(req, user)) req.user = user;
   });
 });

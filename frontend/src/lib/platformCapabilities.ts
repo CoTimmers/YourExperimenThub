@@ -26,6 +26,20 @@ export interface PlatformCapabilities {
   emailVerificationRequired: boolean
   /** Who runs this installation, for the privacy notice (`''` when the operator did not say). */
   privacy: PrivacyOperator
+  /** The Terms of Use in force and how the operator names their law and courts (`/terms`). */
+  terms: TermsSettings
+}
+
+/**
+ * `terms.version`: the Terms of Use version in force on the server (this
+ * build shows `TERMS_VERSION`); `governingLaw` and `jurisdiction`: as the
+ * operator names them (`TERMS_GOVERNING_LAW`, `TERMS_JURISDICTION`), `''`
+ * when not configured — the page then uses its generic wording.
+ */
+export interface TermsSettings {
+  version: string
+  governingLaw: string
+  jurisdiction: string
 }
 
 /**
@@ -49,6 +63,8 @@ export const UPLOADS_DISABLED_CODE = 'UPLOADS_DISABLED'
 
 export const EMPTY_PRIVACY_OPERATOR: PrivacyOperator = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null, logRetentionDays: null }
 
+export const EMPTY_TERMS_SETTINGS: TermsSettings = { version: '', governingLaw: '', jurisdiction: '' }
+
 /** What the web app assumes until the server answered (or when it could not be reached): nothing optional. */
 export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = {
   videoUploads: false,
@@ -56,6 +72,7 @@ export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = {
   // The server's default: a researcher's unconfirmed address is reported as such until the server says otherwise.
   emailVerificationRequired: true,
   privacy: EMPTY_PRIVACY_OPERATOR,
+  terms: EMPTY_TERMS_SETTINGS,
 }
 
 function text(value: unknown): string {
@@ -81,6 +98,16 @@ function normalizePrivacyOperator(value: unknown): PrivacyOperator {
   }
 }
 
+function normalizeTermsSettings(value: unknown): TermsSettings {
+  if (!value || typeof value !== 'object') return EMPTY_TERMS_SETTINGS
+  const candidate = value as Partial<Record<keyof TermsSettings, unknown>>
+  return {
+    version: text(candidate.version),
+    governingLaw: text(candidate.governingLaw),
+    jurisdiction: text(candidate.jurisdiction),
+  }
+}
+
 /** Field by field: anything but an exact `true` reads as unavailable (and only an exact `false` turns the email requirement off). */
 export function normalizePlatformCapabilities(value: unknown): PlatformCapabilities {
   if (!value || typeof value !== 'object') return DEFAULT_PLATFORM_CAPABILITIES
@@ -90,5 +117,6 @@ export function normalizePlatformCapabilities(value: unknown): PlatformCapabilit
     accountEmails: candidate.accountEmails === true,
     emailVerificationRequired: candidate.emailVerificationRequired !== false,
     privacy: normalizePrivacyOperator(candidate.privacy),
+    terms: normalizeTermsSettings(candidate.terms),
   }
 }

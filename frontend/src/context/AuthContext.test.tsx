@@ -11,6 +11,7 @@ import { AuthProvider } from './AuthContext'
 import type { AuthContextValue } from './auth-context'
 import { useAuth } from './useAuth'
 import { registerLogoutGuard } from '../lib/logoutGuards'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/endpoints', () => ({
   appendResearchExperimentInteraction: vi.fn(),
@@ -27,7 +28,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 function account(id: string): User {
-  return { id, email: `${id}@example.com`, handle: id, displayName: id, description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
+  return { id, email: `${id}@example.com`, handle: id, displayName: id, description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null }
 }
 
 let root: Root | null = null
@@ -323,7 +324,7 @@ describe('research data on a shared computer (logout / account switch)', () => {
     })
     // Same tab, next participant registers.
     await act(async () => {
-      await auth!.register({ accountType: 'participant', email: 'participant-2@example.com', password: 'password', privacyNoticeAcknowledged: true })
+      await auth!.register({ accountType: 'participant', email: 'participant-2@example.com', password: 'password', privacyNoticeAcknowledged: true, termsVersion: TERMS_VERSION })
     })
     let outcome: unknown
     await act(async () => {

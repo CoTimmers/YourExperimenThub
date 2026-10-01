@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { normalizePlatformCapabilities, UPLOADS_DISABLED_CODE } from '../../frontend/src/lib/platformCapabilities.ts';
 import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
 import { createTestVideo, mp4Bytes, multipartBody } from './helpers/media.js';
+import { TERMS_VERSION } from '../src/modules/account/terms.js';
 
 // The open-source default (API-CONTRACT.md "Capabilities" and "Videos"):
 // VIDEO_UPLOADS_ENABLED unset means no uploads. The test setup turns uploads
@@ -56,7 +57,7 @@ describe('a server with video uploads disabled (the default)', () => {
   it('says so in the public capabilities, without authentication', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/capabilities' });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } });
+    expect(response.json()).toEqual({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } });
     // The web app reads exactly these fields.
     expect(normalizePlatformCapabilities(response.json())).toEqual(response.json());
   });

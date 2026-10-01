@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizePlatformCapabilities, UPLOADS_DISABLED_CODE } from '../../frontend/src/lib/platformCapabilities.ts';
 import { normalizeResearchCapabilities } from '../../frontend/src/lib/researchCapabilities.ts';
+import { TERMS_VERSION } from '../src/modules/account/terms.js';
 import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
 import { createTestVideo } from './helpers/media.js';
 
@@ -35,7 +36,7 @@ describe('platform and research capabilities', () => {
   it('publishes the upload switch and the web app reads exactly these fields', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/capabilities' });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } });
+    expect(response.json()).toEqual({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } });
     expect(normalizePlatformCapabilities(response.json())).toEqual(response.json());
     const { UPLOADS_DISABLED_CODE: backendCode } = await import('../src/lib/errors.js');
     expect(UPLOADS_DISABLED_CODE).toBe(backendCode);

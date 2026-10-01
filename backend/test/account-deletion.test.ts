@@ -6,6 +6,7 @@ import { createTestVideo } from './helpers/media.js';
 import { FakeExecutor, configureFakeExecutor } from './helpers/executor.js';
 import { createExperiment, interactionRow, participantRef, videoRow } from './helpers/research.js';
 import { bearer, loginUser, refreshCookie, refreshSession } from './helpers/session.js';
+import { TERMS_VERSION } from '../src/modules/account/terms.js';
 
 // Self-service account deletion (API-CONTRACT.md "Account"): password
 // re-authentication, the participant's explicit choice (withdraw or keep
@@ -460,7 +461,7 @@ describe('account deletion', () => {
     // Registering the address again answers exactly like for any account that exists: no sign of a pending deletion.
     const registerAs = (email: string) => app.inject({
       method: 'POST', url: '/api/v1/auth/register',
-      payload: { accountType: 'participant', email, password: 'password-123', privacyNoticeAcknowledged: true },
+      payload: { accountType: 'participant', email, password: 'password-123', privacyNoticeAcknowledged: true, termsVersion: TERMS_VERSION },
     });
     const active = await createTestUser();
     const pending = await registerAs(researcher.email);

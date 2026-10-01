@@ -91,14 +91,28 @@ async function patientApi(method, path, options) {
   }
 }
 
+let termsVersionInForce = null;
+/** The Terms of Use version in force (GET /capabilities → terms.version): registration accepts exactly it. */
+async function currentTermsVersion() {
+  if (termsVersionInForce) return termsVersionInForce;
+  const { res, json } = await api('GET', '/api/v1/capabilities');
+  const version = json?.terms?.version;
+  if (res.status !== 200 || typeof version !== 'string' || !version) {
+    throw new Error(`GET /capabilities: no Terms of Use version (${res.status} ${JSON.stringify(json)})`);
+  }
+  termsVersionInForce = version;
+  return version;
+}
+
 async function registerUser(label, accountType) {
   const uniq = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const body = {
     email: `e2e-${label}-${uniq}@example.com`,
     password: 'e2e-password-123',
     accountType,
-    // The registration form's required "I have read the privacy notice" box.
+    // The registration form's required boxes: the privacy notice, and the Terms of Use (the version in force).
     privacyNoticeAcknowledged: true,
+    termsVersion: await currentTermsVersion(),
     // Participants register with credentials only; the server names them.
     ...(accountType === 'researcher' ? { handle: `e2e${label}${uniq}`.slice(0, 30), displayName: `E2E ${label}` } : {}),
   };

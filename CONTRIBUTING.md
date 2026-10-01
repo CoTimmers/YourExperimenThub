@@ -78,6 +78,7 @@ run with `NODE_ENV=test`.
 | `scripts/backup*.sh`, `scripts/restore.sh`, `scripts/deletion-journal.sh`, `infra/backup/` | Backups, restore, verification, the deletion journal ([OPERATIONS.md](OPERATIONS.md)) | volumes, media storage keys, the database's tables, account deletion |
 | `scripts/` | Setup, checks, and end-to-end smoke tests | repository-wide automation |
 | `.github/workflows/ci.yml`, `.github/dependabot.yml` | CI and automated dependency updates ([Continuous integration](#continuous-integration)) | a CI job, a pin, the update policy |
+| `docs/` | The researcher guide and the export codebook, rendered by the web app at `/guide` and `/guide/codebook` | what researchers read; any exported column (the codebook is drift-tested) |
 | `security/` | Scanner policies and reviewed exceptions (Trivy, gitleaks, npm/pip audit), pip-audit's lock ([Scanner findings](#scanner-findings)) | a scanner finding |
 
 ## Make a change
@@ -162,6 +163,25 @@ route have one; `scripts/e2e-smoke.mjs` checks the study save).
 Account deletion (`backend/src/modules/account/deletion.ts`) is replayed after
 a restore from the deletion journal (`deletion-journal.ts`): keep the purge
 idempotent, and record every new kind of account deletion in the journal.
+
+Exports: every column of a research table or export, and every key of the
+whole-study JSON `meta`, is documented in `docs/CODEBOOK.md`;
+`backend/test/codebook.test.ts` parses its tables and fails when a column is
+added, renamed or removed without the codebook saying what it is. A change of
+columns or meanings also increments `STUDY_EXPORT_FORMAT_VERSION`
+(`backend/src/modules/research/tables.ts`). The guide (`docs/RESEARCHER-GUIDE.md`)
+describes the builder and the participant flow: update it with them. Both are
+bundled into the web app at build time (`frontend/src/pages/GuidePage.tsx`;
+the frontend image gets `docs/` as the named build context `docs`); links
+between them and to their anchors are tested (`frontend/src/lib/markdown.test.tsx`).
+The renderer (`frontend/src/lib/markdown.tsx`) covers the Markdown subset the
+documents use and never renders raw HTML.
+
+Terms of Use: the texts are in `frontend/src/lib/i18n/terms/` (four
+languages, same structure, tested). A change in substance bumps
+`TERMS_VERSION` in `frontend/src/lib/terms.ts` and
+`backend/src/modules/account/terms.ts` (`backend/test/terms.test.ts` keeps
+them equal): every account then accepts the new version.
 
 When an endpoint, response shape, visibility rule, or error changes, update
 `API-CONTRACT.md` in the same commit. When a dependency or scaling assumption
@@ -307,7 +327,8 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 `e2e-smoke.mjs` targets `http://localhost:8080` and `e2e-research-algorithm.mjs`
 the API on `http://localhost:3001` by default; pass a URL argument or set
 `BASE_URL` to target another deployment. Both register researcher accounts, so
-they send `RESEARCHER_SIGNUP_CODE` when it is set, and confirm their email
+they send `RESEARCHER_SIGNUP_CODE` when it is set (and the Terms of Use
+version in force, read from `GET /capabilities`), and confirm their email
 address with a link printed by the operator command in the API image
 (`scripts/e2e-account-links.mjs`: `docker compose exec -T api node
 dist/cli/account-links.js` from this directory; against a development API set

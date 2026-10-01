@@ -1077,7 +1077,13 @@ export default function CreateExperimentPage() {
       <div className="builder-head">
         <div>
           <h1>{editingExperimentId ? 'Edit experiment' : 'Create experiment'}</h1>
-          <p>Configure the dataset, recommender algorithms, participant flow, and recorded feedback.</p>
+          <p>
+            Configure the dataset, recommender algorithms, participant flow, and recorded feedback. Step-by-step help is in
+            the <Link to="/guide" target="_blank" rel="noopener" style={{ color: 'var(--link)' }}>researcher guide</Link>;
+            your study runs under the platform’s{' '}
+            <Link to="/terms" target="_blank" rel="noopener" style={{ color: 'var(--link)' }}>Terms of Use</Link>: you are
+            responsible for its participants’ data, their information and consent.
+          </p>
         </div>
         <Link to="/researcher" className="btn">Back to dashboard</Link>
       </div>

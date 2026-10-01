@@ -1,6 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Prisma } from '@prisma/client';
+import { config } from '../../config.js';
+import { APP_VERSION } from '../../lib/app-version.js';
 import { dataKey } from '../../lib/data-keys.js';
 import { badRequest } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
@@ -768,12 +770,43 @@ export async function* jsonArrayChunks(batches: AsyncIterable<Row[]>): AsyncGene
   yield ']';
 }
 
-/** `{ "experiment": …, "tables": { name: [...] } }` streamed table by table. */
+/** `meta.format` and `meta.exportFormatVersion` of the whole-study JSON export (docs/CODEBOOK.md "meta"). */
+export const STUDY_EXPORT_FORMAT = 'yourexperimenthub-study-export';
+export const STUDY_EXPORT_FORMAT_VERSION = 1;
+
+/**
+ * The provenance block of a whole-study JSON export (docs/CODEBOOK.md
+ * "meta"): what produced the file, when, from which incarnation and save of
+ * the study, and where its columns are documented. A shared dataset's never
+ * names the study code (a participant credential).
+ */
+export function studyExportMeta(
+  scope: TableScope,
+  experiment: { id: string; code: string; dataEpoch: string; syncVersion: number },
+  generatedAt: Date,
+) {
+  return {
+    format: STUDY_EXPORT_FORMAT,
+    exportFormatVersion: STUDY_EXPORT_FORMAT_VERSION,
+    scope,
+    generatedAt: generatedAt.toISOString(),
+    studyId: experiment.id,
+    studyCode: scope === 'owner' ? experiment.code : '',
+    dataEpoch: experiment.dataEpoch,
+    syncVersion: experiment.syncVersion,
+    appVersion: APP_VERSION.version,
+    appCommit: APP_VERSION.commit,
+    codebook: `${config.PUBLIC_APP_URL.replace(/\/+$/, '')}/guide/codebook`,
+  };
+}
+
+/** `{ "meta": …, "experiment": …, "tables": { name: [...] } }` streamed table by table. */
 export async function* studyJsonChunks(
+  meta: unknown,
   experiment: unknown,
   tables: ReadonlyArray<{ name: string; batches: () => AsyncIterable<Row[]> }>,
 ): AsyncGenerator<string> {
-  yield `{"experiment":${JSON.stringify(experiment)},"tables":{`;
+  yield `{"meta":${JSON.stringify(meta)},"experiment":${JSON.stringify(experiment)},"tables":{`;
   for (const [index, table] of tables.entries()) {
     yield `${index === 0 ? '' : ','}${JSON.stringify(table.name)}:`;
     yield* jsonArrayChunks(table.batches());
@@ -783,6 +816,11 @@ export async function* studyJsonChunks(
 
 export function exportStream(chunks: AsyncIterable<string>): Readable {
   return Readable.from(chunks, { objectMode: false });
+}
+
+/** The UTC time of an export as it appears in its file name: `20261001T143005Z`. */
+export function exportFileTimestamp(at: Date): string {
+  return at.toISOString().replace(/\.\d{3}Z$/, 'Z').replaceAll('-', '').replaceAll(':', '');
 }
 
 export function attachmentName(parts: string[], extension: 'csv' | 'json'): string {

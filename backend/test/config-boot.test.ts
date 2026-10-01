@@ -205,6 +205,16 @@ describe('privacy notice operator (PRIVACY_*)', () => {
     expect(bootedConfig(linked)).toMatchObject({ PRIVACY_OPERATOR_NAME: '', PRIVACY_CONTACT_EMAIL: '', PRIVACY_POLICY_URL: 'https://example.org/privacy' });
   });
 
+  it('names the law and the courts of the Terms of Use as configured, and warns in production while they are unset', () => {
+    const terms = { TERMS_GOVERNING_LAW: undefined, TERMS_JURISDICTION: undefined };
+    expect(bootConfig({ ...production, ...terms }).stderr).toContain('Terms of Use incomplete: set TERMS_GOVERNING_LAW and TERMS_JURISDICTION');
+    expect(bootConfig({ ...terms }).stderr).not.toContain('Terms of Use incomplete');
+    const configured = bootConfig({ ...production, TERMS_GOVERNING_LAW: 'Belgium', TERMS_JURISDICTION: 'the courts of Brussels' });
+    expect(configured.stderr).not.toContain('Terms of Use incomplete');
+    expect(bootedConfig(configured)).toMatchObject({ TERMS_GOVERNING_LAW: 'Belgium', TERMS_JURISDICTION: 'the courts of Brussels' });
+    expect(bootConfig({ TERMS_GOVERNING_LAW: 'x'.repeat(201) }).status).toBe(1);
+  });
+
   it('refuses a malformed contact address or policy link', () => {
     const email = bootConfig({ PRIVACY_CONTACT_EMAIL: 'not an email' });
     expect(email.status).toBe(1);

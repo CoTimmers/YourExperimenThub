@@ -15,6 +15,7 @@ import { resetStudyJoins } from '../lib/studySession'
 import ExperimentPage from './ExperimentPage'
 import LoginPage from './LoginPage'
 import RegisterPage from './RegisterPage'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/endpoints', () => ({
   appendResearchExperimentInteraction: vi.fn(),
@@ -45,7 +46,7 @@ function FakeAuth({ children }: { children: ReactNode }) {
     login: vi.fn(),
     register: async (input: RegisterInput) => {
       registered(input)
-      const created: User = { id: 'participant-new', email: input.email, handle: 'participant_abc', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
+      const created: User = { id: 'participant-new', email: input.email, handle: 'participant_abc', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null }
       localStorage.setItem('yeh.activeAccountId', created.id)
       setProfile({ accountType: 'participant' })
       setUser(created)
@@ -183,7 +184,7 @@ describe('a recruitment link opened by someone without an account', () => {
     // The contact consent goes to the server with the account (never to browser storage),
     // and the study language, for the email confirmation.
     expect(registered.mock.calls[0]![0]).toEqual({
-      accountType: 'participant', email: 'new@example.com', password: 'correct horse', privacyNoticeAcknowledged: true, contactAgain: true, language: 'fr',
+      accountType: 'participant', email: 'new@example.com', password: 'correct horse', privacyNoticeAcknowledged: true, termsVersion: TERMS_VERSION, contactAgain: true, language: 'fr',
     })
     // Back on the study link: the join carries the recruitment id from the URL.
     expect(vi.mocked(endpoints.assignResearchExperimentParticipant).mock.calls[0]).toEqual(['exp-1', { externalId: 'PRO-7' }])

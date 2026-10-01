@@ -12,6 +12,7 @@ import { resetParticipantOutbox } from '../lib/experiments/outbox'
 import { resetStudyJoins } from '../lib/studySession'
 import { rememberStudySlate, resetStudySlates } from '../lib/studySlates'
 import WatchPage from './WatchPage'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/endpoints', () => ({
   appendResearchExperimentInteraction: vi.fn(),
@@ -34,7 +35,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const PARTICIPANT_ID = 'p-0123456789abcdef0123'
-const participant: User = { id: 'participant-1', email: 'p@example.com', handle: 'participant_x', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
+const participant: User = { id: 'participant-1', email: 'p@example.com', handle: 'participant_x', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null }
 
 function auth(current: User | null): AuthContextValue {
   return {

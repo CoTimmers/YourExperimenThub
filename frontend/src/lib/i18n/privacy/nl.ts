@@ -18,7 +18,7 @@ export const nl: PrivacyNoticeText = {
       heading: 'Wat het platform bewaart',
       items: [
         'Uw account: uw e-mailadres, uw wachtwoord (alleen als veilige, onomkeerbare hash), uw type account en, voor onderzoekers, de kanaalnaam en beschrijving die ze kozen. Deelnemersaccounts krijgen een gegenereerde naam, zodat geen enkele onderzoeks-ID een openbare naam wordt.',
-        'Uw keuzes: of onderzoeksteams u opnieuw mogen contacteren voor toekomstige onderzoeken, dat u deze verklaring hebt gelezen, en wanneer u die keuzes maakte.',
+        'Uw keuzes: of onderzoeksteams u opnieuw mogen contacteren voor toekomstige onderzoeken, dat u deze verklaring hebt gelezen, welke versie van de gebruiksvoorwaarden u hebt aanvaard, en wanneer u die keuzes maakte.',
         'Aanmeldsessies: wanneer elke aanmelding is gestart en wanneer ze verloopt (hoogstens 30 dagen). De sessiesleutel zelf wordt alleen als hash bewaard.',
         'Links per e-mail: of en wanneer u uw e-mailadres hebt bevestigd en, voor elke link die het platform u stuurt om uw adres te bevestigen of een nieuw wachtwoord te kiezen, wanneer die werd verzonden, wanneer die verloopt (hoogstens 48 uur) en of die werd gebruikt. De link zelf wordt alleen als hash bewaard.',
         'Uw deelname aan onderzoeken: voor elk onderzoek waaraan u deelneemt, een onderzoeksspecifieke deelnemers-ID die het platform toekent, de rekruterings-ID die u invoert (bijvoorbeeld uw Prolific-ID), de onderzoeksgroep waarin u terechtkwam, wanneer u deelnam en akkoord ging met de onderzoeksinformatie, wat u in het onderzoek deed (getoonde en bekeken video’s, kijktijd, beoordelingen, keuzes, geschreven feedback) en uw antwoorden op de slotvragen.',

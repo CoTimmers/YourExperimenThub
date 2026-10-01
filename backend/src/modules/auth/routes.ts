@@ -9,6 +9,8 @@ import { config, isProd } from '../../config.js';
 import { AppError, conflict, forbidden, rateLimited, unauthorized } from '../../lib/errors.js';
 import { authLimit, passwordForgotLimit, verificationEmailLimit } from '../../lib/rate-limits.js';
 import { avatarColorFor, toOwnUser } from '../../lib/serialize.js';
+import { TermsVersionSchema } from '../account/schemas.js';
+import { TERMS_VERSION, termsChanged } from '../account/terms.js';
 import { accountEmailsAvailable, requestPasswordReset, sendAccountLink } from './account-emails.js';
 import { claimAccountToken, findUsableAccountToken, supersedeAccountTokens } from './account-tokens.js';
 import { assertReauthAllowed, recordReauthFailure } from './reauth.js';
@@ -67,12 +69,15 @@ const RegisterSchema = z.discriminatedUnion('accountType', [
     displayName: z.string().trim().min(1).max(50),
     researcherSignupCode: z.string().max(200).optional(),
     privacyNoticeAcknowledged: PrivacyNoticeAcknowledgedSchema,
+    // The required "I accept the Terms of Use" box: the version the form showed.
+    termsVersion: TermsVersionSchema,
   }).strict(),
   z.object({
     accountType: z.literal('participant'),
     email: RegisterEmailSchema,
     password: RegisterPasswordSchema,
     privacyNoticeAcknowledged: PrivacyNoticeAcknowledgedSchema,
+    termsVersion: TermsVersionSchema,
     // "May contact me again for future studies": the participant's consent,
     // off unless ticked; changed later in the account settings.
     contactAgain: z.boolean().default(false),
@@ -184,6 +189,8 @@ export default async function authRoutes(app: FastifyInstance) {
 
   app.post('/register', authLimit(10), async (req, reply) => {
     const body = RegisterSchema.parse(req.body);
+    // The form showed another version than the one in force: reload and read it.
+    if (body.termsVersion !== TERMS_VERSION) throw termsChanged();
     const researcher = body.accountType === 'researcher' ? body : null;
     if (researcher) assertResearcherSignupAllowed(researcher.researcherSignupCode);
     const existing = await prisma.user.findFirst({
@@ -212,6 +219,8 @@ export default async function authRoutes(app: FastifyInstance) {
             contactAgain: participant?.contactAgain ?? false,
             contactAgainUpdatedAt: participant ? registeredAt : null,
             privacyNoticeAcknowledgedAt: registeredAt,
+            termsVersion: TERMS_VERSION,
+            termsAcceptedAt: registeredAt,
           },
         });
         break;

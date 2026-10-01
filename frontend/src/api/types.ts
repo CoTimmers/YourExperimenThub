@@ -50,6 +50,13 @@ export interface User {
    * server always sends it, absent counts as false.
    */
   isAdmin?: boolean
+  /**
+   * The Terms of Use version the account accepted (`''` = none) and when.
+   * When it is not the version this build shows (`TERMS_VERSION`), the app
+   * asks for the new terms before anything else (`TermsGate`).
+   */
+  termsVersion: string
+  termsAcceptedAt: string | null
 }
 
 export interface PublishedAlgorithmSummary {

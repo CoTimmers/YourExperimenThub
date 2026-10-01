@@ -72,6 +72,12 @@ model User {
   // a token (every session was revoked through authVersion); its videos and
   // studies stay as they are (API-CONTRACT.md "Administration").
   suspendedAt                 DateTime?
+  // The Terms of Use the owner accepted (modules/account/terms.ts
+  // TERMS_VERSION, "" = none) and when. A signed-in account whose version is
+  // not the current one must accept the new terms before any state-changing
+  // request (403 TERMS_NOT_ACCEPTED; API-CONTRACT.md "Terms of Use").
+  termsVersion                String          @default("")
+  termsAcceptedAt             DateTime?
 
   videos                  Video[]
   comments                Comment[]

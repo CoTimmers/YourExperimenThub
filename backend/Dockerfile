@@ -70,6 +70,13 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
     && chown -R node:node /app/uploads /app/prisma
 USER node
 
+# The git commit the image was built from, named by study exports (`meta`;
+# lib/app-version.ts): `APP_COMMIT=$(git rev-parse --short HEAD) docker
+# compose build` (docker-compose.yml passes it through). Empty = unknown.
+# Last, so a new commit only rebuilds this layer.
+ARG APP_COMMIT=""
+ENV APP_COMMIT=${APP_COMMIT}
+
 EXPOSE 3001
 
 # Exec form all the way down (the entrypoint ends with `exec node dist/server.js`),

@@ -234,6 +234,14 @@ const EnvSchema = z.object({
   // host deletes logs after that many days (LOG_DRIVER=journald with
   // journald's MaxRetentionSec, OPERATIONS.md "Logs").
   PRIVACY_LOG_RETENTION_DAYS: z.preprocess(emptyAsUndefined, z.coerce.number().int().min(1).max(3_650).optional()),
+  // Terms of Use (GET /capabilities, the web app's /terms page): the law that
+  // governs them and the courts with jurisdiction, as the operator wants them
+  // named (e.g. "Belgium" and "the courts of Brussels"). Unset, the page says
+  // the law of the country where the operator is established and the courts
+  // competent under the applicable rules. Have the terms reviewed by a lawyer
+  // (README.md "Terms of Use").
+  TERMS_GOVERNING_LAW: z.preprocess(emptyAsUndefined, z.string().trim().max(200).optional()),
+  TERMS_JURISDICTION: z.preprocess(emptyAsUndefined, z.string().trim().max(200).optional()),
   // The Compose stack's container log driver (docker-compose.yml passes its
   // LOG_DRIVER); only read to warn when the notice promises a log retention
   // that size-based rotation cannot guarantee. Unset outside Compose.
@@ -292,6 +300,8 @@ export const config = {
   PRIVACY_CONTACT_EMAIL: parsed.data.PRIVACY_CONTACT_EMAIL ?? '',
   PRIVACY_POLICY_URL: parsed.data.PRIVACY_POLICY_URL ?? '',
   PRIVACY_LOG_RETENTION_DAYS: parsed.data.PRIVACY_LOG_RETENTION_DAYS ?? null,
+  TERMS_GOVERNING_LAW: parsed.data.TERMS_GOVERNING_LAW ?? '',
+  TERMS_JURISDICTION: parsed.data.TERMS_JURISDICTION ?? '',
   LOG_DRIVER: parsed.data.LOG_DRIVER ?? '',
 };
 
@@ -407,6 +417,12 @@ if (isProd) {
       `Privacy notice incomplete: ${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not set. `
         + 'The /privacy page cannot name the operator (the data controller) or how to reach them; set them '
         + '(or PRIVACY_POLICY_URL to your own policy) — see README.md "Privacy / GDPR".',
+    );
+  }
+  if (!config.TERMS_GOVERNING_LAW || !config.TERMS_JURISDICTION) {
+    console.warn(
+      'Terms of Use incomplete: set TERMS_GOVERNING_LAW and TERMS_JURISDICTION (the /terms page names the governing '
+        + 'law and the competent courts), and have the terms reviewed by a lawyer — see README.md "Terms of Use".',
     );
   }
 }

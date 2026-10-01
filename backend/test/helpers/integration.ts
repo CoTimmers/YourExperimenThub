@@ -26,9 +26,10 @@ export async function buildTestApp(): Promise<FastifyInstance> {
  * confirmed address for research actions).
  */
 export async function createTestUser(
-  options: { accountType?: TestAccountType; email?: string; handle?: string; emailVerified?: boolean } = {},
+  options: { accountType?: TestAccountType; email?: string; handle?: string; emailVerified?: boolean; termsAccepted?: boolean } = {},
 ): Promise<TestUser> {
   const { prisma } = await import('../../src/lib/prisma.js');
+  const { TERMS_VERSION } = await import('../../src/modules/account/terms.js');
   const { signAccessToken } = await import('../../src/plugins/auth.js');
   const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
   const accountType = options.accountType ?? 'participant';
@@ -44,6 +45,8 @@ export async function createTestUser(
       avatarColor: '#3C3C3B',
       accountType,
       emailVerifiedAt: options.emailVerified === false ? null : new Date(),
+      // The Terms of Use in force are accepted unless the test says otherwise.
+      ...(options.termsAccepted === false ? {} : { termsVersion: TERMS_VERSION, termsAcceptedAt: new Date() }),
     },
   });
   const accessToken = signAccessToken({

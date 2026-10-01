@@ -120,6 +120,8 @@ CREATE TABLE "User" (
     "emailVerifiedAt" TIMESTAMP(3),
     "isAdmin" BOOLEAN NOT NULL DEFAULT false,
     "suspendedAt" TIMESTAMP(3),
+    "termsVersion" TEXT NOT NULL DEFAULT '',
+    "termsAcceptedAt" TIMESTAMP(3),
 
     CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );

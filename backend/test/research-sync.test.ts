@@ -460,7 +460,8 @@ describe('research experiment sync routes', () => {
 
     const csv = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/export?format=csv&table=interactions`, headers: owner.headers });
     expect(csv.statusCode).toBe(200);
-    expect(csv.headers['content-disposition']).toBe(`attachment; filename="${draft.code}-interactions.csv"`);
+    // The file name says what and when (UTC): CODE-table-YYYYMMDDTHHMMSSZ.
+    expect(csv.headers['content-disposition']).toMatch(new RegExp(`^attachment; filename="${draft.code}-interactions-\\d{8}T\\d{6}Z\\.csv"$`));
     expect(csv.body.startsWith('\uFEFFexperimentId,interactionId,userId,')).toBe(true);
     const lines = csv.body.split('\r\n');
     expect(lines).toHaveLength(7);
@@ -473,6 +474,20 @@ describe('research experiment sync routes', () => {
     const study = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/export?format=json`, headers: owner.headers });
     expect(study.statusCode).toBe(200);
     const exported = JSON.parse(study.body);
+    expect(study.headers['content-disposition']).toMatch(new RegExp(`^attachment; filename="${draft.code}-\\d{8}T\\d{6}Z\\.json"$`));
+    // Provenance first (docs/CODEBOOK.md "meta"), then the study and its tables.
+    expect(Object.keys(exported)).toEqual(['meta', 'experiment', 'tables']);
+    expect(exported.meta).toMatchObject({
+      format: 'yourexperimenthub-study-export',
+      exportFormatVersion: 1,
+      scope: 'owner',
+      studyId: draft.id,
+      studyCode: draft.code,
+      syncVersion: exported.experiment.syncVersion,
+      codebook: expect.stringMatching(/\/guide\/codebook$/),
+    });
+    expect(Date.parse(exported.meta.generatedAt)).not.toBeNaN();
+    expect(exported.meta.dataEpoch).toBe((await prisma.researchExperiment.findUniqueOrThrow({ where: { id: draft.id } })).dataEpoch);
     expect(exported.experiment).toMatchObject({ id: draft.id, videoIds: '' });
     expect(Object.keys(exported.tables)).toEqual([
       'videos', 'users', 'interactions', 'questionnaireResponses', 'syntheticLlmCalls', 'rankingEvents', 'algorithms', 'feedbackQuestions',
@@ -553,7 +568,7 @@ describe('research experiment sync routes', () => {
     const exportUrl = (query: string) => `/api/v1/research/experiments/${draft.id}/export?${query}`;
     const csv = await app.inject({ method: 'GET', url: exportUrl('format=csv&table=interactions&source=synthetic'), headers: owner.headers });
     expect(csv.statusCode).toBe(200);
-    expect(csv.headers['content-disposition']).toBe(`attachment; filename="${draft.code}-interactions-synthetic.csv"`);
+    expect(csv.headers['content-disposition']).toMatch(new RegExp(`^attachment; filename="${draft.code}-interactions-synthetic-\\d{8}T\\d{6}Z\\.csv"$`));
     const lines = csv.body.replace(/^\uFEFF/, '').trim().split('\r\n');
     expect(lines.slice(1).map((line) => line.split(',')[1])).toEqual(['syn-2', 'syn-1']);
     const json = await app.inject({ method: 'GET', url: exportUrl('format=json&table=interactions&source=imported'), headers: owner.headers });

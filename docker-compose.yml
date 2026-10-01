@@ -243,8 +243,13 @@ services:
 
   api:
     # One image for api and migrate: built here, tagged API_IMAGE (a local
-    # name by default; never pulled from a registry).
-    build: ./backend
+    # name by default; never pulled from a registry). APP_COMMIT (optional):
+    # the git commit study exports name (`APP_COMMIT=$(git rev-parse --short
+    # HEAD) docker compose build`).
+    build:
+      context: ./backend
+      args:
+        APP_COMMIT: ${APP_COMMIT:-}
     image: ${API_IMAGE:-yourexperimenthub-api:local}
     pull_policy: never
     environment:
@@ -347,6 +352,11 @@ services:
       # OPERATIONS.md "Logs"); the API warns when LOG_DRIVER cannot keep it.
       PRIVACY_LOG_RETENTION_DAYS: ${PRIVACY_LOG_RETENTION_DAYS:-}
       LOG_DRIVER: ${LOG_DRIVER:-local}
+      # Terms of Use (/terms; README.md "Terms of Use"): the governing law and
+      # the competent courts as you want them named. The API warns at startup
+      # while they are unset. Have the terms reviewed by a lawyer.
+      TERMS_GOVERNING_LAW: ${TERMS_GOVERNING_LAW:-}
+      TERMS_JURISDICTION: ${TERMS_JURISDICTION:-}
       # Schema sync is owned by the one-shot migrate service above.
       RUN_MIGRATIONS: "false"
     volumes:
@@ -397,10 +407,12 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-      # infra/nginx.conf lives outside the frontend context; expose it to the
-      # build as a named context (COPY --from=infra in frontend/Dockerfile).
+      # infra/nginx.conf and the researcher documentation (docs/, rendered by
+      # the web app at /guide) live outside the frontend context; expose them
+      # to the build as named contexts (COPY --from=… in frontend/Dockerfile).
       additional_contexts:
         infra: ./infra
+        docs: ./docs
     environment:
       # Behind a TLS terminator / load balancer: comma-separated IPs or CIDRs
       # of that upstream. nginx then takes the client address from its

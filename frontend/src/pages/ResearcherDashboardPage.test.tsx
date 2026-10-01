@@ -9,6 +9,7 @@ import { AuthContext, type AuthContextValue } from '../context/auth-context'
 import type { ExperimentDraft } from '../lib/experiments'
 import ResearcherDashboardPage from './ResearcherDashboardPage'
 import RankingOutcomePanel from './dashboard/RankingOutcomePanel'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/endpoints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/endpoints')>()),
@@ -26,7 +27,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const researcher: User = {
-  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true,
+  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null,
 }
 
 function auth(): AuthContextValue {

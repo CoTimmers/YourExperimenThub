@@ -12,6 +12,8 @@ development and tests, a Docker Compose stack in production.
 
 | If you want to… | Read or run… |
 |---|---|
+| Run a study as a researcher | [docs/RESEARCHER-GUIDE.md](docs/RESEARCHER-GUIDE.md) (in a running installation: `/guide`) |
+| Analyse exported study data | [docs/CODEBOOK.md](docs/CODEBOOK.md) (in a running installation: `/guide/codebook`) |
 | Try the project locally | [Development quickstart](#development-quickstart) |
 | Understand the system | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Change an API or data flow | [API-CONTRACT.md](API-CONTRACT.md) and [CONTRIBUTING.md](CONTRIBUTING.md) |
@@ -23,7 +25,7 @@ development and tests, a Docker Compose stack in production.
 | Update a deployment (and roll back) | [OPERATIONS.md](OPERATIONS.md#updating-a-deployment) |
 | Report a vulnerability; supply chain and scanning | [SECURITY.md](SECURITY.md) |
 | Understand CI, pins and Dependabot | [CONTRIBUTING.md](CONTRIBUTING.md#continuous-integration) |
-| Run it for real participants (GDPR) | [Privacy / GDPR](#privacy--gdpr) |
+| Run it for real participants (GDPR) | [Privacy / GDPR](#privacy--gdpr) and [Terms of Use](#terms-of-use) |
 
 ## Features
 
@@ -77,6 +79,16 @@ development and tests, a Docker Compose stack in production.
   data download (JSON) and self-service account deletion — participants
   choose to withdraw their study data or keep it unlinked from their account. See
   [Privacy / GDPR](#privacy--gdpr).
+- **Terms of Use** — `/terms` (en/fr/nl/de), accepted at registration
+  and again whenever a new version is published: researchers are the
+  controllers of their studies' data, the operator processes it on their
+  behalf, the service is provided "as is". A **template** to have reviewed
+  by a lawyer ([Terms of Use](#terms-of-use)).
+- **Researcher guide and export codebook** — rendered by the app at `/guide`
+  and `/guide/codebook` from [docs/](docs/) (the repository can stay
+  private); whole-study JSON exports carry a `meta` block (format version,
+  software version, study incarnation and save, time) and file names say
+  what and when.
 - **Minimal administration** — accounts the operator makes administrators
   (`node dist/cli/admin.js grant <email>`, never through the web) get an
   "Administration" page: search and page accounts, videos and studies;
@@ -337,7 +349,7 @@ server):
 
 ```bash
 git clone <repository> /opt/yourexperimenthub && cd /opt/yourexperimenthub
-cp .env.example .env && editor .env        # JWT_SECRET, DATA_KEY_SECRET, POSTGRES_PASSWORD, PRIVACY_*, …
+cp .env.example .env && editor .env        # JWT_SECRET, DATA_KEY_SECRET, POSTGRES_PASSWORD, PRIVACY_*, TERMS_*, …
 cat >>.env <<'ENV'
 COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml
 PUBLIC_HOSTNAME=experiments.example.org
@@ -611,6 +623,9 @@ runs it, why, what is collected, how long it is kept and how to withdraw.
   journald, [OPERATIONS.md](OPERATIONS.md#logs)). Anonymous view
   de-duplication keys are keyed digests kept ≤ 24 h.
 
+- Records the acceptance of the [Terms of Use](#terms-of-use) (version and
+  time) with every account and in its data download.
+
 **What it does not do**: it does not know your legal basis, keep a register
 of processing activities, sign data processing agreements or handle requests
 that arrive by email — those are yours. Account deletion removes data from the
@@ -620,6 +635,43 @@ after the backup again, from the deletion journal (random account ids and
 times, no personal data); other changes made since — a withdrawn consent,
 data deleted by a researcher — come back, and
 [OPERATIONS.md](OPERATIONS.md#after-a-restore) says what to do then.
+
+## Terms of Use
+
+The web app's Terms of Use (`/terms`, English, French, Dutch and German,
+linked from registration, every page's footer, every study's consent step
+and the builder) set the rules between the operator, researchers and
+participants: the service, accounts, **researchers as the controllers** of
+their studies' personal data (lawful basis, ethics approval, information and
+consent, recruitment and payment, minimization, retention, participants'
+requests, their content and code), **data processing terms** under which the
+operator processes study data on the researchers' behalf (GDPR Article 28:
+instructions, confidentiality, security, other processors, assistance,
+deletion, audits), participants, acceptable use, content licences, the
+service "as is" with liability limited **to the extent the law permits**
+(never for intent, gross negligence, death or injury, nor against mandatory
+consumer law), suspension, changes, governing law and contact.
+
+> **The text is a template.** Have it reviewed by a lawyer for your
+> institution and country before you open the platform, and adapt it
+> (`frontend/src/lib/i18n/terms/`, the four languages).
+
+**What you set** (`.env`): the operator is the one of the privacy notice
+(`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`); `TERMS_GOVERNING_LAW`
+and `TERMS_JURISDICTION` name the law and the courts as you want them shown
+(e.g. `Belgium`, `the courts of Brussels`). The API warns at startup in
+production while they are unset.
+
+**Acceptance.** Registration requires the box (the version the form shows;
+an older page gets `409 TERMS_CHANGED`), and the account stores the version
+and time — also in the personal-data download. **Changing the text** means
+bumping `TERMS_VERSION` in `frontend/src/lib/terms.ts` and
+`backend/src/modules/account/terms.ts` (a test keeps them equal) and
+deploying: every signed-in person is then asked to accept the new version
+(participants in the study's language), and until they do the API refuses
+their changes with `403 TERMS_NOT_ACCEPTED` — reading, downloading and
+deleting their data stay possible ([API-CONTRACT.md](API-CONTRACT.md#terms-of-use);
+[OPERATIONS.md](OPERATIONS.md#terms-of-use)).
 
 ## Testing
 
@@ -668,8 +720,8 @@ Base path `/api/v1` — full contract with shapes and conventions in
 
 | Area | Endpoints |
 |---|---|
-| Capabilities | `GET /capabilities` (public: `videoUploads`, `accountEmails`, `emailVerificationRequired`, privacy notice operator and retentions) |
-| Account | `PATCH /account` (contact consent) · `GET /account/export` · `GET /account/deletion-preview` · `DELETE /account` |
+| Capabilities | `GET /capabilities` (public: `videoUploads`, `accountEmails`, `emailVerificationRequired`, privacy notice operator and retentions, Terms of Use version, law and courts) |
+| Account | `PATCH /account` (contact consent) · `POST /account/terms` (accept the Terms of Use) · `GET /account/export` · `GET /account/deletion-preview` · `DELETE /account` |
 | Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` · `POST /auth/password/forgot` · `POST /auth/password/reset` · `POST /auth/email/verify` · `POST /auth/email/verification` |
 | Channels | `GET /channels/:handle` · `GET /channels/:handle/videos` · `PATCH /channels/me` |
 | Videos | `GET /videos` (feed: `recommended` / `latest` / `popular`) · `GET /videos/search` · `GET /videos/liked` · `GET /videos/mine` · `GET /videos/:id` · `GET /videos/:id/related` · `POST /videos` (upload, when enabled) · `PATCH /videos/:id` · `DELETE /videos/:id` · `POST /videos/:id/view` · `PUT /videos/:id/reaction` |

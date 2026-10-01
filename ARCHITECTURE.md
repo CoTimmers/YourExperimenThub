@@ -96,8 +96,8 @@ backend/
     lib/                    # storage adapter, ffmpeg, pagination/cursors, rate limits, magic bytes…
     modules/
       auth/                 # register (+ researcher gate), login, cookie refresh/logout, password, me
-      account/              # contact consent, personal-data export, self-service deletion (+ resume supervisor),
-                            # deletion journal (replayed after a restore)
+      account/              # contact consent, Terms of Use acceptance, personal-data export, self-service
+                            # deletion (+ resume supervisor), deletion journal (replayed after a restore)
       admin/                # administration (administrators only): accounts, videos, studies
       channels/  videos/  comments/  subscriptions/  history/  recommendations/
       research/             # routes.ts registers sync / participant / invitation / synthetic /
@@ -108,6 +108,8 @@ backend/
   test/                     # vitest: unit + app.inject() integration tests, one PostgreSQL database per file
 frontend/
   src/ api/ components/ context/ lib/ pages/   # lib/experimentContract.ts mirrors backend limits
+docs/                       # RESEARCHER-GUIDE.md and CODEBOOK.md (export columns, drift-tested by the backend),
+                            # rendered by the web app at /guide (frontend build context `docs`)
 executor/                   # sandbox executor (stdlib Python): Docker CLI driver, warm sandbox pool,
                             # environment builds, validation — the only component that drives Docker
 sandbox/                    # base image scientific-cpu-1 (hash-pinned), in-sandbox agent, `yeh` SDK
@@ -283,6 +285,16 @@ production behaviour.
   deletion and video removal reuse the owners' own paths
   (`account/deletion.ts`, `videos/deletion.ts`); each action writes an
   `admin_action` log line with ids only.
+- Terms of Use (`account/terms.ts` `TERMS_VERSION`, mirrored by the web
+  app's `lib/terms.ts`): the per-request user lookup also reads the
+  account's accepted `termsVersion`; the auth plugin refuses any
+  state-changing request of an account that has not accepted the version in
+  force (`403 TERMS_NOT_ACCEPTED`) except accepting it and deleting the
+  account (export is a GET, sign-out and refresh use the cookie), and counts
+  such an account as anonymous on the routes open to anonymous visitors. The
+  web app's `TermsGate` replaces the page with the acceptance (no page behind
+  it sends anything), and the participant outbox keeps events refused for
+  this reason.
 - A study's completion URL (`research/completion-url.ts`, mirrored by the
   web app's `lib/completionUrl.ts`) is validated at every save — `https://`,
   no credentials, no whitespace or control characters, only the

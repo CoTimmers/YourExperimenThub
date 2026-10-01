@@ -5,6 +5,7 @@ import {
 } from '../../api/endpoints.ts'
 import { ApiError, refreshSessionIfExpiring, type RequestOptions } from '../../api/client.ts'
 import { RESEARCH_ERROR_CODES } from '../experimentContract.ts'
+import { TERMS_ERROR_CODES } from '../terms.ts'
 import type { ParticipantInteractionRow, ParticipantReference } from './types.ts'
 import { activeAccountStorageScope } from './storage.ts'
 
@@ -126,7 +127,11 @@ export const QUESTIONNAIRE_ALREADY_STORED = Object.freeze({ alreadySubmitted: tr
 
 /* ---------- pure helpers (exported for tests) ---------- */
 
-/** A 4xx other than 401 (session refresh), 408 and 429 will never succeed with the same body. */
+/**
+ * A 4xx other than 401 (session refresh), 408 and 429 will never succeed with
+ * the same body — except 403 TERMS_NOT_ACCEPTED: the account has to accept the
+ * new Terms of Use first, and the same body goes through afterwards.
+ */
 export function isPermanentOutboxError(error: unknown): boolean {
   return error instanceof ApiError
     && error.status >= 400
@@ -134,6 +139,7 @@ export function isPermanentOutboxError(error: unknown): boolean {
     && error.status !== 401
     && error.status !== 408
     && error.status !== 429
+    && error.code !== TERMS_ERROR_CODES.notAccepted
 }
 
 /**

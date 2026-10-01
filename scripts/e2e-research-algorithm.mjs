@@ -94,6 +94,19 @@ async function authApi(method, path, options) {
   }
 }
 
+let termsVersionInForce = null;
+/** The Terms of Use version in force (GET /capabilities → terms.version): registration accepts exactly it. */
+async function currentTermsVersion() {
+  if (termsVersionInForce) return termsVersionInForce;
+  const { res, json } = await api('GET', '/api/v1/capabilities');
+  const version = json?.terms?.version;
+  if (res.status !== 200 || typeof version !== 'string' || !version) {
+    throw new Error(`GET /capabilities: no Terms of Use version (${res.status} ${JSON.stringify(json)})`);
+  }
+  termsVersionInForce = version;
+  return version;
+}
+
 async function registerUser(label, accountType) {
   const uniq = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const user = {
@@ -103,8 +116,8 @@ async function registerUser(label, accountType) {
     // Participants register with credentials only; the server names them.
     ...(accountType === 'researcher' ? { handle: `e2e${label}${uniq}`.slice(0, 30), displayName: `E2E ${label}` } : {}),
   };
-  // The registration form's required "I have read the privacy notice" box.
-  const body = { ...user, privacyNoticeAcknowledged: true };
+  // The registration form's required boxes: the privacy notice, and the Terms of Use (the version in force).
+  const body = { ...user, privacyNoticeAcknowledged: true, termsVersion: await currentTermsVersion() };
   if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
   const { res, json } = await authApi('POST', '/api/v1/auth/register', { body });
   if (res.status === 403 && accountType === 'researcher') {
@@ -451,6 +464,22 @@ async function main() {
     const row = users.json?.items?.find((item) => item.userId === assignment.participantId);
     assert(row && /^\d{4}-\d{2}-\d{2}T/.test(row.consentedAt) && row.consentTextHash === consentTextHash,
       `users table: consent not recorded (${JSON.stringify(row)})`);
+  });
+
+  await step('the whole-study JSON export starts with its provenance (meta, docs/CODEBOOK.md)', async () => {
+    const res = await fetch(`${BASE_URL}/api/v1/research/experiments/${EXPERIMENT_ID}/export?format=json`, {
+      headers: { authorization: `Bearer ${researcher.token}` },
+    });
+    assert(res.status === 200, `export: ${res.status}`);
+    assert(/filename="[A-Za-z0-9_-]+-\d{8}T\d{6}Z\.json"/.test(res.headers.get('content-disposition') ?? ''),
+      `export: unexpected file name ${res.headers.get('content-disposition')}`);
+    const body = await res.json();
+    assert(JSON.stringify(Object.keys(body)) === JSON.stringify(['meta', 'experiment', 'tables']), `export: keys ${Object.keys(body)}`);
+    const { meta } = body;
+    assert(meta.format === 'yourexperimenthub-study-export' && meta.exportFormatVersion === 1 && meta.scope === 'owner'
+      && meta.studyId === EXPERIMENT_ID && meta.syncVersion === body.experiment.syncVersion && /\/guide\/codebook$/.test(meta.codebook),
+      `export: unexpected meta ${JSON.stringify(meta)}`);
+    assert(body.tables.users.some((row) => row.userId === assignment.participantId), 'export: the participant row is missing');
   });
 
   await step('the owner ranking summary aggregates exactly the raw ranking-event rows', async () => {

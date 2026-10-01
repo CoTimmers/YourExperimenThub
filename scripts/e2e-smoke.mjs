@@ -147,6 +147,19 @@ function assertNoRefreshTokenInBody(json, what) {
   assert(!(json && 'refreshToken' in json), `${what}: refreshToken must never appear in a JSON body`);
 }
 
+let termsVersionInForce = null;
+/** The Terms of Use version in force (GET /capabilities → terms.version): registration accepts exactly it. */
+async function currentTermsVersion() {
+  if (termsVersionInForce) return termsVersionInForce;
+  const { res, json } = await api('GET', '/api/v1/capabilities');
+  const version = json?.terms?.version;
+  if (res.status !== 200 || typeof version !== 'string' || !version) {
+    throw new Error(`GET /capabilities: no Terms of Use version (${res.status} ${JSON.stringify(json)})`);
+  }
+  termsVersionInForce = version;
+  return version;
+}
+
 async function registerUser(label, accountType = 'researcher') {
   const rand = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const user = {
@@ -156,8 +169,8 @@ async function registerUser(label, accountType = 'researcher') {
     displayName: `Smoke ${label} ${rand}`,
     accountType,
   };
-  // The registration form's required "I have read the privacy notice" box.
-  const body = { ...user, privacyNoticeAcknowledged: true };
+  // The registration form's required boxes: the privacy notice, and the Terms of Use (the version in force).
+  const body = { ...user, privacyNoticeAcknowledged: true, termsVersion: await currentTermsVersion() };
   if (accountType === 'researcher' && RESEARCHER_SIGNUP_CODE) body.researcherSignupCode = RESEARCHER_SIGNUP_CODE;
   const { res, json, setCookies } = await authApi('POST', '/api/v1/auth/register', { body });
   expectStatus(res, json, 201, 'register');
@@ -223,6 +236,11 @@ async function main() {
     assert(
       privacy && ['operatorName', 'contactEmail', 'policyUrl'].every((key) => typeof privacy[key] === 'string'),
       `capabilities: privacy must name the operator fields (strings), got ${JSON.stringify(privacy)}`,
+    );
+    const terms = json?.terms;
+    assert(
+      terms && typeof terms.version === 'string' && terms.version && ['governingLaw', 'jurisdiction'].every((key) => typeof terms[key] === 'string'),
+      `capabilities: terms must give the version in force and the law and courts (strings), got ${JSON.stringify(terms)}`,
     );
     if (EXPECT_VIDEO_UPLOADS === 'true' || EXPECT_VIDEO_UPLOADS === 'false') {
       assert(
@@ -369,10 +387,30 @@ async function main() {
 
   await step('registration without the privacy notice box is refused (400)', async () => {
     const { res, json } = await authApi('POST', '/api/v1/auth/register', {
-      body: { accountType: 'participant', email: `smoke_noprivacy_${uniq}@example.com`, password: 'password123!' },
+      body: { accountType: 'participant', email: `smoke_noprivacy_${uniq}@example.com`, password: 'password123!', termsVersion: await currentTermsVersion() },
     });
     expectStatus(res, json, 400, 'register without privacyNoticeAcknowledged');
     assert(/privacy/i.test(json?.error?.message ?? ''), `expected a privacy-notice message, got ${json?.error?.message}`);
+  });
+
+  await step('registration needs the Terms of Use in force (400 without, 409 TERMS_CHANGED for another version)', async () => {
+    const body = { accountType: 'participant', email: `smoke_noterms_${uniq}@example.com`, password: 'password123!', privacyNoticeAcknowledged: true };
+    const missing = await authApi('POST', '/api/v1/auth/register', { body });
+    expectStatus(missing.res, missing.json, 400, 'register without termsVersion');
+    assert(/Terms of Use/.test(missing.json?.error?.message ?? ''), `expected a Terms of Use message, got ${missing.json?.error?.message}`);
+    const stale = await authApi('POST', '/api/v1/auth/register', { body: { ...body, termsVersion: '2000-01-01' } });
+    expectStatus(stale.res, stale.json, 409, 'register with another termsVersion');
+    assert(stale.json?.error?.code === 'TERMS_CHANGED', `expected TERMS_CHANGED, got ${stale.json?.error?.code}`);
+  });
+
+  await step('the account records the accepted Terms of Use; accepting them again is idempotent', async () => {
+    const version = await currentTermsVersion();
+    const me = await api('GET', '/api/v1/auth/me', { token: alice.token });
+    expectStatus(me.res, me.json, 200, 'me');
+    assert(me.json?.user?.termsVersion === version && me.json.user.termsAcceptedAt, `user: expected termsVersion ${version}, got ${JSON.stringify(me.json?.user)}`);
+    const again = await api('POST', '/api/v1/account/terms', { token: alice.token, body: { version } });
+    expectStatus(again.res, again.json, 200, 'accept terms');
+    assert(again.json?.user?.termsAcceptedAt === me.json.user.termsAcceptedAt, 'accepting again must keep the first acceptance time');
   });
 
   const bob = await step('register user 2 (subscriber)', () => registerUser('b'));

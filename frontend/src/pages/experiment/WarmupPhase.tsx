@@ -254,6 +254,8 @@ export default function MandatoryWarmupPhase({
       eventType: 'impression',
       algorithmId: participant.algorithmId,
       rank: configuredPosition,
+      // No ranking: the phase names the set (API-CONTRACT.md "Participant events").
+      recommendationSetId: phaseName,
       recommendedVideos: [],
       metadata: {
         phase: phaseName,

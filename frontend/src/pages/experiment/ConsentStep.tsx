@@ -38,6 +38,7 @@ export default function ConsentStep({
   const id = useId()
   const [agreed, setAgreed] = useState(false)
   const privacy = linkParts(t.consent.privacy)
+  const terms = linkParts(t.consent.terms)
   return (
     <section className="study-intro" aria-labelledby={`${id}-title`}>
       <style>{PAGE_CSS}</style>
@@ -71,6 +72,13 @@ export default function ConsentStep({
           {privacy.link}
         </Link>
         {privacy.after}
+      </p>
+      <p className="study-consent__privacy" style={{ marginTop: 6 }}>
+        {terms.before}
+        <Link to={withLanguageParam('/terms', language)} target="_blank" rel="noopener" style={{ color: 'var(--link)' }}>
+          {terms.link}
+        </Link>
+        {terms.after}
       </p>
       <div className="study-consent__actions">
         <button type="button" className="btn btn-ghost" onClick={onDecline}>{t.consent.decline}</button>

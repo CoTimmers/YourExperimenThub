@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import { Link } from 'react-router-dom'
 import { getResearchExperimentTable } from '../../api/endpoints.ts'
 import DatabaseViewer, { type TablePageLoader } from '../../components/DatabaseViewer.tsx'
 import { DATABASE_TABLES } from '../../lib/databaseTables.ts'
@@ -147,7 +148,8 @@ export default function ExperimentDatabaseSection({
         is the <code>slateId</code> of the matching ranking event. On a watch page, <code>metadata.role</code> tells the two
         sets apart: <code>watched</code> (the video, its <code>rank</code> in the slate it was picked from) and{' '}
         <code>related_list</code> (the related list shown next to it). Watch-time rows are cumulative reports of one viewing
-        (<code>metadata.watchViewId</code>): its watch time is the largest.
+        (<code>metadata.watchViewId</code>): its watch time is the largest. Every column, its values and where it comes
+        from are described in the <Link to="/guide/codebook" style={{ color: 'var(--link)' }}>export codebook</Link>.
       </p>
       {lockReason && <div className="dash-db-empty" role="status" style={{ marginBottom: 14 }}>{lockReason}</div>}
       {databaseLoading && <p role="status">Loading the study summary…</p>}

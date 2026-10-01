@@ -8,10 +8,12 @@
 # Base images are pinned by digest (tag kept for readability); Dependabot
 # proposes updates (CONTRIBUTING.md "Dependencies and pins").
 #
-# The nginx config lives OUTSIDE this build context (infra/nginx.conf is shared
-# ops-owned config), so it is pulled in via a named additional build context:
+# The nginx config (infra/nginx.conf, shared ops-owned config) and the
+# researcher documentation (docs/*.md, which the app renders at /guide) live
+# OUTSIDE this build context, so they are pulled in via named additional
+# build contexts:
 #   - docker compose: wired up in docker-compose.yml (additional_contexts).
-#   - plain docker:   docker build --build-context infra=./infra -f frontend/Dockerfile ./frontend
+#   - plain docker:   docker build --build-context infra=./infra --build-context docs=./docs -f frontend/Dockerfile ./frontend
 
 # --- Stage 1: build ----------------------------------------------------------
 FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
@@ -22,6 +24,9 @@ RUN npm ci
 
 COPY tsconfig.json tsconfig.app.json tsconfig.node.json vite.config.ts index.html ./
 COPY src ./src
+# docs/ beside the project, as in the repository (src/pages/GuidePage.tsx
+# imports ../../../docs/*.md?raw).
+COPY --from=docs *.md /docs/
 RUN npm run build
 
 # --- Stage 2: runtime --------------------------------------------------------

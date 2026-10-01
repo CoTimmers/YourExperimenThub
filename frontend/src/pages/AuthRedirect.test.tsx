@@ -8,6 +8,7 @@ import { AuthContext, type AuthContextValue } from '../context/auth-context'
 import { AUTH_LIMITS } from '../lib/authLimits'
 import LoginPage from './LoginPage'
 import RegisterPage from './RegisterPage'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/endpoints', () => ({
   getRegistrationOptions: vi.fn(() => Promise.resolve({ researcherSignup: 'code' })),
@@ -18,7 +19,7 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const researcher: User = { id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
+const researcher: User = { id: 'r1', email: 'r@example.com', handle: 'lab', displayName: 'Lab', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null }
 
 function auth(user: User | null): AuthContextValue {
   return {

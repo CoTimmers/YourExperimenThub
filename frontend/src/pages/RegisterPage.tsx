@@ -13,6 +13,7 @@ import { participantAuthErrorMessage } from '../lib/authErrors.ts'
 import { languageFromSearch, linkParts, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { redirectTarget } from '../lib/safeRedirect.ts'
 import { AUTH_LIMITS } from '../lib/authLimits.ts'
+import { TERMS_ERROR_CODES, TERMS_VERSION } from '../lib/terms.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const HANDLE_RE = /^[a-zA-Z0-9_]{3,30}$/
@@ -48,10 +49,14 @@ interface FieldErrors {
   password?: string
   signupCode?: string
   privacy?: string
+  terms?: string
 }
 
 /** English text of the registration's privacy box (researchers, and participants outside a study link). */
 const PRIVACY_ACKNOWLEDGE_EN = 'I have read the [privacy notice]'
+/** English text of the registration's Terms of Use box. */
+const TERMS_ACCEPT_EN = 'I accept the [Terms of Use]'
+const TERMS_CHANGED_EN = 'The Terms of Use have just changed. Reload this page and read the new version.'
 
 export default function RegisterPage() {
   const { user, ready, register } = useAuth()
@@ -86,6 +91,7 @@ export default function RegisterPage() {
   const [handle, setHandle] = useState('')
   const [contactAgain, setContactAgain] = useState(false)
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false)
+  const [termsAccepted, setTermsAccepted] = useState(false)
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -123,6 +129,7 @@ export default function RegisterPage() {
   if (studyLanguage && !studyDictionary) return <ParticipantLoading />
 
   const privacyText = linkParts(t?.auth.privacyAcknowledge ?? PRIVACY_ACKNOWLEDGE_EN)
+  const termsText = linkParts(t?.auth.termsAccept ?? TERMS_ACCEPT_EN)
   const cleanHandle = handle.trim().replace(/^@/, '').toLowerCase()
   const cleanDisplayName = displayName.trim()
   const cleanSignupCode = signupCode.trim()
@@ -139,6 +146,7 @@ export default function RegisterPage() {
     }
     if (password.length < AUTH_LIMITS.passwordMinLength) errs.password = t?.auth.passwordTooShort ?? 'Password must be at least 8 characters.'
     if (!privacyAcknowledged) errs.privacy = t?.auth.privacyRequired ?? 'Please confirm that you have read the privacy notice.'
+    if (!termsAccepted) errs.terms = t?.auth.termsRequired ?? 'Please accept the Terms of Use.'
     setFieldErrors(errs)
     return Object.keys(errs).length === 0
   }
@@ -153,7 +161,8 @@ export default function RegisterPage() {
       // Participants register with credentials only: the server names the
       // account, so a study identifier never becomes a public name (contract C12).
       // The contact consent is stored with the account (changed later in the
-      // account settings); the privacy box is required for everyone.
+      // account settings); the privacy box and the Terms of Use (the version
+      // this page shows) are required for everyone.
       await register(
         accountType === 'participant'
           ? {
@@ -161,6 +170,7 @@ export default function RegisterPage() {
               email: email.trim(),
               password,
               privacyNoticeAcknowledged: true,
+              termsVersion: TERMS_VERSION,
               contactAgain,
               // The email confirmation is written in the study link's language.
               ...(studyLanguage && studyLanguage !== 'en' ? { language: studyLanguage } : {}),
@@ -173,14 +183,18 @@ export default function RegisterPage() {
               displayName: cleanDisplayName,
               ...(needsCode ? { researcherSignupCode: cleanSignupCode } : {}),
               privacyNoticeAcknowledged: true,
+              termsVersion: TERMS_VERSION,
             },
       )
       // AuthContext now has the user — the <Navigate> above takes over.
     } catch (err) {
-      // e.g. 409 CONFLICT: "Email or handle already taken"; 403 FORBIDDEN: researcher signup closed / bad code
-      setApiError(t
-        ? participantAuthErrorMessage(err, t, 'register')
-        : err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+      // e.g. 409 CONFLICT: "Email or handle already taken"; 403 FORBIDDEN: researcher signup closed / bad code;
+      // 409 TERMS_CHANGED: this page shows an older version of the Terms of Use than the server's.
+      setApiError(err instanceof ApiError && err.code === TERMS_ERROR_CODES.changed
+        ? t?.auth.termsChanged ?? TERMS_CHANGED_EN
+        : t
+          ? participantAuthErrorMessage(err, t, 'register')
+          : err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
       setSubmitting(false)
       if (err instanceof ApiError && err.status === 403 && needsCode) {
         setCodeRejected(true)
@@ -424,6 +438,36 @@ export default function RegisterPage() {
               </span>
             </label>
             {fieldErrors.privacy && <div id="reg-privacy-error" className="form-error">{fieldErrors.privacy}</div>}
+          </div>
+
+          <div className="field">
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--text-2)' }}>
+              <input
+                type="checkbox"
+                checked={termsAccepted}
+                onChange={(e) => {
+                  setTermsAccepted(e.currentTarget.checked)
+                  setFieldErrors((current) => ({ ...current, terms: undefined }))
+                }}
+                disabled={submitting}
+                aria-invalid={Boolean(fieldErrors.terms)}
+                aria-describedby={fieldErrors.terms ? 'reg-terms-error' : undefined}
+                style={{ accentColor: 'var(--accent)', marginTop: 3 }}
+              />
+              <span>
+                {termsText.before}
+                <Link
+                  to={withLanguageParam('/terms', t ? studyLanguage : null)}
+                  target="_blank"
+                  rel="noopener"
+                  style={{ color: 'var(--link)' }}
+                >
+                  {termsText.link}
+                </Link>
+                {termsText.after}
+              </span>
+            </label>
+            {fieldErrors.terms && <div id="reg-terms-error" className="form-error">{fieldErrors.terms}</div>}
           </div>
 
           <button

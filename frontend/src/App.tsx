@@ -40,6 +40,8 @@ const LikedPage = lazy(() => import('./pages/LikedPage.tsx'))
 const StudioPage = lazy(() => import('./pages/StudioPage.tsx'))
 const UploadPage = lazy(() => import('./pages/UploadPage.tsx'))
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage.tsx'))
+const TermsPage = lazy(() => import('./pages/TermsPage.tsx'))
+const GuidePage = lazy(() => import('./pages/GuidePage.tsx'))
 const AccountSettingsPage = lazy(() => import('./pages/AccountSettingsPage.tsx'))
 const AccountDeletedPage = lazy(() => import('./pages/AccountDeletedPage.tsx'))
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage.tsx'))
@@ -249,6 +251,11 @@ const appRoutes = createRoutesFromElements(
     <Route path="/verify-email" element={<VerifyEmailPage />} />
     {/* Privacy notice (every visitor) and the account's privacy controls (API-CONTRACT.md "Account"). */}
     <Route path="/privacy" element={<PrivacyPage />} />
+    {/* Terms of Use (every visitor; API-CONTRACT.md "Terms of Use"). */}
+    <Route path="/terms" element={<TermsPage />} />
+    {/* The researcher guide and the export codebook (docs/*.md, rendered in English). */}
+    <Route path="/guide" element={<GuidePage document="guide" />} />
+    <Route path="/guide/codebook" element={<GuidePage document="codebook" />} />
     <Route
       path="/account"
       element={

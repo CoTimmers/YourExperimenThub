@@ -6,16 +6,20 @@ import EmailVerificationBanner from './EmailVerificationBanner.tsx'
 import Navbar from './Navbar.tsx'
 import Sidebar from './Sidebar.tsx'
 import Spinner from './Spinner.tsx'
+import TermsGate from './TermsGate.tsx'
 
 /**
- * The footer every page ends with: the privacy notice, in the language the
- * page speaks (a study's language inside a study, `?lang=` on participant pages).
+ * The footer every page ends with: the privacy notice and the Terms of Use,
+ * in the language the page speaks (a study's language inside a study,
+ * `?lang=` on participant pages).
  */
 function SiteFooter() {
   const language = useShellLanguage()
+  const strings = participantStrings(language)
   return (
     <footer className="site-footer">
-      <Link to={withLanguageParam('/privacy', language)}>{participantStrings(language).shell.privacy}</Link>
+      <Link to={withLanguageParam('/privacy', language)}>{strings.shell.privacy}</Link>
+      <Link to={withLanguageParam('/terms', language)}>{strings.shell.terms}</Link>
     </footer>
   )
 }
@@ -53,7 +57,10 @@ export default function Layout() {
               </div>
             }
           >
-            <Outlet />
+            {/* A new version of the Terms of Use to accept replaces the page (TermsGate). */}
+            <TermsGate>
+              <Outlet />
+            </TermsGate>
           </Suspense>
           <SiteFooter />
         </main>

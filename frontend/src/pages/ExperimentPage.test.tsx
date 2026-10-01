@@ -15,6 +15,7 @@ import { PROGRESS_DRAIN_TIMEOUT_MS } from '../lib/experimentParticipant'
 import { completionNavigation } from '../lib/completionUrl'
 import { experimentQuestionnaireSessionKey, experimentVideoPhaseSessionKey, writeSessionFlag } from '../lib/experiments'
 import ExperimentPage from './ExperimentPage'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/endpoints', () => ({
   appendResearchExperimentInteraction: vi.fn(),
@@ -41,7 +42,7 @@ const YT2 = 'M7lc1UVf-VE'
 const PARTICIPANT_ID = 'p-0123456789abcdef0123'
 
 function user(accountType: 'participant' | 'researcher'): User {
-  return { id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000', accountType, createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
+  return { id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000', accountType, createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null }
 }
 
 function auth(current: User | null): AuthContextValue {

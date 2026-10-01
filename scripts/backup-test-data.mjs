@@ -81,6 +81,19 @@ async function authApi(path, body) {
   }
 }
 
+let termsVersionInForce = null;
+/** The Terms of Use version in force (GET /capabilities → terms.version): registration accepts exactly it. */
+async function currentTermsVersion() {
+  if (termsVersionInForce) return termsVersionInForce;
+  const { res, json } = await api('GET', '/api/v1/capabilities');
+  const version = json?.terms?.version;
+  if (res.status !== 200 || typeof version !== 'string' || !version) {
+    throw new Error(`GET /capabilities: no Terms of Use version (${res.status} ${JSON.stringify(json)})`);
+  }
+  termsVersionInForce = version;
+  return version;
+}
+
 async function register(accountType, label) {
   const uniq = `${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
   const account = {
@@ -89,7 +102,7 @@ async function register(accountType, label) {
     accountType,
     ...(accountType === 'researcher' ? { handle: `bk${label}${uniq}`.slice(0, 30), displayName: `Backup ${label}` } : {}),
   };
-  const { res, json } = await authApi('/api/v1/auth/register', { ...account, privacyNoticeAcknowledged: true });
+  const { res, json } = await authApi('/api/v1/auth/register', { ...account, privacyNoticeAcknowledged: true, termsVersion: await currentTermsVersion() });
   assert(res.status === 201, `register ${label}: ${res.status} ${json?.error?.message ?? ''}`);
   return { ...account, id: json.user.id, token: json.accessToken };
 }

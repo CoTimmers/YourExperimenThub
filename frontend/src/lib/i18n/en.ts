@@ -39,6 +39,7 @@ export const en = {
     sessionEndedPending: 'Study answers of the last account signed in on this device have not been sent yet. They are sent when that account signs in again here; signing in with another account deletes them.',
     accountSettings: 'Account and privacy',
     privacy: 'Privacy',
+    terms: 'Terms of Use',
   },
   auth: {
     signInTitle: 'Sign in',
@@ -63,6 +64,9 @@ export const en = {
     /** "I have read the privacy notice": the text in [brackets] is the link (`linkParts`). */
     privacyAcknowledge: 'I have read the [privacy notice]',
     privacyRequired: 'Please confirm that you have read the privacy notice.',
+    termsAccept: 'I accept the [Terms of Use]',
+    termsRequired: 'Please accept the Terms of Use.',
+    termsChanged: 'The Terms of Use have just changed. Reload this page and read the new version.',
     createAccountButton: 'Create account',
     creatingAccount: 'Creating account…',
     haveAccount: 'Already have an account?',
@@ -300,6 +304,7 @@ export const en = {
     continue: 'Agree and continue',
     decline: 'I do not want to take part',
     privacy: 'How this platform handles your personal data is explained in the [privacy notice].',
+    terms: 'Taking part in studies on this platform is also subject to its [Terms of Use].',
     changed: 'The study information has been updated. Please read it again before you continue.',
     declinedTitle: 'You chose not to take part',
     declinedMessage: 'Nothing about you was recorded for this study. You can close this page.',
@@ -361,6 +366,20 @@ export const en = {
     confirmationTooMany: 'Several links were sent recently. Please wait up to an hour before asking for another one.',
     confirmationFailed: 'The link could not be sent. Please try again later.',
     emailUnavailable: 'This server cannot send emails. Please contact the operator of the platform.',
+  },
+  /** The Terms of Use gate (a new version to accept: `TermsGate`). `[text]` marks a link. */
+  terms: {
+    gateTitle: 'Terms of Use',
+    gateIntro: 'The Terms of Use of this platform have changed. Please read the new version and accept it to continue.',
+    read: 'Read the Terms of Use',
+    accept: 'I have read and accept the Terms of Use',
+    acceptButton: 'Accept and continue',
+    accepting: 'Saving…',
+    signOut: 'Sign out',
+    alternatives: 'If you do not accept them, you can sign out, or download your data and delete your account in your [account settings].',
+    failed: 'Your acceptance could not be saved. Please try again.',
+    reloadIntro: 'The Terms of Use have changed since this page was opened. Reload the page to read the new version and accept it.',
+    reload: 'Reload the page',
   },
   completion: {
     savingTitle: 'Saving your answers…',

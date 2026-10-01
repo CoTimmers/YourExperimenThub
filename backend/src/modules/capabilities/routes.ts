@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { config } from '../../config.js';
+import { TERMS_VERSION } from '../account/terms.js';
 import { accountEmailsAvailable } from '../auth/account-emails.js';
 
 /**
@@ -35,6 +36,15 @@ export function platformCapabilities() {
       policyUrl: config.PRIVACY_POLICY_URL,
       backupRetentionDays: config.PRIVACY_BACKUP_RETENTION_DAYS,
       logRetentionDays: config.PRIVACY_LOG_RETENTION_DAYS,
+    },
+    // The Terms of Use (/terms): the version in force (an account that
+    // accepted another one must accept it before any change, 403
+    // TERMS_NOT_ACCEPTED), the governing law and the competent courts as the
+    // operator names them ("" when not configured).
+    terms: {
+      version: TERMS_VERSION,
+      governingLaw: config.TERMS_GOVERNING_LAW,
+      jurisdiction: config.TERMS_JURISDICTION,
     },
   };
 }

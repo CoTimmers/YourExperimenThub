@@ -11,6 +11,7 @@ import type { ExperimentDraft } from '../lib/experiments'
 import { logoutGuardReasons } from '../lib/logoutGuards'
 import { resetPlatformCapabilitiesForTests } from '../lib/usePlatformCapabilities'
 import CreateExperimentPage from './CreateExperimentPage'
+import { TERMS_VERSION } from '../lib/terms.ts'
 
 vi.mock('../api/endpoints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/endpoints')>()),
@@ -40,7 +41,7 @@ const YT2 = 'M7lc1UVf-VE'
 const CUSTOM_CHOICE_PROMPT = 'My own choice prompt, written by the researcher.'
 
 const researcher: User = {
-  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true,
+  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null,
 }
 
 function auth(): AuthContextValue {
@@ -215,7 +216,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
   resetPlatformCapabilitiesForTests()
-  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
+  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
   vi.mocked(endpoints.getFeed).mockResolvedValue({ items: [], nextCursor: null })
   vi.mocked(endpoints.getMine).mockResolvedValue({ items: [], nextCursor: null })
   vi.mocked(endpoints.search).mockResolvedValue({ items: [], nextCursor: null })
@@ -561,7 +562,7 @@ describe('Videos on this platform (dataset mode `platform`)', () => {
 
   it('is offered where uploads are enabled even before any video exists, with a link to the upload page', async () => {
     vi.mocked(endpoints.getResearchCapabilities).mockResolvedValue(capabilities(false))
-    vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null } })
+    vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     await renderEditor('/researcher/experiments/new')
     await click(dataStep())
     await click(checkbox('Videos on this platform'))

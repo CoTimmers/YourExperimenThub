@@ -24,7 +24,7 @@ export const en = {
       heading: 'What the platform stores',
       items: [
         'Your account: your email address, your password (only as a secure one-way hash), your account type and, for researchers, the channel name and description they chose. Participant accounts get a generated name, so no study identifier becomes a public name.',
-        'Your choices: whether research teams may contact you again for future studies, that you read this notice, and when you made these choices.',
+        'Your choices: whether research teams may contact you again for future studies, that you read this notice, which version of the Terms of Use you accepted, and when you made these choices.',
         'Sign-in sessions: when each sign-in was issued and when it expires (at most 30 days). The session key itself is only stored as a hash.',
         'Email links: whether and when you confirmed your email address, and for each link the platform emails you to confirm your address or to choose a new password, when it was sent, when it expires (at most 48 hours) and whether it was used. The link itself is only stored as a hash.',
         'Your participation in studies: for each study you join, a study-specific participant ID assigned by the platform, the recruitment ID you enter (for example your Prolific ID), the study group you were assigned to, when you joined and agreed to the study information, what you did in the study (videos shown and watched, watch time, ratings, choices, written feedback) and your answers to the final questions.',

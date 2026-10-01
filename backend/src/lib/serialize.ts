@@ -32,6 +32,11 @@ export function toOwnUser(u: User) {
     // A platform administrator (the web app shows "Administration"); granted
     // and revoked by the operator only (OPERATIONS.md "Administrators").
     isAdmin: u.isAdmin,
+    // The Terms of Use the owner accepted ("" = none) and when; the web app
+    // asks for the version in force (`GET /capabilities` → terms.version)
+    // when they differ.
+    termsVersion: u.termsVersion,
+    termsAcceptedAt: u.termsAcceptedAt,
   };
 }
 

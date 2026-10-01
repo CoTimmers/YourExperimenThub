@@ -665,6 +665,45 @@ A suspended person cannot download or delete their data themselves: answer
 such a request by email — delete the account from the administration page,
 or lift the suspension while they download their data.
 
+## Terms of Use
+
+The web app's Terms of Use (`/terms`, in English, French, Dutch and German)
+are accepted at registration. They make researchers the controllers of
+their studies' data and the operator their processor (with GDPR Article 28
+data processing terms), describe acceptable use, licences, the service "as
+is" and the limits of liability, suspension and changes
+([README.md](README.md#terms-of-use) summarizes them).
+
+> **They are a template, not legal advice.** Before opening the platform,
+> have them reviewed by a lawyer for your institution and country (in
+> particular liability, governing law and jurisdiction, consumer rules, and
+> whether your institution needs a separate data processing agreement with
+> its researchers), and adapt the texts in
+> `frontend/src/lib/i18n/terms/` (keep the four languages in step).
+
+**Settings** (`.env`): the operator named is the privacy notice's
+(`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`); `TERMS_GOVERNING_LAW`
+and `TERMS_JURISDICTION` are shown as written — write them as they should
+read in every language (e.g. `Belgium`, `the courts of Brussels`). Unset,
+the page uses generic wording ("the law of the country where the operator
+is established") and the API warns at startup.
+
+**Publishing a new version.** Edit the texts, bump `TERMS_VERSION` (a date)
+in both `frontend/src/lib/terms.ts` and `backend/src/modules/account/terms.ts`
+(a test keeps them equal), and deploy. Every account is then asked to accept
+the new version at its next visit, in a dialog that replaces the page;
+until it accepts, the API refuses its changes (`403 TERMS_NOT_ACCEPTED`) —
+participants' study answers wait on their device and are sent once they
+accept. Reading, downloading the account's data and deleting the account
+stay possible. Announce substantial changes beforehand (by email to your
+researchers, for example). Each account stores the version and the time it
+accepted (also in its data download); nothing else needs migrating.
+
+The terms tell researchers that the operator informs them of intended
+changes of other processors (hosting, email delivery, backup storage) so
+they can object: do so (an email to researchers or an updated privacy
+notice) before you change provider.
+
 ## Updating a deployment
 
 Updates are commits of this repository: code, migrations and — since every
@@ -709,7 +748,7 @@ bash scripts/backup.sh --tag before-upgrade && bash scripts/backup-verify.sh
 git merge --ff-only origin/main          # or: git checkout <commit>
 python3 scripts/check-pins.py            # every image pinned by digest, lockfile installs only
 docker compose pull --ignore-buildable   # the pinned third-party images (postgres, caddy), never ours
-docker compose build                     # our images, from their pinned bases and lockfiles
+APP_COMMIT=$(git rev-parse --short HEAD) docker compose build   # our images, from their pinned bases and lockfiles (study exports name the commit)
 docker compose up -d --wait              # migrate runs first, then the API replicas
 docker compose ps; docker compose logs --tail 20 migrate
 ```
@@ -1398,6 +1437,8 @@ unchanged); `PRIVACY_BACKUP_RETENTION_DAYS`
 (default 30) — the backup retention the privacy notice states (and the
 deletion journal's); `PRIVACY_LOG_RETENTION_DAYS` — the log retention it
 states ([Logs](#logs)); `LOG_DRIVER`; `RESEND_API_KEY`, `EMAIL_FROM`,
-`EMAIL_VERIFICATION_REQUIRED` ([Email](#email)); the TLS overlay's variables
+`EMAIL_VERIFICATION_REQUIRED` ([Email](#email)); `TERMS_GOVERNING_LAW`,
+`TERMS_JURISDICTION` ([Terms of Use](#terms-of-use)); `APP_COMMIT` (a build
+argument: the commit study exports name); the TLS overlay's variables
 ([HTTPS](#https-with-lets-encrypt-the-tls-overlay)); the memory limits
 ([Sizing](#sizing)).

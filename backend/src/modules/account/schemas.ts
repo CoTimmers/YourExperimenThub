@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TERMS_VERSION_MAX_LENGTH } from './terms.js';
 
 // The self-service account routes (API-CONTRACT.md "Account"): contact
 // consent, personal-data export and account deletion. The web app mirrors
@@ -35,4 +36,20 @@ export const UpdateAccountSchema = z.object({
 export const DeleteAccountSchema = z.object({
   password: z.string().min(1).max(128),
   choice: z.enum(DELETION_CHOICES).optional(),
+}).strict();
+
+/**
+ * The Terms of Use version a person accepts (registration's required box,
+ * `POST /account/terms`): the version their page showed. Another version than
+ * the one in force is `409 TERMS_CHANGED` (the routes check it).
+ */
+export const TermsVersionSchema = z
+  .string({ required_error: 'Accept the Terms of Use' })
+  .trim()
+  .min(1, 'Accept the Terms of Use')
+  .max(TERMS_VERSION_MAX_LENGTH);
+
+/** `POST /account/terms`: accepting the Terms of Use in force. */
+export const AcceptTermsSchema = z.object({
+  version: TermsVersionSchema,
 }).strict();
