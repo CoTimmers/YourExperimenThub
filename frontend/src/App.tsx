@@ -11,6 +11,7 @@ import {
   useNavigate,
 } from 'react-router-dom'
 import Layout from './components/Layout.tsx'
+import AdminGate from './components/AdminGate.tsx'
 import UploadsGate from './components/UploadsGate.tsx'
 import EmptyState from './components/EmptyState.tsx'
 import Spinner from './components/Spinner.tsx'
@@ -44,6 +45,7 @@ const AccountDeletedPage = lazy(() => import('./pages/AccountDeletedPage.tsx'))
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage.tsx'))
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage.tsx'))
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage.tsx'))
+const AdminPage = lazy(() => import('./pages/AdminPage.tsx'))
 
 type AccountRole = 'researcher' | 'participant'
 
@@ -256,6 +258,14 @@ const appRoutes = createRoutesFromElements(
       }
     />
     <Route path="/account/deleted" element={<AccountDeletedPage />} />
+    <Route
+      path="/admin"
+      element={
+        <AdminGate fallback={<NotFound />}>
+          <AdminPage />
+        </AdminGate>
+      }
+    />
     <Route
       path="/subscriptions"
       element={

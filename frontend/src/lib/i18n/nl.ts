@@ -74,6 +74,7 @@ export const nl: ParticipantStrings = {
       ? 'Dit is een onderzoekersaccount. Kies ‘Onderzoeker’ om u ermee aan te melden.'
       : 'Dit is een deelnemersaccount. Kies ‘Deelnemer’ om u ermee aan te melden.'),
     genericError: 'Er is iets misgegaan. Probeer het opnieuw.',
+    accountSuspended: 'Dit account is opgeschort. Neem contact op met het onderzoeksteam of de beheerder van dit platform.',
     forgotPassword: 'Wachtwoord vergeten?',
     forgotTitle: 'Uw wachtwoord opnieuw instellen',
     forgotIntro: 'Voer het e-mailadres van uw account in. We sturen u een link om een nieuw wachtwoord te kiezen.',
@@ -368,5 +369,10 @@ export const nl: ParticipantStrings = {
     message: 'Hartelijk dank! Uw antwoorden zijn opgeslagen. U kunt deze pagina nu sluiten.',
     droppedNote: 'Enkele van uw antwoorden konden niet worden geregistreerd. U hoeft niets te doen.',
     backToStudies: 'Terug naar de onderzoeken',
+    returnTo: (host: string) => `Terug naar ${host}`,
+    redirectNotice: (host: string) => `Over 5 seconden wordt u teruggestuurd naar ${host} om uw deelname te bevestigen.`,
+    stayHere: 'Op deze pagina blijven',
+    redirectCancelled: 'U blijft op deze pagina. Gebruik de knop hierboven wanneer u klaar bent.',
+    redirectCheckFailed: 'We konden het einde van het onderzoek niet bevestigen bij de server. Controleer uw internetverbinding.',
   },
 }

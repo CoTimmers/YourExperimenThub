@@ -135,6 +135,7 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
     consentTextHash: typeof experiment.consentTextHash === 'string' && /^[0-9a-f]{64}$/.test(experiment.consentTextHash)
       ? experiment.consentTextHash
       : '',
+    completionUrl: typeof experiment.completionUrl === 'string' ? experiment.completionUrl : '',
     videoIds: experiment.videoIds ?? '',
     interactions: experiment.interactions ?? '',
     metadata: experiment.metadata ?? '',

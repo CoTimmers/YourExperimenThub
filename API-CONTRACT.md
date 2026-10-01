@@ -52,7 +52,7 @@ answers).
 |---|---|---|---|---|
 | GET | /auth/registration-options | – | – | `{ researcherSignup: "open" \| "code" \| "closed" }` |
 | POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, contactAgain?, language? }` (`language` ∈ `en \| fr \| nl \| de`, default `en`: the study link's language, for the confirmation email) — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie; an email confirmation link is sent ([below](#password-reset-and-email-confirmation)) |
-| POST | /auth/login | – | `{ email, password }` | `{ user, accessToken }` + session cookie |
+| POST | /auth/login | – | `{ email, password }` | `{ user, accessToken }` + session cookie; `401` "Invalid credentials"; `403 ACCOUNT_SUSPENDED` for a [suspended](#administration) account (only with the right password) |
 | POST | /auth/refresh | cookie + `X-YEH-Session: 1` | – | `{ user, accessToken }` + rotated session cookie |
 | POST | /auth/logout | cookie + `X-YEH-Session: 1` | – | `204`, deletes the presented refresh token and clears the cookie (idempotent; no Bearer needed) |
 | PATCH | /auth/password | ✓ | `{ currentPassword, newPassword }` | `{ user, accessToken }` + new session cookie; every other session is ended. A wrong `currentPassword` is `401`; wrong passwords count toward the account's re-authentication lock ([Account](#account)): `429 RATE_LIMITED` while locked |
@@ -93,7 +93,7 @@ registration carrying `handle`, `displayName` or `researcherSignupCode` is
 Researcher handles are 3–30 characters `[a-z0-9_]` (lower-cased) and may not
 start with `participant_` (`400 VALIDATION`).
 
-`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt, contactAgain, contactAgainUpdatedAt, emailVerified }`.
+`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt, contactAgain, contactAgainUpdatedAt, emailVerified, isAdmin }` (`isAdmin`: a platform [administrator](#administration)).
 Public shapes never include `email`.
 
 Registration consents: `privacyNoticeAcknowledged` is the form's required
@@ -106,7 +106,9 @@ for researchers, whose `contactAgain` is always `false`) and changed with
 `PATCH /account` ([Account](#account)). A study records the value the account
 has when the participant joins it (the `users` row's `contactAgain`); the
 browser keeps nothing of it. An account being deleted ([Account](#account))
-cannot sign in (`401` "Invalid credentials"), refresh or use an access token.
+cannot sign in (`401` "Invalid credentials"), refresh or use an access token;
+neither can a suspended account ([Administration](#administration): `403
+ACCOUNT_SUSPENDED` at sign-in once the password is right, `401` otherwise).
 Duplicate register → `409 CONFLICT` with the deliberately vague
 `"Email or handle already taken"`; residual email-oracle risk is accepted and
 mitigated by the tight `/auth/*` rate limit. The address of an account being
@@ -183,7 +185,7 @@ the constants, drift-tested).
 exportedAt, account, consents, sessions, emailLinks, videos, comments, commentLikes,
 videoReactions, subscriptions, watchHistory, viewDeduplication, research,
 complete: true }`): `account` = the own
-shape (with `emailVerifiedAt` instead of `emailVerified`) plus `subscriberCount` and `storageUsedBytes` (a decimal string);
+shape (with `emailVerifiedAt` instead of `emailVerified`; `isAdmin` included) plus `subscriberCount` and `storageUsedBytes` (a decimal string);
 `consents` = `{ contactAgain, contactAgainUpdatedAt,
 privacyNoticeAcknowledgedAt }`; `sessions` = `[{ createdAt, expiresAt,
 replacedAt }]` (never a token or its hash; the password hash never appears
@@ -294,6 +296,40 @@ the choice and the counts.
   studies that listed the account's platform videos keep their rows; those
   videos become unplayable and their rows lose the video's details (see
   [platform rows](#platform-rows)).
+
+## Administration
+Platform administrators: accounts with `isAdmin`, which only the operator
+sets and clears (`node dist/cli/admin.js grant|revoke|list <email>` in the
+API image, OPERATIONS.md "Administrators"); there is no API to change it. An
+administrator keeps their account type. **Every `/admin/*` request of anyone
+else** — anonymous, an invalid or stale token, any other account — answers
+exactly like an unknown route (`404 NOT_FOUND` "Route not found"), checked
+before the body is read; the role is re-read on every request. Rate limits:
+120 reads and 30 actions per minute per administrator. Every action writes
+one audit log line (`event: "admin_action"`, `action`, `adminId`,
+`targetType`, `targetId` — ids only, no address, name or title).
+
+| Method | Path | Body → Returns / notes |
+|---|---|---|
+| GET | /admin/users | `?q&limit&cursor` → `{ items: adminUser[], nextCursor }`, newest first (keyset `(createdAt, id)`, [pagination](#pagination-convention)); `q` (≤ 100 characters) matches the email address or the handle (case-insensitive substring). Accounts being deleted are left out |
+| POST | /admin/users/:id/suspend | → `{ user: adminUser }`. The account's sessions end (`authVersion` moves on, refresh tokens deleted): no sign-in (`403 ACCOUNT_SUSPENDED`), refresh or token use until unsuspended. Its videos, studies and publications stay as they are (remove or archive them separately). Idempotent. Your own account: `409 CONFLICT` |
+| POST | /admin/users/:id/unsuspend | → `{ user }`; idempotent |
+| POST | /admin/users/:id/verify-email | → `{ user }`: the address counts as confirmed (`emailVerifiedAt` = now unless already set) |
+| POST | /admin/users/:id/password-reset | → `202 { status: "sent" }`: a [password reset link](#password-reset-and-email-confirmation) emailed in English (same rules: 1 hour, single use, at most 3 an hour — `429 RATE_LIMITED` + `retry-after` beyond); `503 EMAIL_DELIVERY_UNAVAILABLE` on a server without email (the operator's `account-links.js` prints one instead) |
+| DELETE | /admin/users/:id | → `204`, or `202 { status: "pending" }`: the [self-service deletion](#account) of the account (flag, journal entry, purge), a participant's study data withdrawn (`choice: withdraw`). Your own account: `409 CONFLICT` |
+| GET | /admin/videos | `?q&limit&cursor` → `{ items: [{ id, title, visibility, durationSec, fileSize, viewCount, createdAt, owner: { id, handle } }], nextCursor }`, every visibility, newest first; `q` matches the title or the owner's handle |
+| DELETE | /admin/videos/:id | → `204`: the owner's `DELETE /videos/:id` (rows, media file and thumbnail, the owner's storage accounting; studies keep the row without the video's details, see [platform rows](#platform-rows)) |
+| GET | /admin/studies | `?q&limit&cursor` → `{ items: [{ id, code, name, status, participantMode, participantCount, shareData, createdAt, updatedAt, owner: { id, handle } }], nextCursor }`, newest first; `q` matches the name, the study code or the owner's handle |
+| POST | /admin/studies/:id/archive | → `{ study }`: `status: "archived"` and `shareData: false` (the participant payload answers `404`, the shared dataset disappears; `syncVersion` moves on). The data stays; the owner can still read, export, edit, delete or publish it again. Idempotent |
+
+`adminUser = { id, email, handle, displayName, accountType, isAdmin,
+emailVerified, suspendedAt (ISO or null), createdAt, studies, videos }`
+(`studies`/`videos`: how many the account owns). Unknown ids, and accounts
+being deleted, are `404 NOT_FOUND`. An administrator never suspends or
+deletes their own account (`409`), and the suspension or deletion first
+locks the active administrators' rows: when two administrators act on each
+other at once, the second finds itself suspended and gets the `404` — the
+platform always keeps an administrator.
 
 ## Channels
 | Method | Path | Auth | Returns |
@@ -472,7 +508,7 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   `EXPERIMENT_SAVE_FIELDS`, drift-tested; `status` only on the save that
   creates the experiment): `id, code, name, status,
   experimentPurpose, trainingVideoSelection, trainingVideoIds,
-  participantInstructions, consentText, datasetMode, datasetName, videoIds?, interactions?,
+  participantInstructions, consentText, completionUrl, datasetMode, datasetName, videoIds?, interactions?,
   metadata?, videoFormat, userIds?, participantMode, participantEmails,
   openRouterModel, syntheticPersonas, syntheticSystemPrompt,
   syntheticChoicePrompt, syntheticDecisionPrompt, syntheticQuestionnairePrompt,
@@ -497,7 +533,10 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   [informed consent](#informed-consent); every draft (owner, summary,
   participant, shared) also carries the read-only `consentTextHash` (its
   SHA-256, hex; `""` without text), which a save refuses like any unknown
-  field. Limits: `videoIds` ≤
+  field. `completionUrl` (default `""`) is where a participant who finished
+  is sent — see [Completion URL](#completion-url); owner drafts, summaries
+  and the participant draft carry it, a shared dataset's experiment `""`.
+  Limits: `videoIds` ≤
   1 000 000, `interactions` ≤ 2 000 000, `metadata` ≤ 1 500 000, `userIds` ≤
   500 000 characters; ≤ 50 personas with unique ids, `runCount` ≤ 100 each and
   ≤ 500 in total; ≤ 1 000 `questions` `{ id, text, type }` with unique ids. The
@@ -816,6 +855,27 @@ participant pages require the same steps before moving on (frontend
   `GET …/database` (`unavailableVideos`, per video), per participant as
   `skippedVideoCount` (distinct videos reported unavailable) in the `users`
   table and its exports, and as the `video_unavailable` interactions.
+
+#### Completion URL
+A study may name where a participant who finished it is sent:
+`completionUrl`, usually the recruitment platform's completion link (Prolific:
+`https://app.prolific.com/submissions/complete?cc=CODE`). Rules, checked at
+every save (`400 VALIDATION` "experiment.completionUrl: …"; frontend
+`lib/completionUrl.ts`, drift-tested): `""` (none) or an `https://` URL of at
+most 2 000 characters with a host, no user name or password, no whitespace or
+control character; the only `{…}` allowed are the placeholders
+`{externalId}` (the participant's recruitment id, `""` without one) and
+`{participantId}` (their id in this study), outside the host. The web app
+replaces them with the values URL-encoded (`encodeURIComponent`). It is not
+part of the [structural lock](#structural-lock): a mistyped completion code
+can be fixed while participants take part.
+
+The participant pages use it only at the very end: once every queued event
+is delivered and `GET …/progress` answers `completed: true`, the "Study
+complete" screen offers "Return to <host>" and goes there after 5 seconds
+(`window.location.assign`) unless the participant chooses to stay. A
+progress that is not `completed` (or cannot be read) shows the completion
+screen without it. The owner's preview names the URL and never leaves.
 
 #### Participant identity
 Identities are assigned by the server; a client can neither choose nor reuse
@@ -1199,6 +1259,7 @@ client stops reading Python responses after 2 MiB.
     behind one NAT address is not logged out by a `429` on refresh ·
     registration options 60/min
   - core mutations: 60/min/user · `POST /videos`: 10/hour/user · `POST /videos/:id/view`: 30/min/IP
+  - administration (`/admin/*`, administrators only): reads 120/min · actions 30/min
   - account: `PATCH /account` 60/min · `GET /account/export` 5/hour ·
     `GET /account/deletion-preview` 30/min · `DELETE /account` 5/min per
     account, and 10/min per IP (burst 5) at nginx
@@ -1221,7 +1282,7 @@ client stops reading Python responses after 2 MiB.
   ownership/CSRF `403 FORBIDDEN` · uploads disabled on this server
   `403 UPLOADS_DISABLED` · account deletion with a wrong password
   `403 INVALID_PASSWORD` · a research action before the email confirmation
-  `403 EMAIL_NOT_VERIFIED` · an unknown, used or expired account link
+  `403 EMAIL_NOT_VERIFIED` · sign-in of a suspended account `403 ACCOUNT_SUSPENDED` · an unknown, used or expired account link
   `400 INVALID_TOKEN` · no email delivery `503 EMAIL_DELIVERY_UNAVAILABLE` · missing-or-private `404 NOT_FOUND` ·
   conflicts `409 CONFLICT` (plus `CODE_TAKEN`, `EXPERIMENT_LOCKED`,
   `SYNTHETIC_RESULTS_EXIST`, `SYNTHETIC_RUN_ACTIVE`, `ENVIRONMENT_QUOTA_EXCEEDED`,

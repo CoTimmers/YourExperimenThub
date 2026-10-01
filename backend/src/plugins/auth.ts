@@ -16,6 +16,8 @@ export interface AuthUser {
 export interface RequestUser extends AuthUser {
   /** The owner confirmed the email address (`emailVerifiedAt`); lib/authz.ts `requireConfirmedEmail`. */
   emailVerified: boolean;
+  /** A platform administrator (granted by the operator's CLI); modules/admin. */
+  isAdmin: boolean;
 }
 
 declare module 'fastify' {
@@ -73,16 +75,27 @@ async function authenticatedUser(token: string): Promise<RequestUser | null> {
   if (!claims) return null;
   const user = await prisma.user.findUnique({
     where: { id: claims.id },
-    select: { id: true, handle: true, accountType: true, authVersion: true, deletionRequestedAt: true, emailVerifiedAt: true },
+    select: {
+      id: true,
+      handle: true,
+      accountType: true,
+      authVersion: true,
+      deletionRequestedAt: true,
+      emailVerifiedAt: true,
+      isAdmin: true,
+      suspendedAt: true,
+    },
   });
-  // A deletion bumps authVersion too; the flag also covers a token minted in between.
-  if (!user || user.authVersion !== claims.authVersion || user.deletionRequestedAt) return null;
+  // A deletion or a suspension bumps authVersion too; the flags also cover a
+  // token minted in between.
+  if (!user || user.authVersion !== claims.authVersion || user.deletionRequestedAt || user.suspendedAt) return null;
   return {
     id: user.id,
     handle: user.handle,
     accountType: user.accountType,
     authVersion: user.authVersion,
     emailVerified: user.emailVerifiedAt !== null,
+    isAdmin: user.isAdmin,
   };
 }
 

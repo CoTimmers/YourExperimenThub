@@ -53,6 +53,7 @@ export const fr: PrivacyNoticeText = {
       items: [
         'Les études peuvent afficher des vidéos, et leurs images d’aperçu, de YouTube ou d’autres sites choisis par l’équipe de recherche. Lorsqu’elles sont affichées, ce site reçoit votre adresse IP et des informations techniques de votre navigateur. Les vidéos YouTube sont intégrées dans leur mode de confidentialité renforcée.',
         'Si l’exploitant a configuré l’envoi d’e-mails, les e-mails de la plateforme — invitations, liens de confirmation d’adresse et de réinitialisation du mot de passe — sont envoyés par son prestataire d’e-mails, qui reçoit votre adresse e-mail.',
+        'À la fin d’une étude, l’équipe de recherche peut vous renvoyer vers le site d’où vous venez (par exemple une plateforme de recrutement comme Prolific) pour qu’il enregistre votre participation. L’adresse choisie par l’équipe peut contenir votre identifiant sur ce site ou dans l’étude.',
       ],
     },
     {

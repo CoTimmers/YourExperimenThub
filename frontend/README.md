@@ -36,7 +36,11 @@ at http://localhost:3001.
     instructions, warmup, training, questionnaire, one external sequence
     view for long and short formats, the platform shorts view and the
     end-of-list screen (`NoPlayableVideosLeft`: the video phase ends only once
-    the server progress agrees);
+    the server progress agrees) and the completion screen (`StudyCompletion`:
+    "Study complete" once the outbox drained; with the study's completion URL
+    — `lib/completionUrl.ts`, the backend's rules, drift-tested — "Return to
+    <host>" and a cancelable 5-second redirect once `GET …/progress` says
+    `completed`; the owner preview never redirects);
   - `CreateExperimentPage.tsx` (state + save/publish) + `pages/create-experiment/`
     — one component per builder step, the Python method editor, prompt
     editor, published-algorithm catalog, and dialogs;
@@ -58,6 +62,12 @@ at http://localhost:3001.
     `lib/accountLinks.ts` (drift-tested). `components/EmailVerificationBanner.tsx`
     (in the layout) tells a researcher with an unconfirmed address what is
     blocked and sends a new link.
+  - `AdminPage.tsx` (`/admin`, English only): accounts, videos and studies
+    for platform administrators (`user.isAdmin`, granted by the operator's
+    CLI), with search, paging and confirmation dialogs for destructive
+    actions; `components/AdminGate.tsx` shows everyone else the not-found
+    page, and the Navbar lists "Administration" for administrators only.
+    Requests in `src/api/admin.ts`.
 - `src/components/` contains reusable interface elements, including the
   `DatabaseViewer` shared by the dashboard and public datasets.
 - `src/api/client.ts` owns authentication-aware HTTP behavior (in-memory access
@@ -102,7 +112,8 @@ at http://localhost:3001.
 
 - Keep server response types aligned with `../API-CONTRACT.md` and
   `src/api/types.ts`.
-- Put network calls in `src/api/endpoints.ts`, not directly in page components.
+- Put network calls in `src/api/endpoints.ts` (the administration's in
+  `src/api/admin.ts`), not directly in page components.
 - Treat browser storage as an editing cache only. Published experiment state,
   ownership, participant assignments, and interactions are server-owned; saves
   carry `syncVersion` and conflicts are shown, never silently overwritten.

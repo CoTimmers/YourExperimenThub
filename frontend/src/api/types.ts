@@ -44,6 +44,12 @@ export interface User {
    * (`GET /capabilities` → `emailVerificationRequired`).
    */
   emailVerified: boolean
+  /**
+   * A platform administrator (the "Administration" pages, `/admin`). Granted
+   * and revoked by the operator only (OPERATIONS.md "Administrators"); the
+   * server always sends it, absent counts as false.
+   */
+  isAdmin?: boolean
 }
 
 export interface PublishedAlgorithmSummary {

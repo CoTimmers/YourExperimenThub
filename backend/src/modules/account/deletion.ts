@@ -156,23 +156,30 @@ async function countOf(query: Promise<Array<{ count: number }>>): Promise<number
  * account again). False when it was already flagged (or no longer exists).
  */
 export async function requestAccountDeletion(userId: string, choice: DeletionChoice | null): Promise<boolean> {
-  return prisma.$transaction(async (tx) => {
-    const requestedAt = new Date();
-    const flagged = await tx.user.updateMany({
-      where: { id: userId, deletionRequestedAt: null },
-      data: { deletionRequestedAt: requestedAt, deletionChoice: choice, authVersion: { increment: 1 } },
-    });
-    if (flagged.count !== 1) return false;
-    const { accountType } = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { accountType: true } });
-    await tx.accountDeletionJournal.createMany({
-      data: [{ accountId: userId, accountType, choice: accountType === 'participant' ? choice ?? 'withdraw' : null, requestedAt }],
-      skipDuplicates: true,
-    });
-    await tx.refreshToken.deleteMany({ where: { userId } });
-    // Password reset and email confirmation links stop working with the account.
-    await tx.accountToken.deleteMany({ where: { userId } });
-    return true;
-  }, SHORT_TRANSACTION);
+  return prisma.$transaction((tx) => flagAccountForDeletion(tx, userId, choice), SHORT_TRANSACTION);
+}
+
+/** `requestAccountDeletion` inside the caller's transaction (an administrator's deletion: modules/admin). */
+export async function flagAccountForDeletion(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  choice: DeletionChoice | null,
+): Promise<boolean> {
+  const requestedAt = new Date();
+  const flagged = await tx.user.updateMany({
+    where: { id: userId, deletionRequestedAt: null },
+    data: { deletionRequestedAt: requestedAt, deletionChoice: choice, authVersion: { increment: 1 } },
+  });
+  if (flagged.count !== 1) return false;
+  const { accountType } = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { accountType: true } });
+  await tx.accountDeletionJournal.createMany({
+    data: [{ accountId: userId, accountType, choice: accountType === 'participant' ? choice ?? 'withdraw' : null, requestedAt }],
+    skipDuplicates: true,
+  });
+  await tx.refreshToken.deleteMany({ where: { userId } });
+  // Password reset and email confirmation links stop working with the account.
+  await tx.accountToken.deleteMany({ where: { userId } });
+  return true;
 }
 
 // ---- study participation --------------------------------------------------------

@@ -18,6 +18,9 @@ export const AUTH_ERROR_CODES = {
   // 400 on POST /auth/password/reset and POST /auth/email/verify: the link is
   // unknown, already used, replaced by a newer one, or expired.
   invalidToken: 'INVALID_TOKEN',
+  // 403 on POST /auth/login with the right password: an administrator
+  // suspended the account (API-CONTRACT.md "Administration").
+  accountSuspended: 'ACCOUNT_SUSPENDED',
 } as const;
 
 export const EmailSchema = z.string().trim().toLowerCase().email().max(254);

@@ -53,6 +53,7 @@ export const nl: PrivacyNoticeText = {
       items: [
         'Onderzoeken kunnen video’s, en hun voorbeeldafbeeldingen, tonen van YouTube of van andere websites die het onderzoeksteam kiest. Wanneer ze worden getoond, ontvangt die website uw IP-adres en technische informatie van uw browser. YouTube-video’s worden ingesloten in de privacyvriendelijke modus.',
         'Als de beheerder het verzenden van e-mails heeft ingesteld, worden de e-mails van het platform — uitnodigingen, links om uw e-mailadres te bevestigen en om uw wachtwoord opnieuw in te stellen — via zijn e-maildienst verzonden, die uw e-mailadres ontvangt.',
+        'Aan het einde van een onderzoek kan het onderzoeksteam u terugsturen naar de website waar u vandaan kwam (bijvoorbeeld een wervingsplatform zoals Prolific), zodat die uw deelname kan registreren. Het adres dat het team koos, kan uw identificatiecode op die website of in het onderzoek bevatten.',
       ],
     },
     {

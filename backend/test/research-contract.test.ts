@@ -328,6 +328,7 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     expect(limits.nameMaxLength).toBe(max(draft('name')));
     expect(limits.datasetNameMaxLength).toBe(max(draft('datasetName')));
     expect(limits.participantInstructionsMaxLength).toBe(max(draft('participantInstructions')));
+    expect(limits.completionUrlMaxLength).toBe(max(draft('completionUrl')));
     expect(limits.videoIdsMaxLength).toBe(MAX_VIDEO_IDS_LENGTH);
     expect(limits.videoIdsMaxLength).toBe(max(draft('videoIds')));
     expect(limits.importedInteractionsMaxLength).toBe(MAX_IMPORTED_INTERACTIONS_LENGTH);

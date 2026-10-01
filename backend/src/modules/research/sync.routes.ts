@@ -304,6 +304,7 @@ export default async function syncRoutes(app: FastifyInstance) {
         trainingVideoIds: experiment.trainingVideoIds,
         participantInstructions: experiment.participantInstructions,
         consentText: experiment.consentText,
+        completionUrl: experiment.completionUrl,
         datasetMode: experiment.datasetMode,
         datasetName: experiment.datasetName,
         ...rawImports,

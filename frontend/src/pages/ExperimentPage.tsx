@@ -4,6 +4,7 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import EmptyState from '../components/EmptyState.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { useAuth } from '../context/useAuth.ts'
+import { completionRedirectUrl } from '../lib/completionUrl.ts'
 import { DEFAULT_PARTICIPANT_LANGUAGE, type ParticipantLanguage } from '../lib/experimentContract.ts'
 import {
   StudyParticipantContext,
@@ -414,15 +415,28 @@ export default function ExperimentPage() {
 
   if (stage === 'completed') {
     if (owner) {
+      // The preview names the completion URL but never leaves for it.
       return frame(
         <EmptyState
           title="Preview complete"
           message="This was a preview: no responses, interactions or ranking events were saved."
-          action={<Link to="/researcher" className="btn">Return to dashboard</Link>}
+          action={(
+            <div style={{ display: 'grid', gap: 12, justifyItems: 'center' }}>
+              {experiment.completionUrl && (
+                <p className="muted" style={{ margin: 0, fontSize: 13, wordBreak: 'break-all' }}>
+                  Participants are then sent to <code>{experiment.completionUrl}</code> (after 5 seconds, or with the button).
+                </p>
+              )}
+              <Link to="/researcher" className="btn">Return to dashboard</Link>
+            </div>
+          )}
         />,
       )
     }
-    return frame(<StudyCompletion experimentId={experiment.id} />)
+    const completionUrl = assignment
+      ? completionRedirectUrl(experiment.completionUrl, { externalId: assignment.externalId, participantId: assignment.participantId })
+      : null
+    return frame(<StudyCompletion experimentId={experiment.id} completionUrl={completionUrl} />)
   }
 
   if (stage === 'questionnaire') {

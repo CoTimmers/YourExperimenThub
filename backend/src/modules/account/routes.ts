@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { AppError, badRequest, unauthorized } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
@@ -28,6 +28,35 @@ const backgroundPurges = new Set<Promise<unknown>>();
 /** Test hook: waits for the purges that outlived their request. */
 export async function settleBackgroundAccountPurges(): Promise<void> {
   while (backgroundPurges.size > 0) await Promise.allSettled([...backgroundPurges]);
+}
+
+/**
+ * Purges an account flagged by `requestAccountDeletion`, waiting at most
+ * accountDeletionTiming.inlineMs: `deleted` when it finished in time,
+ * `pending` when it goes on in the background (a purge that fails part-way is
+ * finished by the deletion supervisor). `DELETE /account` and the
+ * administrators' deletion (modules/admin) answer 204 / 202 from it.
+ */
+export async function purgeFlaggedAccount(userId: string, logger: FastifyBaseLogger): Promise<'deleted' | 'pending'> {
+  const purge = purgeAccount(userId, logger).then(
+    () => true,
+    (err: unknown) => {
+      logger.error({ err }, 'account deletion did not finish; the supervisor resumes it');
+      return false;
+    },
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const finished = accountDeletionTiming.inlineMs > 0 && await Promise.race([
+    purge,
+    new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), accountDeletionTiming.inlineMs);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (finished) return 'deleted';
+  backgroundPurges.add(purge);
+  void purge.finally(() => backgroundPurges.delete(purge));
+  return 'pending';
 }
 
 export default async function accountRoutes(app: FastifyInstance) {
@@ -108,24 +137,7 @@ export default async function accountRoutes(app: FastifyInstance) {
     await resetReauthFailures(userId);
     if (!(await requestAccountDeletion(userId, body.choice ?? null))) throw unauthorized();
     clearRefreshCookie(reply);
-    const purge = purgeAccount(userId, req.log).then(
-      () => true,
-      (err: unknown) => {
-        req.log.error({ err }, 'account deletion did not finish; the supervisor resumes it');
-        return false;
-      },
-    );
-    let timer: NodeJS.Timeout | undefined;
-    const finished = accountDeletionTiming.inlineMs > 0 && await Promise.race([
-      purge,
-      new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), accountDeletionTiming.inlineMs);
-      }),
-    ]);
-    clearTimeout(timer);
-    if (finished) return reply.status(204).send();
-    backgroundPurges.add(purge);
-    void purge.finally(() => backgroundPurges.delete(purge));
+    if (await purgeFlaggedAccount(userId, req.log) === 'deleted') return reply.status(204).send();
     return reply.status(202).send({ status: 'pending' });
   });
 }

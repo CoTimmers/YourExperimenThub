@@ -88,7 +88,8 @@ backend/
   prisma/seed.ts            # demo users/videos (ffmpeg-generated) for instant browsing
   src/
     app.ts                  # buildApp({ rateLimit?, logStream? }): plugins & routes (reused by tests)
-    cli/                    # command-line entries run in the API image (deletion-journal.ts: replay/export)
+    cli/                    # command-line entries run in the API image (deletion-journal.ts: replay/export;
+                            # account-links.ts: one-time links; admin.ts: grant/revoke/list administrators)
     server.ts               # entrypoint, background supervisors, graceful shutdown, retention
     config.ts               # env parsing (Zod), fail-fast validation
     plugins/                # auth (JWT), error envelope
@@ -97,6 +98,7 @@ backend/
       auth/                 # register (+ researcher gate), login, cookie refresh/logout, password, me
       account/              # contact consent, personal-data export, self-service deletion (+ resume supervisor),
                             # deletion journal (replayed after a restore)
+      admin/                # administration (administrators only): accounts, videos, studies
       channels/  videos/  comments/  subscriptions/  history/  recommendations/
       research/             # routes.ts registers sync / participant / invitation / synthetic /
                             # shared-dataset / environment / project routes; participant access
@@ -269,6 +271,24 @@ production behaviour.
   participants never do; `EMAIL_VERIFICATION_REQUIRED=false` lifts it for a
   server without email. Without a provider, development prints the links
   (`[dev-only]`, outside the structured log); production sends nothing.
+- Administration (`modules/admin`): `User.isAdmin` is set only by the
+  operator's command (`cli/admin.ts`), never through the API, and read with
+  the per-request user lookup (revocation is immediate). The `/admin/*`
+  routes check it in an `onRequest` hook — before the body is read — and
+  answer anyone else exactly like an unknown route. A suspension
+  (`suspendedAt`) bumps `authVersion` and deletes the refresh tokens; the
+  per-request lookup, the refresh rotation and login all refuse a suspended
+  account. Suspending or deleting locks the active administrators' rows
+  first, so administrators acting on each other cannot leave none. Account
+  deletion and video removal reuse the owners' own paths
+  (`account/deletion.ts`, `videos/deletion.ts`); each action writes an
+  `admin_action` log line with ids only.
+- A study's completion URL (`research/completion-url.ts`, mirrored by the
+  web app's `lib/completionUrl.ts`) is validated at every save — `https://`,
+  no credentials, no whitespace or control characters, only the
+  `{externalId}`/`{participantId}` placeholders, which cannot change the host
+  — and the web app substitutes the values URL-encoded and navigates only
+  after the server reports the participant's study `completed`.
 - Zod-validated bodies/params/queries; Prisma parameterized queries (the few
   raw SQL statements are parameterized). Input containing U+0000, which
   PostgreSQL text cannot store, is rejected with `400` before any query.

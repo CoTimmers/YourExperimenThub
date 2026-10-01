@@ -12,6 +12,8 @@ import type { ExperimentDraft, ExperimentVideoSummaryRow } from '../lib/experime
 import { resetParticipantOutbox } from '../lib/experiments/outbox'
 import { resetStudyJoins } from '../lib/studySession'
 import { PROGRESS_DRAIN_TIMEOUT_MS } from '../lib/experimentParticipant'
+import { completionNavigation } from '../lib/completionUrl'
+import { experimentQuestionnaireSessionKey, experimentVideoPhaseSessionKey, writeSessionFlag } from '../lib/experiments'
 import ExperimentPage from './ExperimentPage'
 
 vi.mock('../api/endpoints', () => ({
@@ -65,7 +67,7 @@ function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     experimentPurpose: 'recommender',
     trainingVideoSelection: 'random',
     trainingVideoIds: '',
-    participantInstructions: '', consentText: '', consentTextHash: '',
+    participantInstructions: '', consentText: '', consentTextHash: '', completionUrl: '',
     datasetMode: 'videoIds',
     datasetName: 'set',
     videoIds: `${YT1} | First video\n${YT2} | Second video`,
@@ -741,5 +743,114 @@ describe('ExperimentPage — informed consent before the first join', () => {
     // The agreement to the old text was sent once, never again.
     expect(assign.mock.calls.filter(([, body]) => body?.consentTextHash === HASH)).toHaveLength(1)
     expect(endpoints.rankResearchExperiment).toHaveBeenCalled()
+  })
+})
+
+describe('ExperimentPage — completion URL (the recruitment platform\'s completion link)', () => {
+  const COMPLETION_URL = 'https://app.prolific.com/submissions/complete?cc=ABC123&pid={externalId}&sid={participantId}'
+  const COMPLETED = { videoPhaseComplete: true, questionnaireSubmitted: true, completed: true, completedVideoCount: 2 }
+  const assign = vi.fn()
+  const originalNavigation = { ...completionNavigation }
+
+  beforeEach(() => {
+    assign.mockReset()
+    completionNavigation.assign = assign
+    completionNavigation.delayMs = 60
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(payload({ completionUrl: COMPLETION_URL }))
+  })
+  afterEach(() => {
+    Object.assign(completionNavigation, originalNavigation)
+  })
+
+  const wait = (ms: number) => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  })
+  const progressAnswer = (progress: Record<string, unknown>) => ({
+    participantId: PARTICIPANT_ID,
+    preview: false,
+    progress: { completedVideoIds: [], completedVideoCount: 0, skippedVideoIds: [], skippedVideoCount: 0, videoPhaseComplete: false, questionnaireSubmitted: false, completed: false, ...progress },
+  }) as never
+
+  it('offers "Return to <host>" once the server confirms completion, then goes there by itself with the values filled in', async () => {
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED, { externalId: 'PRO 42/x' }))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    await renderAt('/experiment/RECO-1', user('participant'))
+    expect(text()).toContain('Study complete')
+    expect(button('Return to app.prolific.com')).toBeTruthy()
+    expect(text()).toContain('You will be taken back to app.prolific.com in 5 seconds')
+    await wait(120)
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith(`https://app.prolific.com/submissions/complete?cc=ABC123&pid=PRO%2042%2Fx&sid=${PARTICIPANT_ID}`)
+  })
+
+  it('stays when the participant asks to, and the button still works', async () => {
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    await renderAt('/experiment/RECO-1', user('participant'))
+    await act(async () => button('Stay on this page').click())
+    await wait(120)
+    expect(assign).not.toHaveBeenCalled()
+    expect(text()).toContain('You are staying on this page')
+    await act(async () => button('Return to app.prolific.com').click())
+    expect(assign).toHaveBeenCalledWith(`https://app.prolific.com/submissions/complete?cc=ABC123&pid=&sid=${PARTICIPANT_ID}`)
+  })
+
+  it('never redirects while the server does not say the study is completed', async () => {
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer({ videoPhaseComplete: true, completedVideoCount: 2 }))
+    await renderAt('/experiment/RECO-1', user('participant'))
+    await wait(120)
+    expect(text()).toContain('Study complete')
+    expect(text()).not.toContain('Return to')
+    expect(assign).not.toHaveBeenCalled()
+
+    // The progress cannot be read (offline): no redirect either, and a retry.
+    await act(async () => root?.unmount())
+    container?.remove()
+    resetStudyJoins()
+    vi.mocked(endpoints.getResearchExperimentProgress).mockRejectedValue(new Error('offline'))
+    await renderAt('/experiment/RECO-1', user('participant'))
+    await wait(120)
+    expect(text()).toContain('We could not confirm the end of the study with the server.')
+    expect(assign).not.toHaveBeenCalled()
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    await act(async () => button('Try again').click())
+    await settle()
+    expect(button('Return to app.prolific.com')).toBeTruthy()
+  })
+
+  it('does not redirect before the end of the study', async () => {
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined())
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    await renderAt('/experiment/RECO-1', user('participant'))
+    await wait(120)
+    expect(text()).toContain('Video 1 of 2')
+    expect(text()).not.toContain('Return to')
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('speaks the study language', async () => {
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(payload({ completionUrl: COMPLETION_URL, participantLanguage: 'fr' }))
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    completionNavigation.delayMs = 60_000
+    await renderAt('/experiment/RECO-1', user('participant'))
+    expect(text()).toContain('Étude terminée')
+    expect(button('Retourner sur app.prolific.com')).toBeTruthy()
+    expect(button('Rester sur cette page')).toBeTruthy()
+  })
+
+  it('names the URL in the owner\'s preview but never leaves for it', async () => {
+    const owned = { ...payload({ status: 'draft', completionUrl: COMPLETION_URL }), counts: { videos: 2, users: 0, interactions: 0, questionnaireResponses: 0, syntheticLlmCalls: 0, rankingEvents: 0 }, unavailableVideos: [] }
+    vi.mocked(endpoints.listAllMyResearchExperiments).mockResolvedValue([owned.experiment])
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(owned)
+    writeSessionFlag(experimentVideoPhaseSessionKey('exp-1', 'preview'))
+    writeSessionFlag(experimentQuestionnaireSessionKey('exp-1', 'preview'))
+    await renderAt('/experiment/RECO-1?preview=1', user('researcher'))
+    expect(text()).toContain('Preview complete')
+    expect(text()).toContain(COMPLETION_URL)
+    await wait(120)
+    expect(assign).not.toHaveBeenCalled()
+    expect(endpoints.getResearchExperimentProgress).not.toHaveBeenCalled()
   })
 })

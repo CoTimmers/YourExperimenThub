@@ -1,4 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
+import { COMPLETION_URL_EXAMPLE, completionRedirectUrl, completionUrlProblem } from '../../lib/completionUrl.ts'
 import { EXPERIMENT_LIMITS, SYNTHETIC_LIMITS } from '../../lib/experimentContract.ts'
 import {
   FEEDBACK_OPTIONS,
@@ -40,6 +41,9 @@ interface ParticipantFlowStepProps {
    * (applied with the next save), `archived` (cannot change).
    */
   shareDataTiming: 'onPublish' | 'published' | 'archived'
+  /** Where participants are sent once the study is complete (never locked: codes get fixed). */
+  completionUrl: string
+  setCompletionUrl: Dispatch<SetStateAction<string>>
   feedbackTypes: FeedbackType[]
   toggleFeedback: (id: FeedbackType, checked: boolean) => void
   endFormEnabled: boolean
@@ -69,6 +73,8 @@ export default function ParticipantFlowStep({
   shareData,
   setShareData,
   shareDataTiming,
+  completionUrl,
+  setCompletionUrl,
   feedbackTypes,
   toggleFeedback,
   endFormEnabled,
@@ -251,6 +257,62 @@ export default function ParticipantFlowStep({
           </div>
         )}
       </section>
+
+      {participantMode !== 'synthetic' && <CompletionUrlSection completionUrl={completionUrl} setCompletionUrl={setCompletionUrl} />}
     </>
+  )
+}
+
+/** Sample values for the preview of the substituted completion URL. */
+const PREVIEW_VALUES = { externalId: '5f2a9c1e7b', participantId: 'p-0123456789abcdef0123' } as const
+
+/**
+ * The end of the study: an optional completion URL (the recruitment
+ * platform's completion link), shown to participants on the "Study complete"
+ * screen once the server confirms completion, with an automatic redirect.
+ */
+function CompletionUrlSection({ completionUrl, setCompletionUrl }: { completionUrl: string; setCompletionUrl: Dispatch<SetStateAction<string>> }) {
+  const value = completionUrl.trim()
+  const problem = completionUrlProblem(value)
+  const preview = problem ? null : completionRedirectUrl(value, PREVIEW_VALUES)
+  return (
+    <section className="builder-section">
+      <h2>End of the study</h2>
+      <p>
+        Optionally send participants back to your recruitment platform when they finish. The &ldquo;Study complete&rdquo;
+        screen then shows a button and redirects automatically after a few seconds (only once the server has every
+        answer).
+      </p>
+      <div className="field">
+        <label htmlFor="completion-url">Completion URL (optional)</label>
+        <input
+          id="completion-url"
+          className="input"
+          type="text"
+          inputMode="url"
+          autoComplete="off"
+          spellCheck={false}
+          value={completionUrl}
+          maxLength={EXPERIMENT_LIMITS.completionUrlMaxLength}
+          placeholder={COMPLETION_URL_EXAMPLE}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby="completion-url-help completion-url-preview"
+          onChange={(event) => setCompletionUrl(event.currentTarget.value)}
+        />
+        <span id="completion-url-help" className="muted">
+          An <code>https://</code> address, for example Prolific&rsquo;s <code>{COMPLETION_URL_EXAMPLE}</code>.
+          {' '}<code>{'{externalId}'}</code> is replaced by the participant&rsquo;s recruitment id (from the study link,
+          e.g. <code>?PROLIFIC_PID=…</code>, or typed in) and <code>{'{participantId}'}</code> by their id in this study,
+          both URL-encoded. You can change it after data collection started.
+        </span>
+        <span id="completion-url-preview" className={problem ? 'form-error' : 'muted'} role={problem ? 'alert' : undefined}>
+          {problem
+            ? `The completion URL ${problem}.`
+            : preview
+              ? <>Preview: <code style={{ wordBreak: 'break-all' }}>{preview}</code></>
+              : 'Without a URL, participants see the completion screen only.'}
+        </span>
+      </div>
+    </section>
   )
 }

@@ -82,6 +82,7 @@ function draftOf(row: ExperimentSummaryRow, raw: RawImports | null) {
     consentText: row.consentText,
     // Read-only: the SHA-256 of `consentText` a first join sends back as the participant's agreement.
     consentTextHash: consentTextHash(row.consentText),
+    completionUrl: row.completionUrl,
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
     ...(raw ? { videoIds: raw.videoIds, interactions: raw.importedInteractions, metadata: raw.metadata } : {}),
@@ -379,6 +380,8 @@ export function toParticipantDraft(row: ExperimentSummaryRow & Pick<ResearchExpe
     consentText: row.consentText,
     // Read-only: the SHA-256 of `consentText` a first join sends back as the participant's agreement.
     consentTextHash: consentTextHash(row.consentText),
+    // The participant's browser sends them there once the study is complete.
+    completionUrl: row.completionUrl,
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
     videoIds: row.videoIds,
@@ -492,6 +495,8 @@ export function toSharedExperiment(row: ExperimentSummaryRow & Pick<ResearchExpe
     consentText: row.consentText,
     // Read-only: the SHA-256 of `consentText` a first join sends back as the participant's agreement.
     consentTextHash: consentTextHash(row.consentText),
+    // The study's own recruitment link (a completion code): never shared.
+    completionUrl: '',
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
     videoIds: row.videoIds,

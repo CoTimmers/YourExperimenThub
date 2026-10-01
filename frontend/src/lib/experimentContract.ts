@@ -347,6 +347,8 @@ export const EXPERIMENT_LIMITS = {
   participantInstructionsMaxLength: 10_000,
   /** `consentText`: the study's informed-consent text (plain text; empty = no consent step). */
   consentTextMaxLength: 20_000,
+  /** `completionUrl`: where a participant who finished is sent (`lib/completionUrl.ts`; empty = nowhere). */
+  completionUrlMaxLength: 2_000,
   /** Raw import blobs (`MAX_*_LENGTH` in the backend schemas), 5 000 000 characters together. */
   videoIdsMaxLength: 1_000_000,
   importedInteractionsMaxLength: 2_000_000,
@@ -405,7 +407,7 @@ export const SYNC_LIMITS = {
  */
 export const EXPERIMENT_SAVE_FIELDS = [
   'id', 'code', 'name', 'status', 'experimentPurpose', 'trainingVideoSelection', 'trainingVideoIds',
-  'participantInstructions', 'consentText', 'datasetMode', 'datasetName', 'videoIds', 'interactions', 'metadata', 'videoFormat',
+  'participantInstructions', 'consentText', 'completionUrl', 'datasetMode', 'datasetName', 'videoIds', 'interactions', 'metadata', 'videoFormat',
   'userIds', 'participantMode', 'participantEmails', 'openRouterModel', 'syntheticPersonas', 'syntheticSystemPrompt',
   'syntheticChoicePrompt', 'syntheticDecisionPrompt', 'syntheticQuestionnairePrompt', 'algorithms',
   'publishedAlgorithms', 'algorithmAssignmentMode', 'customAlgorithmName', 'customAlgorithmCode',

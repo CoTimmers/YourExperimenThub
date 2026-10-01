@@ -64,6 +64,14 @@ model User {
   // building environments unless EMAIL_VERIFICATION_REQUIRED=false
   // (API-CONTRACT.md "Auth").
   emailVerifiedAt             DateTime?
+  // Platform administrator (modules/admin): granted and revoked only by the
+  // operator with `node dist/cli/admin.js grant|revoke <email>`, never through
+  // the web. An administrator keeps their account type.
+  isAdmin                     Boolean         @default(false)
+  // Suspended by an administrator: the account cannot sign in, refresh or use
+  // a token (every session was revoked through authVersion); its videos and
+  // studies stay as they are (API-CONTRACT.md "Administration").
+  suspendedAt                 DateTime?
 
   videos                  Video[]
   comments                Comment[]
@@ -298,6 +306,11 @@ model ResearchExperiment {
   // consent step). Participants agree to it before they join; locked once data
   // collection started (a changed text would invalidate the consents given).
   consentText                  String                  @default("")
+  // Where a participant who finished the study is sent (a recruitment
+  // platform's completion link, e.g. Prolific's), `https://` only, with the
+  // optional placeholders {externalId} and {participantId}; "" = none
+  // (research/completion-url.ts). Not locked: researchers fix typos in codes.
+  completionUrl                String                  @default("")
   // datasetMode (where the videos come from) and videoFormat (below) are
   // closed sets: the web app opens no other value (frontend DATASET_MODES /
   // VIDEO_FORMATS, drift-tested).

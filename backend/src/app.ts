@@ -11,6 +11,7 @@ import authPlugin from './plugins/auth.js';
 import errorPlugin from './plugins/errors.js';
 import nulGuard from './plugins/nul-guard.js';
 import accountRoutes from './modules/account/routes.js';
+import adminRoutes from './modules/admin/routes.js';
 import authRoutes from './modules/auth/routes.js';
 import capabilityRoutes from './modules/capabilities/routes.js';
 import channelRoutes from './modules/channels/routes.js';
@@ -143,6 +144,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   await app.register(capabilityRoutes, { prefix: '/api/v1' });
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.register(accountRoutes, { prefix: '/api/v1' });
+  await app.register(adminRoutes, { prefix: '/api/v1' });
   await app.register(channelRoutes, { prefix: '/api/v1' });
   await app.register(videoRoutes, { prefix: '/api/v1' });
   await app.register(commentRoutes, { prefix: '/api/v1' });

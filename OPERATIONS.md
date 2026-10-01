@@ -4,8 +4,8 @@ This guide is for the person who runs a YourExperimenThub installation: one
 VPS with the Docker Compose stack of [README.md](README.md#production-deployment-docker-compose)
 (optionally the executor overlay, gVisor without `/dev/kvm`), one operator.
 It covers the server itself (host setup, HTTPS with Let's Encrypt, security
-headers, container hardening, sizing), email delivery, updating a
-deployment, the logs and how long they are kept,
+headers, container hardening, sizing), email delivery, administrators,
+updating a deployment, the logs and how long they are kept,
 what to back up, how backups run and are verified, how to restore
 (including onto a new server), the encryption keys, off-site copies, the
 deletion journal, and what backups mean for personal data (GDPR).
@@ -493,7 +493,7 @@ else writes log files. What a line holds:
 |---|---|---|
 | caddy (TLS overlay) | certificate management (issuance, renewal), start and stop, proxy errors — filtered in the Caddyfile: no client address, no request headers, no query string. No access log | none |
 | frontend (nginx) | **access log**: client address, time, method, path **without its query string**, status, bytes, duration, request id — no referer, no user agent; **error log**: critical conditions only (`error_log stderr crit` — nginx's ordinary error lines repeat the full request line, query string included; rate-limited and failed requests show in the access log as 429, 502, 504) | **IP addresses** |
-| api | per request: method, path without query string, status, duration, request id — no client address; background jobs; errors; account deletions as an audit line (random id, account type, choice, counts). Passwords, tokens (access, refresh, media `?t=`, invitation, password reset and email confirmation links), API keys, cookies, `Authorization` headers and email addresses are masked in every line, whatever the call site passes ([`backend/src/lib/logging.ts`](backend/src/lib/logging.ts): pino `redact` + a scrubbing hook, tested) | random ids in paths (videos, studies, accounts) and study codes; no IP, no email |
+| api | per request: method, path without query string, status, duration, request id — no client address; background jobs; errors; account deletions as an audit line (random id, account type, choice, counts); administrators' actions as audit lines (`admin_action`: the action, the administrator's id, the target's id). Passwords, tokens (access, refresh, media `?t=`, invitation, password reset and email confirmation links), API keys, cookies, `Authorization` headers and email addresses are masked in every line, whatever the call site passes ([`backend/src/lib/logging.ts`](backend/src/lib/logging.ts): pino `redact` + a scrubbing hook, tested) | random ids in paths (videos, studies, accounts) and study codes; no IP, no email |
 | recommender | request id, path, status, duration; start-up budget checks; its own errors — never request bodies, participant ids or researcher code output | none |
 | executor, egress proxy | request path (experiment, build and image ids), status; sandbox and build lifecycle; the host:port a build connects to. Researcher code output goes back to the researcher, never to a log; sandboxes log nothing (`--log-driver none`) | none |
 | postgres | start, checkpoints, errors — with `log_error_verbosity=terse` (`POSTGRES_LOG_ERROR_VERBOSITY`): without the DETAIL lines that quote row values, such as a duplicate email address | none expected |
@@ -607,6 +607,63 @@ per client address (and nginx's auth limit applies); invitations follow
 `RESEARCH_MAX_INVITATION_EMAILS_PER_DAY`. Delivery failures are logged by
 the API without the address or the link (`account email delivery failed`,
 `invitation delivery failed`).
+
+## Administrators
+
+The web app has a small administration page (`/admin`, "Administration" in
+the account menu) for accounts the operator chose. **Only the operator grants
+or revokes the role**, from the server — there is no way to do it through the
+web:
+
+```bash
+docker compose exec -T api node dist/cli/admin.js grant person@example.org
+docker compose exec -T api node dist/cli/admin.js list
+docker compose exec -T api node dist/cli/admin.js revoke person@example.org
+```
+
+`grant` takes effect at the person's next page load, `revoke` at once (every
+request re-reads the role). An administrator keeps their account type — a
+researcher administrator still has their studies, a participant one their
+participations. Exit status: 0 done (or nothing to change), 2 usage, 3 no
+account with that address. Keep the role to a few people you trust: they see
+every account's email address.
+
+**What administrators can do** (API-CONTRACT.md "Administration"):
+- **Accounts** — list and search by email or handle (type, confirmed or not,
+  creation date, suspension, numbers of studies and videos), and:
+  - *suspend*: every session of the account ends at once and it can no
+    longer sign in ("This account is suspended", only shown after the right
+    password), refresh a session or use a token; *unsuspend* lifts it. Its
+    videos and studies stay as they are — published studies keep accepting
+    participants and videos stay visible — until an administrator removes or
+    archives them separately;
+  - *confirm the email address* (a support case: the person proved the
+    address another way);
+  - *send a password reset link* (emailed, in English, through the usual
+    path: one hour, single use, at most 3 an hour; on a server without email
+    use `dist/cli/account-links.js` instead, [Email](#email));
+  - *delete the account* with the self-service deletion's purge (journal
+    entry included, [The deletion journal](#the-deletion-journal)); a
+    participant's study data is withdrawn.
+- **Videos** — list and search (private ones included) and *remove* one:
+  the owner's own deletion (media file, comments, likes, views; studies that
+  use it keep an unplayable row without its details).
+- **Studies** — list and search by name, code or owner, and *archive* one:
+  it stops accepting participants and stops being a shared dataset; its data
+  stays with its owner, who can publish it again.
+
+An administrator cannot suspend or delete their own account, and two
+administrators acting on each other at the same moment cannot leave the
+platform without one. Everyone who is not an administrator — signed in or
+not — gets the answer of an unknown address from these routes and pages.
+Every action writes one log line (`"event":"admin_action"`, the action, the
+administrator's id, the target's id — no address, name or title); read them
+with `docker compose logs api | grep admin_action`. The routes are
+rate-limited (120 reads and 30 actions a minute per administrator).
+
+A suspended person cannot download or delete their data themselves: answer
+such a request by email — delete the account from the administration page,
+or lift the suspension while they download their data.
 
 ## Updating a deployment
 

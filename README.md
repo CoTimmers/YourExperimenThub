@@ -56,7 +56,11 @@ development and tests, a Docker Compose stack in production.
   validation and sample previews), feedback signals, interaction depth, end questionnaire, preview
   mode, experiment deletion, JSON/schema exports, and data/algorithm sharing
   toggles (a draft's "Share data" choice is saved with it and applied when it
-  is published, from any browser).
+  is published, from any browser), and an optional **completion URL**
+  (e.g. Prolific's `…/submissions/complete?cc=CODE`, with `{externalId}` /
+  `{participantId}` placeholders): once the server confirms a participant
+  finished, the "Study complete" screen sends them back to the recruitment
+  platform.
 - **Python projects** (optional executor) — multi-file Python with classes,
   pandas / scipy / scikit-learn, and the researcher's own pinned packages,
   executed in gVisor sandboxes with a validation console (stage, traceback,
@@ -73,6 +77,12 @@ development and tests, a Docker Compose stack in production.
   data download (JSON) and self-service account deletion — participants
   choose to withdraw their study data or keep it unlinked from their account. See
   [Privacy / GDPR](#privacy--gdpr).
+- **Minimal administration** — accounts the operator makes administrators
+  (`node dist/cli/admin.js grant <email>`, never through the web) get an
+  "Administration" page: search and page accounts, videos and studies;
+  suspend an account, confirm its address, send a password reset link or
+  delete it; remove a video; archive a study. Every action is logged
+  (OPERATIONS.md "Administrators").
 - **Seeded demo** — one command creates demo users, real playable
   ffmpeg-generated videos, comments, likes, and subscriptions.
 
@@ -314,6 +324,10 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 #    account you register in the browser with a link printed here (or set
 #    EMAIL_VERIFICATION_REQUIRED=false; see "Email confirmation" below):
 docker compose exec -T api node dist/cli/account-links.js verify-email you@example.org
+
+# 5. Optional: make your account an administrator ("Administration" in the
+#    account menu after a reload; OPERATIONS.md "Administrators"):
+docker compose exec -T api node dist/cli/admin.js grant you@example.org
 ```
 
 **Deploy on a VPS with HTTPS** (Let's Encrypt; follow the host checklist of
@@ -396,8 +410,9 @@ Either way, an operator can issue a link by hand — printed, not emailed — fo
 someone whose mailbox never gets the platform's emails:
 `docker compose exec -T api node dist/cli/account-links.js verify-email|reset-password <email>`
 ([OPERATIONS.md](OPERATIONS.md#email)). The end-to-end journeys use the same
-command to confirm their test researchers, so run them from the stack's
-directory (or set `E2E_ACCOUNT_LINKS_CMD`).
+command to confirm their test researchers (and `dist/cli/admin.js` for the
+smoke journey's administration step), so run them from the stack's
+directory (or set `E2E_ACCOUNT_LINKS_CMD` and `E2E_ADMIN_CMD`).
 
 **Python projects (optional).** They need gVisor on the host and the executor
 overlay:
@@ -574,6 +589,17 @@ runs it, why, what is collected, how long it is kept and how to withdraw.
   seconds, and is resumed automatically if interrupted. Re-authentication
   (deletion, password change) is locked for a while after five wrong
   passwords in a row.
+- Gives the operator's administrators (accounts the operator chose with
+  `dist/cli/admin.js`) a list of accounts with their email addresses, and of
+  videos and studies; what they do (suspend, confirm an address, send a reset
+  link, delete an account, remove a video, archive a study) is logged with
+  ids only. A suspended person cannot sign in, so cannot download or delete
+  their data themselves: handle such requests by email (an administrator can
+  delete the account; for a download, lift the suspension for a moment).
+- Sends a participant who finished a study to the study's completion URL
+  when the research team set one (usually the recruitment platform they came
+  from), with the recruitment id or study participant id if the URL asks for
+  them; the privacy notice says so.
 - Uses one cookie, the HttpOnly sign-in cookie; no analytics, trackers or
   third-party cookies. Studies may embed YouTube (privacy-enhanced mode) or
   other video hosts the researcher chose: those receive the viewer's IP.
@@ -651,6 +677,7 @@ Base path `/api/v1` — full contract with shapes and conventions in
 | Comments | `GET /videos/:id/comments` · `GET /comments/:id/replies` · `POST /videos/:id/comments` · `PATCH /comments/:id` · `DELETE /comments/:id` · `PUT /comments/:id/like` |
 | Subscriptions & library | `PUT /subscriptions/:handle` · `GET /subscriptions` · `GET /subscriptions/feed` · `GET /history` · `DELETE /history` |
 | Research | `GET /research/capabilities` · experiments (`mine`, `database` GET/PUT, `tables/:table`, `export`, PATCH, DELETE, `videos/enrich`) · participants (`code/:code`, `assignment`, `progress`, `rank`, `interactions`, `questionnaire-responses`) · invitations (`send`, list, `accept`) · synthetic runs and activity · published algorithms · shared datasets (researchers only: summary, tables, export) |
+| Administration | administrators only (everyone else: `404`): `GET /admin/users` · `POST /admin/users/:id/suspend` · `…/unsuspend` · `…/verify-email` · `…/password-reset` · `DELETE /admin/users/:id` · `GET /admin/videos` · `DELETE /admin/videos/:id` · `GET /admin/studies` · `POST /admin/studies/:id/archive` |
 | Health | `GET /healthz` · `GET /readyz` |
 
 Conventions: JSON error envelope `{ error: { code, message } }`; cursor

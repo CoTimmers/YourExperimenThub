@@ -90,6 +90,13 @@ export interface ExperimentDraft {
    * participant's first join sends back as their agreement; empty without one.
    */
   consentTextHash: string
+  /**
+   * Where a participant who finished the study is sent (a recruitment
+   * platform's completion link, `https://` only, optional `{externalId}` and
+   * `{participantId}` placeholders; `lib/completionUrl.ts`); empty = nowhere.
+   * Not locked by data collection.
+   */
+  completionUrl: string
   datasetMode: DatasetMode
   datasetName: string
   videoIds: string

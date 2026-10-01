@@ -172,6 +172,7 @@ export async function* personalDataChunks(userId: string, now = new Date()): Asy
       accountType: user.accountType,
       createdAt: user.createdAt.toISOString(),
       emailVerifiedAt: iso(user.emailVerifiedAt),
+      isAdmin: user.isAdmin,
       subscriberCount: user.subscriberCount,
       storageUsedBytes: user.storageUsedBytes.toString(),
     },

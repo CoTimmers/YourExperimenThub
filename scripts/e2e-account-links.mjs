@@ -41,3 +41,23 @@ export function accountLink(kind, email) {
 
 /** The token of a link (its URL fragment, which the web app reads). */
 export const linkToken = (url) => url.hash.slice(1);
+
+// The administrator role (OPERATIONS.md "Administrators") is granted the same
+// way, by the operator's command in the API image; E2E_ADMIN_CMD overrides it
+// like E2E_ACCOUNT_LINKS_CMD (e.g. `... backend/src/cli/admin.ts`).
+const ADMIN_COMMAND = (process.env.E2E_ADMIN_CMD ?? 'docker compose exec -T api node dist/cli/admin.js').trim().split(/\s+/);
+
+/** Runs `admin.js grant|revoke <email>` (or `list`); resolves with its output. */
+export function adminCommand(...commandArgs) {
+  const [command, ...args] = ADMIN_COMMAND;
+  return new Promise((resolve, reject) => {
+    execFile(command, [...args, ...commandArgs], { timeout: 60_000 }, (error, stdout, stderr) => {
+      if (error) {
+        reject(new Error(`${ADMIN_COMMAND.join(' ')} ${commandArgs[0]}: ${String(stderr || error.message).trim().slice(0, 400)}`
+          + ' (run from the stack\'s directory, or set E2E_ADMIN_CMD)'));
+        return;
+      }
+      resolve(stdout);
+    });
+  });
+}

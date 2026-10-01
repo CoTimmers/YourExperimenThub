@@ -35,6 +35,7 @@ import {
   searchVideos,
 } from './search.js';
 import { viewCounts } from './view-counts.js';
+import { deleteVideo } from './deletion.js';
 import { syncPlatformVideoCopies } from '../research/platform-video-copies.js';
 import {
   loadRecommendationProfile,
@@ -687,37 +688,18 @@ export default async function videoRoutes(app: FastifyInstance) {
     return { video: toVideoFull(video, { myReaction: asReaction(reaction?.type), isSubscribed: false }) };
   });
 
-  // Delete (owner only). DB row first (cascades comments/reactions/views/
-  // history), then best-effort media removal through the adapter — an orphaned
-  // file beats a dangling row pointing at deleted media.
+  // Delete (owner only): the row, the study copies and the accounting, then
+  // the media files (deletion.ts, shared with the administrators' removal).
   app.delete('/videos/:id', { ...mutationLimit, preHandler: [app.authenticate] }, async (req, reply) => {
     const { id } = IdParam.parse(req.params);
     const me = req.user!.id;
     const video = await prisma.video.findUnique({
       where: { id },
-      select: { ownerId: true, visibility: true, filePath: true, thumbPath: true, fileSize: true },
+      select: { ownerId: true, visibility: true },
     });
     if (!video || !isVisibleTo(video, me)) throw notFound('Video not found');
     if (video.ownerId !== me) throw forbidden('Only the owner can delete a video');
-
-    await prisma.$transaction(async (tx) => {
-      await tx.video.delete({ where: { id } });
-      // Studies that used the video keep their row, without its details.
-      await syncPlatformVideoCopies(tx, { videoIds: [id] });
-      await tx.$executeRaw`
-        UPDATE "User"
-        SET "storageUsedBytes" = CASE
-          WHEN "storageUsedBytes" >= ${BigInt(video.fileSize)}
-            THEN "storageUsedBytes" - ${BigInt(video.fileSize)}
-          ELSE 0
-        END
-        WHERE "id" = ${me}
-      `;
-    }, SHORT_TRANSACTION);
-    await storage.delete(video.filePath).catch((err) => req.log.warn({ err }, 'video file delete failed'));
-    if (video.thumbPath) {
-      await storage.delete(video.thumbPath).catch((err) => req.log.warn({ err }, 'thumb delete failed'));
-    }
+    if (!(await deleteVideo(id, req.log))) throw notFound('Video not found');
     return reply.status(204).send();
   });
 

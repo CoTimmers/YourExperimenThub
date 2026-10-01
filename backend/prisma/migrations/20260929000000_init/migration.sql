@@ -118,6 +118,8 @@ CREATE TABLE "User" (
     "reauthFailures" INTEGER NOT NULL DEFAULT 0,
     "reauthLockedUntil" TIMESTAMP(3),
     "emailVerifiedAt" TIMESTAMP(3),
+    "isAdmin" BOOLEAN NOT NULL DEFAULT false,
+    "suspendedAt" TIMESTAMP(3),
 
     CONSTRAINT "User_pkey" PRIMARY KEY ("id")
 );
@@ -274,6 +276,7 @@ CREATE TABLE "ResearchExperiment" (
     "trainingVideoIds" TEXT NOT NULL DEFAULT '',
     "participantInstructions" TEXT NOT NULL DEFAULT '',
     "consentText" TEXT NOT NULL DEFAULT '',
+    "completionUrl" TEXT NOT NULL DEFAULT '',
     "datasetMode" "DatasetMode" NOT NULL,
     "datasetName" TEXT NOT NULL,
     "videoIds" TEXT NOT NULL DEFAULT '',

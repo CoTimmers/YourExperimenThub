@@ -14,6 +14,9 @@
 //   password reset link ends every session of the 2nd user. The links come
 //   from the operator command in the API image (scripts/e2e-account-links.mjs:
 //   run from the stack's directory, or set E2E_ACCOUNT_LINKS_CMD).
+//   Administration: the operator command makes user 1 an administrator
+//   (E2E_ADMIN_CMD), who suspends user 2 (signed out, 403 ACCOUNT_SUSPENDED at
+//   sign-in) and lifts it; a non-administrator gets the 404 of an unknown route.
 //
 // Video uploads are off unless the server sets VIDEO_UPLOADS_ENABLED=true.
 // On such a server the script checks that an upload is refused (403
@@ -44,7 +47,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { accountLink, linkToken } from './e2e-account-links.mjs';
+import { accountLink, adminCommand, linkToken } from './e2e-account-links.mjs';
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
@@ -484,6 +487,36 @@ async function main() {
     bob.password = newPassword;
     bob.token = login.json.accessToken;
     bob.cookie = sessionCookieFrom(login.setCookies, 'login after the reset');
+  });
+
+  // --- Administration (API-CONTRACT.md "Administration") ------------------
+  await step('administration: only an administrator (granted by the operator command) reaches it; a suspension signs user 2 out', async () => {
+    const hidden = await api('GET', `/api/v1/admin/users?q=${encodeURIComponent(bob.handle)}`, { token: alice.token });
+    expectStatus(hidden.res, hidden.json, 404, 'administration for a non-administrator');
+    await adminCommand('grant', alice.email);
+    try {
+      const listed = await api('GET', `/api/v1/admin/users?q=${encodeURIComponent(bob.email)}`, { token: alice.token });
+      expectStatus(listed.res, listed.json, 200, 'administration: list accounts');
+      const target = listed.json?.items?.find((item) => item.email === bob.email);
+      assert(target, 'administration: user 2 is not listed');
+      const forBob = await api('GET', '/api/v1/admin/users', { token: bob.token });
+      expectStatus(forBob.res, forBob.json, 404, 'administration for user 2');
+      const suspended = await api('POST', `/api/v1/admin/users/${target.id}/suspend`, { token: alice.token });
+      expectStatus(suspended.res, suspended.json, 200, 'suspend user 2');
+      const me = await api('GET', '/api/v1/auth/me', { token: bob.token });
+      expectStatus(me.res, me.json, 401, 'the suspended account\'s access token');
+      const refused = await authApi('POST', '/api/v1/auth/login', { body: { email: bob.email, password: bob.password } });
+      expectStatus(refused.res, refused.json, 403, 'login of a suspended account');
+      assert(refused.json?.error?.code === 'ACCOUNT_SUSPENDED', `expected ACCOUNT_SUSPENDED, got ${refused.json?.error?.code}`);
+      const lifted = await api('POST', `/api/v1/admin/users/${target.id}/unsuspend`, { token: alice.token });
+      expectStatus(lifted.res, lifted.json, 200, 'unsuspend user 2');
+      const login = await authApi('POST', '/api/v1/auth/login', { body: { email: bob.email, password: bob.password } });
+      expectStatus(login.res, login.json, 200, 'login after the suspension was lifted');
+      bob.token = login.json.accessToken;
+      bob.cookie = sessionCookieFrom(login.setCookies, 'login after the suspension');
+    } finally {
+      await adminCommand('revoke', alice.email);
+    }
   });
 
   // --- Personal data (API-CONTRACT.md "Account") ---------------------------

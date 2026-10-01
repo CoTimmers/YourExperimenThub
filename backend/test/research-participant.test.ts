@@ -135,7 +135,7 @@ describe('research participant routes', () => {
     // Explicit allow-lists: exactly these keys, and no researcher diagnostics
     // (run state, counters, enrichment status and error text).
     expect(Object.keys(body.experiment).sort()).toEqual([
-      'algorithmAssignmentMode', 'algorithms', 'code', 'consentText', 'consentTextHash', 'createdAt', 'customAlgorithmCode',
+      'algorithmAssignmentMode', 'algorithms', 'code', 'completionUrl', 'consentText', 'consentTextHash', 'createdAt', 'customAlgorithmCode',
       'customAlgorithmMode', 'customAlgorithmName', 'customPostFilterCode', 'customPostFilterName', 'customPreFilterCode',
       'customPreFilterName', 'customProjectEnvironmentId', 'customProjectFiles', 'datasetMode', 'datasetName', 'endFormEnabled', 'experimentPurpose',
       'feedbackTypes', 'id', 'interactionDepth', 'interactions', 'metadata', 'name', 'openRouterModel', 'participantEmails',

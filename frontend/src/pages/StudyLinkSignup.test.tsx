@@ -62,7 +62,7 @@ function FakeAuth({ children }: { children: ReactNode }) {
 function study(): { experiment: ExperimentDraft; database: unknown } {
   const experiment = {
     id: 'exp-1', code: 'RECO-1', name: 'Étude', status: 'published', experimentPurpose: 'recommender', trainingVideoSelection: 'random',
-    trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '', datasetMode: 'videoIds', datasetName: 'set', videoIds: `${YT} | Vidéo`, interactions: '', metadata: '',
+    trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '', completionUrl: '', datasetMode: 'videoIds', datasetName: 'set', videoIds: `${YT} | Vidéo`, interactions: '', metadata: '',
     videoFormat: 'long', userIds: '', participantMode: 'openCode', participantEmails: [], openRouterModel: '', syntheticPersonas: [],
     syntheticSystemPrompt: '', syntheticChoicePrompt: '', syntheticDecisionPrompt: '', syntheticQuestionnairePrompt: '', algorithms: ['popularity'],
     publishedAlgorithms: [], algorithmAssignmentMode: 'roundRobin', customAlgorithmName: '', customAlgorithmCode: '', customAlgorithmMode: 'function',

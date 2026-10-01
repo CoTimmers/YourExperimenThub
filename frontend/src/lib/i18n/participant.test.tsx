@@ -44,6 +44,8 @@ const SAMPLE_ARGUMENTS: Record<string, unknown[][]> = {
   requirementSentence: [['give a rating']],
   resetLinkSent: [['person@example.org']],
   confirmationSent: [['person@example.org']],
+  returnTo: [['app.prolific.com']],
+  redirectNotice: [['app.prolific.com']],
 }
 
 function render(path: string, value: unknown): string[] {

@@ -21,6 +21,7 @@ import {
   type FeedbackQuestion,
   type SyntheticPersona,
 } from './experiments.ts'
+import { completionUrlProblem } from './completionUrl.ts'
 import { validatePythonMethodStructure } from './pythonFilter.ts'
 import { validateProjectFiles } from './pythonProjects.ts'
 import {
@@ -50,6 +51,8 @@ export interface ExperimentDraftInput {
   participantInstructions: string
   /** Informed-consent text (optional; locked once data collection started). */
   consentText: string
+  /** Where participants are sent once the study is complete (optional; `lib/completionUrl.ts`). */
+  completionUrl: string
   datasetName: string
   metadata: string
   experimentPurpose: ExperimentPurpose
@@ -190,6 +193,9 @@ export function validateExperimentDraft(
   // Server string limits gate every save (drafts included): the server would refuse it otherwise.
   const tooLong = fieldLengthIssue(input)
   if (tooLong) return tooLong
+  // The server refuses a save with an invalid completion URL (drafts included).
+  const completionUrlIssue = completionUrlProblem(input.completionUrl.trim())
+  if (completionUrlIssue) return { message: `The completion URL ${completionUrlIssue}.`, step: 4 }
   // Project files are part of the saved draft, so the P1 limits (paths, sizes,
   // count) and the entry module gate drafts too: the server would refuse the
   // save otherwise. The entry class and the environment only gate publishing.

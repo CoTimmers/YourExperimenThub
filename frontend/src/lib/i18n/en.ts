@@ -76,6 +76,7 @@ export const en = {
       ? 'This is a researcher account. Choose “Researcher” to sign in with it.'
       : 'This is a participant account. Choose “Participant” to sign in with it.'),
     genericError: 'Something went wrong. Please try again.',
+    accountSuspended: 'This account is suspended. Please contact the research team or the operator of this platform.',
     forgotPassword: 'Forgot your password?',
     forgotTitle: 'Reset your password',
     forgotIntro: 'Enter the email address of your account. We will send you a link to choose a new password.',
@@ -370,6 +371,12 @@ export const en = {
     message: 'Thank you! Your answers have been saved. You can now close this page.',
     droppedNote: 'A few of your answers could not be recorded. You do not need to do anything.',
     backToStudies: 'Back to studies',
+    /** The button to the recruitment platform's completion page (its host name). */
+    returnTo: (host: string): string => `Return to ${host}`,
+    redirectNotice: (host: string): string => `You will be taken back to ${host} in 5 seconds to confirm that you took part.`,
+    stayHere: 'Stay on this page',
+    redirectCancelled: 'You are staying on this page. Use the button above when you are ready.',
+    redirectCheckFailed: 'We could not confirm the end of the study with the server. Please check your internet connection.',
   },
 }
 

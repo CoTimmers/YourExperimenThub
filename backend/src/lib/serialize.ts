@@ -29,6 +29,9 @@ export function toOwnUser(u: User) {
     // Researchers need it for research actions unless the server does not
     // require it (GET /capabilities `emailVerificationRequired`).
     emailVerified: u.emailVerifiedAt !== null,
+    // A platform administrator (the web app shows "Administration"); granted
+    // and revoked by the operator only (OPERATIONS.md "Administrators").
+    isAdmin: u.isAdmin,
   };
 }
 

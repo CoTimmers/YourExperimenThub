@@ -59,6 +59,7 @@ export const en = {
       items: [
         'Studies can show videos, and their preview images, from YouTube or from other websites chosen by the research team. When they are shown, that website receives your IP address and technical information from your browser. YouTube videos are embedded in its privacy-enhanced mode.',
         'If the operator configured email delivery, the platform’s emails — invitations, email confirmation and password reset links — are sent through its email provider, which receives your email address.',
+        'At the end of a study, the research team can send you back to the website you came from (for example a recruitment platform such as Prolific), so that it can record that you took part. The address the team chose may include your identifier on that website or in the study.',
       ],
     },
     {

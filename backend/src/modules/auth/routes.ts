@@ -102,6 +102,12 @@ const emailDeliveryUnavailable = () => new AppError(
   'This server cannot send email: password reset and email confirmation are unavailable. Contact its operator.',
 );
 
+const accountSuspended = () => new AppError(
+  403,
+  AUTH_ERROR_CODES.accountSuspended,
+  'This account is suspended. Contact the operator of this platform.',
+);
+
 const invalidAccountLink = () => new AppError(
   400,
   AUTH_ERROR_CODES.invalidToken,
@@ -241,6 +247,8 @@ export default async function authRoutes(app: FastifyInstance) {
     const ok = await bcrypt.compare(body.password, user?.passwordHash ?? DUMMY_HASH);
     // An account being deleted (modules/account/deletion.ts) can no longer sign in.
     if (!user || !ok || user.deletionRequestedAt) throw unauthorized('Invalid credentials');
+    // Suspended by an administrator (modules/admin): said only to whoever knows the password.
+    if (user.suspendedAt) throw accountSuspended();
     const pair = await issueTokenPair(toAuthUser(user));
     setRefreshCookie(reply, pair.refreshToken);
     return { user: toOwnUser(user), accessToken: pair.accessToken };

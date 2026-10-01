@@ -12,6 +12,7 @@ import {
   type VideoFormat,
 } from '../../lib/experiments.ts'
 import { DATASET_OPTIONS } from './options.ts'
+import { completionUrlHost } from '../../lib/completionUrl.ts'
 
 interface ReviewStepProps {
   name: string
@@ -38,6 +39,8 @@ interface ReviewStepProps {
   userIds: string
   participantInstructions: string
   consentText: string
+  /** The completion URL as saved (trimmed; empty = none). */
+  completionUrl: string
   feedbackTypes: FeedbackType[]
   endFormEnabled: boolean
   questions: FeedbackQuestion[]
@@ -67,6 +70,7 @@ export default function ReviewStep({
   userIds,
   participantInstructions,
   consentText,
+  completionUrl,
   feedbackTypes,
   endFormEnabled,
   questions,
@@ -135,6 +139,12 @@ export default function ReviewStep({
         <div className="builder-review__row"><span>Participant instructions</span><strong>{participantInstructions.trim() ? 'Configured' : 'None'}</strong></div>
         {participantMode !== 'synthetic' && (
           <div className="builder-review__row"><span>Informed consent</span><strong>{consentText.trim() ? 'Participants agree before they join' : 'No consent step'}</strong></div>
+        )}
+        {participantMode !== 'synthetic' && (
+          <div className="builder-review__row">
+            <span>After completion</span>
+            <strong>{completionUrl ? `Sent to ${completionUrlHost(completionUrl) || 'the completion URL'}` : 'Completion screen only'}</strong>
+          </div>
         )}
         <div className="builder-review__row"><span>Required feedback</span><strong>{feedbackTypes.map((type) => FEEDBACK_OPTIONS.find((option) => option.id === type)?.label ?? type).join(', ') || 'None'}</strong></div>
         <div className="builder-review__row"><span>Final questionnaire</span><strong>{endFormEnabled ? `${questions.filter((question) => question.text.trim()).length} questions` : 'Disabled'}</strong></div>

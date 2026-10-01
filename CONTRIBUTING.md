@@ -312,6 +312,9 @@ address with a link printed by the operator command in the API image
 (`scripts/e2e-account-links.mjs`: `docker compose exec -T api node
 dist/cli/account-links.js` from this directory; against a development API set
 `E2E_ACCOUNT_LINKS_CMD="node --env-file=backend/.env --import ./backend/node_modules/tsx/dist/loader.mjs backend/src/cli/account-links.ts"`).
+`e2e-smoke.mjs` also makes its first researcher an administrator for one step
+with the operator's `dist/cli/admin.js` (set `E2E_ADMIN_CMD` likewise, with
+`backend/src/cli/admin.ts`) and revokes the role afterwards.
 
 Changes to volumes, to where media files live, or to columns that hold media
 keys also concern the backups: `scripts/backup-lib.sh` (`db_media_references`)

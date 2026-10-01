@@ -67,7 +67,7 @@ function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
     experimentPurpose: 'recommender',
     trainingVideoSelection: 'random',
     trainingVideoIds: '',
-    participantInstructions: '', consentText: '', consentTextHash: '',
+    participantInstructions: '', consentText: '', consentTextHash: '', completionUrl: '',
     datasetMode: 'videoIds',
     datasetName: 'set',
     videoIds: `${YT1} | First video\n${YT2} | Second video`,
@@ -385,6 +385,31 @@ describe('saving keeps the status (no silent unpublish)', () => {
     await renderEditor()
     expect(container!.querySelector<HTMLTextAreaElement>('#consent-text')!.disabled).toBe(true)
     expect(text()).toContain('informed consent text')
+  })
+
+  it('saves the completion URL (not locked), previews it with sample values and refuses an invalid one', async () => {
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ participantCount: 3 }))
+    vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 6, status: 'published', createdAt: 'x', updatedAt: 'x', warnings: [] })
+    await renderEditor()
+    await click(flowStep())
+    const input = container!.querySelector<HTMLInputElement>('#completion-url')!
+    expect(input.disabled).toBe(false)
+    expect(input.closest('fieldset')).toBeNull()
+    expect(text()).toContain('https://app.prolific.com/submissions/complete?cc=YOURCODE')
+
+    await type('#completion-url', 'http://app.prolific.com/submissions/complete?cc=X')
+    expect(text()).toContain('The completion URL must start with https://.')
+    await click(button('Save changes'))
+    expect(savedBodies()).toHaveLength(0)
+    expect(text()).toContain('The completion URL must start with https://.')
+
+    await type('#completion-url', 'https://example.org/done?pid={PROLIFIC_PID}')
+    expect(text()).toContain('unknown placeholder {PROLIFIC_PID}')
+
+    await type('#completion-url', ' https://app.prolific.com/submissions/complete?cc=C0DE&pid={externalId} ')
+    expect(text()).toContain('Preview: https://app.prolific.com/submissions/complete?cc=C0DE&pid=5f2a9c1e7b')
+    await click(button('Save changes'))
+    expect(savedBodies()[0]!.experiment.completionUrl).toBe('https://app.prolific.com/submissions/complete?cc=C0DE&pid={externalId}')
   })
 
   it('invites only the addresses added to a published email study', async () => {

@@ -55,8 +55,11 @@ export async function rotateRefreshToken(raw: string) {
       where: { tokenHash: hashToken(raw) },
       include: { user: true },
     });
-    // An account being deleted has no session left (its tokens were deleted first).
-    if (!record || record.expiresAt < now || record.user.deletionRequestedAt) return { kind: 'invalid' } as const;
+    // An account being deleted or suspended has no session left (its tokens
+    // were deleted first); the flags also cover a token issued in between.
+    if (!record || record.expiresAt < now || record.user.deletionRequestedAt || record.user.suspendedAt) {
+      return { kind: 'invalid' } as const;
+    }
     if (record.revokedAt) {
       // Return instead of throwing inside the transaction so the family
       // revocation commits before the request is rejected.

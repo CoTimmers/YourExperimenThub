@@ -27,6 +27,7 @@ import {
   videoIdField,
   videoIdListField,
 } from './video-ids.js';
+import { MAX_COMPLETION_URL_LENGTH, completionUrlProblem } from './completion-url.js';
 
 // Request/row schemas of the research routes. Every numeric and string limit
 // the frontend mirrors lives here.
@@ -294,6 +295,9 @@ export const ExperimentDraftSchema = z.object({
   // Informed consent (plain text; "" = no consent step), shown to every
   // participant before they join; locked once data collection started.
   consentText: z.string().max(MAX_CONSENT_TEXT_LENGTH).default(''),
+  // Where a participant who finished the study is sent (completion-url.ts:
+  // https only, {externalId}/{participantId} placeholders); "" = nowhere.
+  completionUrl: z.string().max(MAX_COMPLETION_URL_LENGTH).default(''),
   datasetMode: z.enum(DATASET_MODES),
   datasetName: z.string().max(300).default(''),
   // Raw researcher imports. Omitted on a PUT of an existing experiment: the
@@ -354,6 +358,10 @@ export const ExperimentDraftSchema = z.object({
   shareDataOnPublish: z.boolean().default(false),
   syncVersion: z.number().int().min(0).max(1_000_000_000),
 }).strict().superRefine((experiment, ctx) => {
+  const completionUrlIssue = completionUrlProblem(experiment.completionUrl);
+  if (completionUrlIssue) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['completionUrl'], message: `The completion URL ${completionUrlIssue}.` });
+  }
   // Question ids key the questionnaire rows and the answers.
   const questionIds = new Set<string>();
   experiment.questions.forEach((question, index) => {

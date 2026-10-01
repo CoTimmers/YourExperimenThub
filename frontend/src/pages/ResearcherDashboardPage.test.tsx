@@ -46,7 +46,7 @@ function auth(): AuthContextValue {
 function experiment(overrides: Partial<ExperimentDraft> = {}): ExperimentDraft {
   return {
     id: 'exp-1', researcherId: researcher.id, code: 'RECO-1', name: 'Recommendation study', status: 'published',
-    experimentPurpose: 'recommender', trainingVideoSelection: 'random', trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '',
+    experimentPurpose: 'recommender', trainingVideoSelection: 'random', trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '', completionUrl: '',
     datasetMode: 'videoIds', datasetName: 'set', videoIds: '', interactions: '', metadata: '', videoFormat: 'long', userIds: '',
     participantMode: 'openCode', participantEmails: [], openRouterModel: '', syntheticPersonas: [], syntheticSystemPrompt: '',
     syntheticChoicePrompt: '', syntheticDecisionPrompt: '', syntheticQuestionnairePrompt: '', algorithms: ['popularity'],

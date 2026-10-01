@@ -16,6 +16,8 @@ export const AUTH_ERROR_CODES = {
   emailDeliveryUnavailable: 'EMAIL_DELIVERY_UNAVAILABLE',
   /** 400: the link is unknown, already used, replaced by a newer one, or expired. */
   invalidToken: 'INVALID_TOKEN',
+  /** 403 on sign-in with the right password: an administrator suspended the account. */
+  accountSuspended: 'ACCOUNT_SUSPENDED',
 } as const
 
 /** 32 random bytes, base64url. */

@@ -53,6 +53,7 @@ export const de: PrivacyNoticeText = {
       items: [
         'Studien können Videos und deren Vorschaubilder von YouTube oder von anderen Websites zeigen, die das Forschungsteam auswählt. Werden sie angezeigt, erhält diese Website Ihre IP-Adresse und technische Informationen Ihres Browsers. YouTube-Videos werden im erweiterten Datenschutzmodus eingebettet.',
         'Hat der Betreiber den E-Mail-Versand eingerichtet, werden die E-Mails der Plattform – Einladungen, Links zur Bestätigung der E-Mail-Adresse und zum Zurücksetzen des Passworts – über seinen E-Mail-Dienstleister versendet, der Ihre E-Mail-Adresse erhält.',
+        'Am Ende einer Studie kann das Forschungsteam Sie zu der Website zurückleiten, von der Sie gekommen sind (zum Beispiel eine Rekrutierungsplattform wie Prolific), damit diese Ihre Teilnahme erfassen kann. Die vom Team gewählte Adresse kann Ihre Kennung auf dieser Website oder in der Studie enthalten.',
       ],
     },
     {

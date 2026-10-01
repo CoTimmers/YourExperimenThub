@@ -218,6 +218,15 @@ export default function Navbar() {
                     Join experiment
                   </Link>
                 )}
+                {user.isAdmin && !studyMode && (
+                  <Link to="/admin" className="menu__item" role="menuitem">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <path d="M4 7h16M4 12h16M4 17h10" strokeLinecap="round" />
+                      <circle cx="18" cy="17" r="2.2" />
+                    </svg>
+                    Administration
+                  </Link>
+                )}
                 <Link to={withLanguageParam('/account', shellLanguage)} className="menu__item" role="menuitem">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                     <path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" strokeLinejoin="round" />

@@ -140,6 +140,7 @@ export default function CreateExperimentPage() {
   const [trainingVideoIds, setTrainingVideoIds] = useState('')
   const [participantInstructions, setParticipantInstructions] = useState('')
   const [consentText, setConsentText] = useState('')
+  const [completionUrl, setCompletionUrl] = useState('')
   const [datasetMode, setDatasetMode] = useState<DatasetMode>('existing')
   const [datasetName, setDatasetName] = useState('')
   const [availableDatasets, setAvailableDatasets] = useState<SharedResearchDatasetSummary[]>([])
@@ -357,6 +358,7 @@ export default function CreateExperimentPage() {
         setTrainingVideoIds(experiment.trainingVideoIds ?? '')
         setParticipantInstructions(experiment.participantInstructions ?? '')
         setConsentText(experiment.consentText ?? '')
+        setCompletionUrl(experiment.completionUrl ?? '')
         setDatasetMode(experiment.datasetMode ?? 'existing')
         setDatasetName(experiment.datasetName ?? '')
         // A platform study's `videoIds` is its selection (ids; the labels are
@@ -630,6 +632,8 @@ export default function CreateExperimentPage() {
       consentText: consentText.trim(),
       // Derived by the server from the saved text; never sent.
       consentTextHash: '',
+      // Synthetic studies have no participant to send anywhere.
+      completionUrl: participantMode === 'synthetic' ? '' : completionUrl.trim(),
       datasetMode,
       datasetName,
       // A platform study lists its picked videos here. Only an interaction-log
@@ -881,6 +885,7 @@ export default function CreateExperimentPage() {
       name,
       participantInstructions,
       consentText,
+      completionUrl: participantMode === 'synthetic' ? '' : completionUrl,
       datasetName,
       metadata,
       experimentPurpose,
@@ -1287,6 +1292,8 @@ export default function CreateExperimentPage() {
               shareData={shareData}
               setShareData={setShareData}
               shareDataTiming={savedStatus === 'published' ? 'published' : savedStatus === 'archived' ? 'archived' : 'onPublish'}
+              completionUrl={completionUrl}
+              setCompletionUrl={setCompletionUrl}
               feedbackTypes={feedbackTypes}
               toggleFeedback={toggleFeedback}
               endFormEnabled={endFormEnabled}
@@ -1324,6 +1331,7 @@ export default function CreateExperimentPage() {
               userIds={userIds}
               participantInstructions={participantInstructions}
               consentText={consentText}
+              completionUrl={participantMode === 'synthetic' ? '' : completionUrl.trim()}
               feedbackTypes={feedbackTypes}
               endFormEnabled={endFormEnabled}
               questions={questions}

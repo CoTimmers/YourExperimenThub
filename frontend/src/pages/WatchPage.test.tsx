@@ -61,7 +61,7 @@ function row(videoId: string, title: string, position: number): ExperimentVideoS
 function payload(overrides: Partial<ExperimentDraft> = {}) {
   const experiment = {
     id: 'exp-1', code: 'RECO-1', name: 'Platform study', status: 'published', experimentPurpose: 'recommender', trainingVideoSelection: 'random',
-    trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '', datasetMode: 'existing', datasetName: 'set', videoIds: '', interactions: '', metadata: '',
+    trainingVideoIds: '', participantInstructions: '', consentText: '', consentTextHash: '', completionUrl: '', datasetMode: 'existing', datasetName: 'set', videoIds: '', interactions: '', metadata: '',
     videoFormat: 'long', userIds: '', participantMode: 'openCode', participantEmails: [], openRouterModel: '', syntheticPersonas: [],
     syntheticSystemPrompt: '', syntheticChoicePrompt: '', syntheticDecisionPrompt: '', syntheticQuestionnairePrompt: '', algorithms: ['popularity'],
     publishedAlgorithms: [], algorithmAssignmentMode: 'roundRobin', customAlgorithmName: '', customAlgorithmCode: '', customAlgorithmMode: 'function',

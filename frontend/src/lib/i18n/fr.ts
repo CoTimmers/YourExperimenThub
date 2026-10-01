@@ -70,6 +70,7 @@ export const fr: ParticipantStrings = {
       ? 'Ce compte est un compte chercheur. Choisissez « Chercheur » pour vous connecter avec celui-ci.'
       : 'Ce compte est un compte participant. Choisissez « Participant » pour vous connecter avec celui-ci.'),
     genericError: 'Une erreur s’est produite. Veuillez réessayer.',
+    accountSuspended: 'Ce compte est suspendu. Veuillez contacter l’équipe de recherche ou l’exploitant de cette plateforme.',
     forgotPassword: 'Mot de passe oublié ?',
     forgotTitle: 'Réinitialiser votre mot de passe',
     forgotIntro: 'Saisissez l’adresse e-mail de votre compte. Nous vous enverrons un lien pour choisir un nouveau mot de passe.',
@@ -364,5 +365,10 @@ export const fr: ParticipantStrings = {
     message: 'Merci ! Vos réponses ont été enregistrées. Vous pouvez maintenant fermer cette page.',
     droppedNote: 'Quelques-unes de vos réponses n’ont pas pu être enregistrées. Vous n’avez rien à faire.',
     backToStudies: 'Retour aux études',
+    returnTo: (host: string) => `Retourner sur ${host}`,
+    redirectNotice: (host: string) => `Vous serez redirigé vers ${host} dans 5 secondes pour confirmer votre participation.`,
+    stayHere: 'Rester sur cette page',
+    redirectCancelled: 'Vous restez sur cette page. Utilisez le bouton ci-dessus quand vous serez prêt.',
+    redirectCheckFailed: 'Nous n’avons pas pu confirmer la fin de l’étude auprès du serveur. Vérifiez votre connexion Internet.',
   },
 }

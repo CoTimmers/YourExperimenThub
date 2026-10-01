@@ -70,6 +70,7 @@ export const de: ParticipantStrings = {
       ? 'Dies ist ein Forschungskonto. Wählen Sie „Forscher:in“, um sich damit anzumelden.'
       : 'Dies ist ein Teilnahmekonto. Wählen Sie „Teilnehmer:in“, um sich damit anzumelden.'),
     genericError: 'Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.',
+    accountSuspended: 'Dieses Konto ist gesperrt. Bitte wenden Sie sich an das Forschungsteam oder den Betreiber dieser Plattform.',
     forgotPassword: 'Passwort vergessen?',
     forgotTitle: 'Passwort zurücksetzen',
     forgotIntro: 'Geben Sie die E-Mail-Adresse Ihres Kontos ein. Wir senden Ihnen einen Link, mit dem Sie ein neues Passwort wählen können.',
@@ -364,5 +365,10 @@ export const de: ParticipantStrings = {
     message: 'Vielen Dank! Ihre Antworten wurden gespeichert. Sie können diese Seite jetzt schließen.',
     droppedNote: 'Einige Ihrer Antworten konnten nicht erfasst werden. Sie müssen nichts weiter tun.',
     backToStudies: 'Zurück zu den Studien',
+    returnTo: (host: string) => `Zurück zu ${host}`,
+    redirectNotice: (host: string) => `Sie werden in 5 Sekunden zu ${host} weitergeleitet, um Ihre Teilnahme zu bestätigen.`,
+    stayHere: 'Auf dieser Seite bleiben',
+    redirectCancelled: 'Sie bleiben auf dieser Seite. Verwenden Sie die Schaltfläche oben, wenn Sie bereit sind.',
+    redirectCheckFailed: 'Wir konnten das Ende der Studie beim Server nicht bestätigen. Bitte überprüfen Sie Ihre Internetverbindung.',
   },
 }

@@ -94,6 +94,10 @@ export const accountPreviewLimit = limit(30, '1 minute');
  */
 export const accountDeletionLimit = limit(5, '1 minute');
 
+/** `/admin/*` (modules/admin): lists and searches 120/min, actions 30/min per administrator. */
+export const adminReadLimit = limit(120, '1 minute');
+export const adminActionLimit = limit(30, '1 minute');
+
 /**
  * `/media/*`: kept out of the API budget. Seeking issues many Range requests
  * per minute, and a NAT full of viewers must not 429 the JSON API.
