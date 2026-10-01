@@ -456,12 +456,19 @@ class BuildManager:
                 message = f"The environment exceeds the {config.env_max_mb} MB size cap.{hint}"
             elif exit_code in (125, 126, 127):
                 message = "The build sandbox could not be started."
+            elif exit_code == 2:  # build.py: pip failed
+                message = "pip could not install the requirements; see the build log for the failing package."
             elif exit_code == 3:
                 message = "The build could not list the installed files; see the build log."
+            elif clean_error:
+                # Checked before a generic non-zero exit: when the layer is
+                # rejected we stop reading, and the docker CLI then fails on
+                # its own stdout ("broken pipe") with an exit code of its own.
+                message = f"The build produced an invalid layer: {clean_error}"
             elif exit_code != 0:
-                message = "pip could not install the requirements; see the build log for the failing package."
+                message = f"The build sandbox failed (exit code {exit_code}); see the build log."
             else:
-                message = f"The build produced an invalid layer: {clean_error or 'empty stream'}"
+                message = "The build produced an invalid layer: empty stream"
             self._finish(record, status="failed", error=message, log=log, started=started)
             return
         if info.files and not info.packages:

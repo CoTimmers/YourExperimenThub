@@ -100,6 +100,16 @@ class BuildManagerTests(unittest.TestCase):
         self.assertIn("No matching distribution", result["log"])
         self.assertNotIn("sizeBytes", result)
 
+    def test_a_rejected_layer_is_reported_as_such_even_when_the_cli_then_fails(self) -> None:
+        # Once the layer is rejected the executor stops reading; the docker CLI
+        # then fails on its stdout (exit 1). The reason must be the layer, not pip.
+        manager, _ = self.manager("broken")
+        _, body = manager.request(["tinypkg==0.1.0"], "tenant-1")
+        result = self.wait(manager, body["buildId"])
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("The build produced an invalid layer", result["error"])
+        self.assertNotIn("pip could not install", result["error"])
+
     def test_size_cap_messages(self) -> None:
         manager, _ = self.manager("nospace")
         _, body = manager.request(["torch==2.4.0"], "tenant-1")

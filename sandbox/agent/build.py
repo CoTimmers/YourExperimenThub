@@ -246,7 +246,11 @@ def main() -> int:
 
     file_count = 0
     byte_count = 0
-    with os.fdopen(stdout_fd, "wb", buffering=0) as raw_out:
+    # Buffered on purpose: under gVisor a blocking write to a pipe can write
+    # only part of the data, and tarfile ignores the count a raw (unbuffered)
+    # file returns, so the stream lost bytes mid-member (CI: executor-
+    # integration and e2e). BufferedWriter retries until every byte is out.
+    with os.fdopen(stdout_fd, "wb") as raw_out:
         with tarfile.open(fileobj=raw_out, mode="w|", format=tarfile.PAX_FORMAT) as archive:
             for path, arcname, _is_dir, _size in entries:
                 filtered = tar_filter(archive.gettarinfo(path, arcname=arcname))

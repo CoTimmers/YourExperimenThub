@@ -233,6 +233,10 @@ if scenario == "truncated":  # the stream stops inside the second member's heade
             info = tarfile.TarInfo(name); info.size = len(data); archive.addfile(info, io.BytesIO(data))
     out.write(whole.getvalue()[:1024 + 100])
     sys.exit(0)
+if scenario == "broken":  # a layer the executor rejects, then the CLI fails on its own stdout
+    out.write(b"not a tar archive" * 64)
+    sys.stderr.write("write /dev/stdout: broken pipe\n")
+    sys.exit(1)
 tar = tarfile.open(fileobj=out, mode="w|")
 def add(name, data=b"", mode=0o644, kind=None):
     info = tarfile.TarInfo(name); info.size = len(data); info.mode = mode
