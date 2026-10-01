@@ -211,10 +211,11 @@ export async function requestPasswordReset(input: { email: string; language?: Pa
 
 /**
  * `POST /auth/password/reset`: the token of a reset link and the new password
- * (`204`; every session of the account ends — the person signs in again).
+ * (`204`; every session of the account ends — the person signs in again; the
+ * address gets a "your password was changed" email in `language`).
  * `400 INVALID_TOKEN`: unknown, used, replaced or expired link.
  */
-export async function resetPassword(input: { token: string; password: string }): Promise<void> {
+export async function resetPassword(input: { token: string; password: string; language?: ParticipantLanguage }): Promise<void> {
   await api.post<unknown>('/auth/password/reset', input)
 }
 
@@ -666,6 +667,8 @@ export interface ResearchParticipantAssignment {
   algorithmId: string
   assignmentSource: AlgorithmAssignmentSource
   progress: ResearchParticipantProgress
+  /** The participant's own completion link once `progress.completed` (see `ResearchProgressResult`); "" before. */
+  completionUrl: string
   /** The experiment owner joined outside preview: the rows are real study data. */
   ownerParticipant: boolean
 }
@@ -675,6 +678,12 @@ export interface ResearchProgressResult {
   participantId: string
   progress: ResearchParticipantProgress
   preview: boolean
+  /**
+   * Where the participant goes now (API-CONTRACT.md "Completion URL"): the
+   * study's completion URL with their values filled in, only once the server
+   * counts their study as completed; "" before, without a URL and in a preview.
+   */
+  completionUrl: string
 }
 
 export interface ResearchInteractionAcknowledgement {

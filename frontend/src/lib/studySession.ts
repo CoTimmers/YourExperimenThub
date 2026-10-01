@@ -385,16 +385,40 @@ export function updateCachedStudyProgress(experimentId: string, progress: StudyP
   entry.promise = Promise.resolve(settled)
 }
 
+export interface StudyProgressCheck {
+  progress: StudyProgress
+  /**
+   * The participant's completion link (the server fills it in only once the
+   * study is `completed`); "" otherwise, and for anything but an `https:` URL.
+   */
+  completionUrl: string
+}
+
+function httpsUrlOrEmpty(value: unknown): string {
+  if (typeof value !== 'string' || !value) return ''
+  try {
+    return new URL(value).protocol === 'https:' ? value : ''
+  } catch {
+    return ''
+  }
+}
+
 /**
  * The current server progress of the caller's binding (`GET …/progress`),
- * written into the cache. Null for an owner without a binding (preview).
+ * written into the cache, with the completion link the server gives a
+ * completed participant. Null for an owner without a binding (preview).
  */
-export async function refreshStudyProgress(experimentId: string): Promise<StudyProgress | null> {
+export async function checkStudyProgress(experimentId: string): Promise<StudyProgressCheck | null> {
   const result = await getResearchExperimentProgress(experimentId)
   if (result.preview || !result.participantId) return null
   const progress = normalizeStudyProgress(result.progress)
   updateCachedStudyProgress(experimentId, progress)
-  return progress
+  return { progress, completionUrl: progress.completed ? httpsUrlOrEmpty(result.completionUrl) : '' }
+}
+
+/** `checkStudyProgress` without the completion link. */
+export async function refreshStudyProgress(experimentId: string): Promise<StudyProgress | null> {
+  return (await checkStudyProgress(experimentId))?.progress ?? null
 }
 
 /** Test hook. */

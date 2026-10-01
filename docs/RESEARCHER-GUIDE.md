@@ -67,12 +67,14 @@ projects); the guide says when.
   notice](/privacy).
 - **Email confirmation.** A link is emailed to you; open it to confirm your
   address. Until then you cannot create or publish studies, send
-  invitations, upload videos or build Python environments (a banner reminds
+  invitations, upload videos, build Python environments or publish
+  algorithms (a banner reminds
   you; "Send a new link" resends it). Editing, exporting and deleting always
   work. When the server sends no email, the operator can confirm your
   address or give you a link.
 - **Forgotten password.** "Forgot your password?" on the sign-in page emails a
-  link valid for one hour.
+  link valid for one hour. Every password change is confirmed by email: if
+  you did not make it, reset your password at once and tell the operator.
 - **New Terms of Use.** When the operator publishes a new version of the
   terms, you are asked to accept it before you can change anything; reading,
   downloading and deleting your data stay possible.
@@ -429,8 +431,10 @@ completion URL in *End of the study* (Prolific:
 only, at most 2 000 characters; `{externalId}` and `{participantId}` are
 replaced by the participant's recruitment id and study id (URL-encoded). The
 participant is sent there — after a 5-second notice, or with the button —
-only once the server confirms the study is complete. You can correct the
-URL while the study runs.
+only once the server confirms the study is complete. The URL (and the
+completion code in it) is never in what participants download before that:
+the server hands each participant their own link only once it counts their
+study as complete. You can correct the URL while the study runs.
 
 **Manual assignment with your own ids.** Import `participant_id,algorithm_id`
 lines and choose manual assignment: a participant whose link carries one of

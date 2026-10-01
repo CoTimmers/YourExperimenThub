@@ -121,6 +121,7 @@ beforeEach(() => {
   vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue({
     participantId: 'p-0123456789abcdef0123', externalId: 'PRO-7', algorithmId: 'popularity', assignmentSource: 'single',
     progress: { completedVideoIds: [], completedVideoCount: 0, skippedVideoIds: [], videoPhaseComplete: false, questionnaireSubmitted: false, completed: false },
+    completionUrl: '',
     ownerParticipant: false,
   })
   vi.mocked(endpoints.rankResearchExperiment).mockResolvedValue({ slateId: 's-1', algorithmId: 'popularity', items: [{ videoId: YT }], fallback: false, warnings: [] })

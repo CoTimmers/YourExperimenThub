@@ -238,7 +238,8 @@ describe('reset password', () => {
 
     await act(async () => setInput(input, 'a-long-new-password'))
     await submit()
-    expect(endpoints.resetPassword).toHaveBeenCalledWith({ token: TOKEN, password: 'a-long-new-password' })
+    // The link's language: the "your password was changed" email is written in it.
+    expect(endpoints.resetPassword).toHaveBeenCalledWith({ token: TOKEN, password: 'a-long-new-password', language: 'fr' })
     expect(text()).toContain('Votre mot de passe a été modifié.')
     expect(link('Se connecter').getAttribute('href')).toBe('/login?lang=fr')
     // Nobody was signed in here: nothing to end.

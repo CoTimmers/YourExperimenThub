@@ -401,7 +401,8 @@ Every account gets a one-time link to confirm its email address when it
 registers, and "Forgot your password?" emails a reset link
 ([API-CONTRACT.md](API-CONTRACT.md#password-reset-and-email-confirmation)).
 **Researchers** confirm their address before they create or publish studies,
-send invitations, upload videos or build Python environments (`403
+send invitations, upload videos, build Python environments or publish
+algorithms (`403
 EMAIL_NOT_VERIFIED`; the web app shows a banner with "Send a new link").
 **Participants are never blocked**: recruitment links, joining and taking
 part work without a confirmed address; they are offered the link and nothing

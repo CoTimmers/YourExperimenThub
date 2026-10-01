@@ -138,7 +138,7 @@ describe('research participant routes', () => {
       'algorithmAssignmentMode', 'algorithms', 'code', 'completionUrl', 'consentText', 'consentTextHash', 'createdAt', 'customAlgorithmCode',
       'customAlgorithmMode', 'customAlgorithmName', 'customPostFilterCode', 'customPostFilterName', 'customPreFilterCode',
       'customPreFilterName', 'customProjectEnvironmentId', 'customProjectFiles', 'datasetMode', 'datasetName', 'endFormEnabled', 'experimentPurpose',
-      'feedbackTypes', 'id', 'interactionDepth', 'interactions', 'metadata', 'name', 'openRouterModel', 'participantEmails',
+      'feedbackTypes', 'hasCompletionUrl', 'id', 'interactionDepth', 'interactions', 'metadata', 'name', 'openRouterModel', 'participantEmails',
       'participantInstructions', 'participantLanguage', 'participantMode', 'postFilterMethods', 'preFilterMethods',
       'publishedAlgorithms', 'questions', 'recommendationLimit', 'shareAlgorithm', 'shareData', 'shareDataOnPublish', 'status',
       'syncVersion', 'syntheticChoicePrompt', 'syntheticDecisionPrompt', 'syntheticPersonas', 'syntheticQuestionnairePrompt',
@@ -352,6 +352,8 @@ describe('research participant routes', () => {
     expect(progress.json()).toEqual({
       participantId,
       preview: false,
+      // This study has no completion URL (research-completion-url.test.ts).
+      completionUrl: '',
       progress: {
         completedVideoIds: ['video-1'],
         completedVideoCount: 1,
@@ -372,6 +374,7 @@ describe('research participant routes', () => {
     expect(ownerPreview.json()).toEqual({
       participantId: '',
       preview: true,
+      completionUrl: '',
       progress: {
         completedVideoIds: [], completedVideoCount: 0, skippedVideoIds: [], skippedVideoCount: 0, videoPhaseComplete: false, questionnaireSubmitted: false, completed: false,
       },

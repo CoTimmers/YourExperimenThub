@@ -380,8 +380,12 @@ export function toParticipantDraft(row: ExperimentSummaryRow & Pick<ResearchExpe
     consentText: row.consentText,
     // Read-only: the SHA-256 of `consentText` a first join sends back as the participant's agreement.
     consentTextHash: consentTextHash(row.consentText),
-    // The participant's browser sends them there once the study is complete.
-    completionUrl: row.completionUrl,
+    // The completion URL usually carries the recruitment platform's
+    // completion code: participants only learn whether there is one. Their
+    // own link comes with the progress, once the server counts the study as
+    // completed (completion-url.ts `participantCompletionUrl`).
+    completionUrl: '',
+    hasCompletionUrl: row.completionUrl !== '',
     datasetMode: row.datasetMode,
     datasetName: row.datasetName,
     videoIds: row.videoIds,

@@ -94,9 +94,17 @@ export interface ExperimentDraft {
    * Where a participant who finished the study is sent (a recruitment
    * platform's completion link, `https://` only, optional `{externalId}` and
    * `{participantId}` placeholders; `lib/completionUrl.ts`); empty = nowhere.
-   * Not locked by data collection.
+   * Not locked by data collection. Owner payloads only: the participant
+   * payload carries "" (the URL usually holds the recruitment platform's
+   * completion code) and `hasCompletionUrl`.
    */
   completionUrl: string
+  /**
+   * Read-only (server-derived, never saved): the study has a completion URL.
+   * A participant gets their own link from `GET …/progress` once the server
+   * counts the study as completed (`lib/studySession.ts` `checkStudyProgress`).
+   */
+  hasCompletionUrl?: boolean
   datasetMode: DatasetMode
   datasetName: string
   videoIds: string

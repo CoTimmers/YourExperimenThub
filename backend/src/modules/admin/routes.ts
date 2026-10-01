@@ -117,10 +117,12 @@ function studyPayload(study: Prisma.ResearchExperimentGetPayload<{ select: typeo
 
 export default async function adminRoutes(app: FastifyInstance) {
   // Before the body is read and before any validation: anyone but a signed-in
-  // administrator gets the not-found answer of an unknown route.
+  // administrator who accepted the Terms of Use in force gets the not-found
+  // answer of an unknown route — reads included (a stale-terms account counts
+  // as anonymous for the actions already: plugins/auth.ts `optionalAuth`).
   app.addHook('onRequest', app.optionalAuth);
   app.addHook('onRequest', async (req) => {
-    if (!req.user?.isAdmin) throw notFound('Route not found');
+    if (!req.user?.isAdmin || !req.user.termsAccepted) throw notFound('Route not found');
   });
 
   // ---- accounts ----------------------------------------------------------------
@@ -236,8 +238,10 @@ export default async function adminRoutes(app: FastifyInstance) {
     return pageOf(rows, limit, studyPayload);
   });
 
-  // Unpublishes a study for good: archived, and no longer a shared dataset.
-  // Its data stays; the owner can still read, export, edit or delete it.
+  // Unpublishes a study: archived, and no longer a shared dataset. Its data
+  // stays; the owner can still read, export, edit or delete it — and publish
+  // it again: moderating an abusive owner is suspending the account first,
+  // then archiving (OPERATIONS.md "Administrators").
   app.post('/admin/studies/:id/archive', adminActionLimit, async (req) => {
     const { id } = ExperimentIdParam.parse(req.params);
     const archived = await prisma.$transaction(async (tx) => {

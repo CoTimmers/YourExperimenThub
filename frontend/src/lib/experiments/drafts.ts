@@ -136,6 +136,7 @@ export function normalizeExperimentDraft(experiment: ExperimentDraft): Experimen
       ? experiment.consentTextHash
       : '',
     completionUrl: typeof experiment.completionUrl === 'string' ? experiment.completionUrl : '',
+    hasCompletionUrl: experiment.hasCompletionUrl === true || (typeof experiment.completionUrl === 'string' && experiment.completionUrl !== ''),
     videoIds: experiment.videoIds ?? '',
     interactions: experiment.interactions ?? '',
     metadata: experiment.metadata ?? '',

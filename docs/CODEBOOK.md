@@ -114,8 +114,8 @@ the time).
 | `studyCode` | string | | The study code; `""` in a shared dataset. |
 | `dataEpoch` | string | | The study's incarnation: a random token set when the study was created. A study deleted and created again with the same id has another one, and other pseudonyms. |
 | `syncVersion` | number | | The study's save counter when exported: two exports with the same `dataEpoch` and `syncVersion` come from the same study definition (participants' rows may still differ). |
-| `appVersion` | string | | Version of the platform's API that produced the file. |
-| `appCommit` | string | git commit or `""` | The source commit the server was built from, when the operator built it with `APP_COMMIT`. |
+| `appVersion` | string | | Version of the platform's API that produced the file; `""` in a shared dataset's export. |
+| `appCommit` | string | git commit or `""` | The source commit the server was built from, when the operator built it with `APP_COMMIT`; `""` in a shared dataset's export. |
 | `codebook` | string | URL | This document in the installation that produced the file. |
 
 ## Identifiers and how the tables join

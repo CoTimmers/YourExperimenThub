@@ -147,6 +147,7 @@ function joined(progress: Partial<endpoints.ResearchParticipantProgress> = {}, o
     algorithmId: 'popularity',
     assignmentSource: 'roundRobin' as const,
     progress: { completedVideoIds: [], completedVideoCount: 0, skippedVideoIds: [], videoPhaseComplete: false, questionnaireSubmitted: false, completed: false, ...progress },
+    completionUrl: '',
     ownerParticipant: false,
     ...overrides,
   }
@@ -749,6 +750,8 @@ describe('ExperimentPage — informed consent before the first join', () => {
 
 describe('ExperimentPage — completion URL (the recruitment platform\'s completion link)', () => {
   const COMPLETION_URL = 'https://app.prolific.com/submissions/complete?cc=ABC123&pid={externalId}&sid={participantId}'
+  /** The participant's own link, as the server fills it in once the study is completed. */
+  const filledIn = (externalId: string) => `https://app.prolific.com/submissions/complete?cc=ABC123&pid=${externalId}&sid=${PARTICIPANT_ID}`
   const COMPLETED = { videoPhaseComplete: true, questionnaireSubmitted: true, completed: true, completedVideoCount: 2 }
   const assign = vi.fn()
   const originalNavigation = { ...completionNavigation }
@@ -757,7 +760,8 @@ describe('ExperimentPage — completion URL (the recruitment platform\'s complet
     assign.mockReset()
     completionNavigation.assign = assign
     completionNavigation.delayMs = 60
-    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(payload({ completionUrl: COMPLETION_URL }))
+    // The participant payload only says there is a completion URL (it usually holds the recruitment platform's code).
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(payload({ hasCompletionUrl: true }))
   })
   afterEach(() => {
     Object.assign(completionNavigation, originalNavigation)
@@ -766,39 +770,41 @@ describe('ExperimentPage — completion URL (the recruitment platform\'s complet
   const wait = (ms: number) => act(async () => {
     await new Promise((resolve) => setTimeout(resolve, ms))
   })
-  const progressAnswer = (progress: Record<string, unknown>) => ({
+  const progressAnswer = (progress: Record<string, unknown>, completionUrl = '') => ({
     participantId: PARTICIPANT_ID,
     preview: false,
+    completionUrl,
     progress: { completedVideoIds: [], completedVideoCount: 0, skippedVideoIds: [], skippedVideoCount: 0, videoPhaseComplete: false, questionnaireSubmitted: false, completed: false, ...progress },
   }) as never
 
-  it('offers "Return to <host>" once the server confirms completion, then goes there by itself with the values filled in', async () => {
+  it('offers "Return to <host>" once the server confirms completion, then goes to the link the server gave by itself', async () => {
     vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED, { externalId: 'PRO 42/x' }))
-    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED, filledIn('PRO%2042%2Fx')))
     await renderAt('/experiment/RECO-1', user('participant'))
     expect(text()).toContain('Study complete')
     expect(button('Return to app.prolific.com')).toBeTruthy()
     expect(text()).toContain('You will be taken back to app.prolific.com in 5 seconds')
     await wait(120)
     expect(assign).toHaveBeenCalledTimes(1)
-    expect(assign).toHaveBeenCalledWith(`https://app.prolific.com/submissions/complete?cc=ABC123&pid=PRO%2042%2Fx&sid=${PARTICIPANT_ID}`)
+    expect(assign).toHaveBeenCalledWith(filledIn('PRO%2042%2Fx'))
   })
 
   it('stays when the participant asks to, and the button still works', async () => {
     vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
-    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED, filledIn('')))
     await renderAt('/experiment/RECO-1', user('participant'))
     await act(async () => button('Stay on this page').click())
     await wait(120)
     expect(assign).not.toHaveBeenCalled()
     expect(text()).toContain('You are staying on this page')
     await act(async () => button('Return to app.prolific.com').click())
-    expect(assign).toHaveBeenCalledWith(`https://app.prolific.com/submissions/complete?cc=ABC123&pid=&sid=${PARTICIPANT_ID}`)
+    expect(assign).toHaveBeenCalledWith(filledIn(''))
   })
 
   it('never redirects while the server does not say the study is completed', async () => {
     vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
-    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer({ videoPhaseComplete: true, completedVideoCount: 2 }))
+    // Even a link next to an incomplete progress is not followed.
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer({ videoPhaseComplete: true, completedVideoCount: 2 }, filledIn('')))
     await renderAt('/experiment/RECO-1', user('participant'))
     await wait(120)
     expect(text()).toContain('Study complete')
@@ -814,10 +820,37 @@ describe('ExperimentPage — completion URL (the recruitment platform\'s complet
     await wait(120)
     expect(text()).toContain('We could not confirm the end of the study with the server.')
     expect(assign).not.toHaveBeenCalled()
-    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED, filledIn('')))
     await act(async () => button('Try again').click())
     await settle()
     expect(button('Return to app.prolific.com')).toBeTruthy()
+  })
+
+  it('stays without a link: completed but no URL any more, or a link that is not https', async () => {
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
+    for (const link of ['', 'javascript:alert(1)', 'http://app.prolific.com/submissions/complete?cc=ABC123']) {
+      vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED, link))
+      await renderAt('/experiment/RECO-1', user('participant'))
+      await wait(120)
+      expect(text(), link).toContain('Study complete')
+      expect(text(), link).not.toContain('Return to')
+      expect(text(), link).toContain('Back to studies')
+      await act(async () => root?.unmount())
+      container?.remove()
+      resetStudyJoins()
+    }
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('does not ask the server for a link when the study has no completion URL', async () => {
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(payload())
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockClear()
+    await renderAt('/experiment/RECO-1', user('participant'))
+    await wait(120)
+    expect(text()).toContain('Study complete')
+    expect(text()).toContain('Back to studies')
+    expect(endpoints.getResearchExperimentProgress).not.toHaveBeenCalled()
   })
 
   it('does not redirect before the end of the study', async () => {
@@ -831,9 +864,9 @@ describe('ExperimentPage — completion URL (the recruitment platform\'s complet
   })
 
   it('speaks the study language', async () => {
-    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(payload({ completionUrl: COMPLETION_URL, participantLanguage: 'fr' }))
+    vi.mocked(endpoints.getResearchExperimentByCode).mockResolvedValue(payload({ hasCompletionUrl: true, participantLanguage: 'fr' }))
     vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(joined(COMPLETED))
-    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED))
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValue(progressAnswer(COMPLETED, filledIn('')))
     completionNavigation.delayMs = 60_000
     await renderAt('/experiment/RECO-1', user('participant'))
     expect(text()).toContain('Étude terminée')

@@ -8,6 +8,7 @@ import {
   EMPTY_STUDY_PROGRESS,
   EXTERNAL_ID_QUERY_PARAMS,
   cachedStudyJoin,
+  checkStudyProgress,
   classifyJoinError,
   ensureStudyJoin,
   joinStudy,
@@ -41,6 +42,7 @@ function assignment(overrides: Partial<endpoints.ResearchParticipantAssignment> 
     algorithmId: 'popularity',
     assignmentSource: 'roundRobin',
     progress: { ...EMPTY_STUDY_PROGRESS },
+    completionUrl: '',
     ownerParticipant: false,
     ...overrides,
   }
@@ -159,11 +161,32 @@ describe('joining a study', () => {
       participantId: 'p-0123456789abcdef0123',
       progress: { completedVideoIds: ['v1'], completedVideoCount: 1, skippedVideoIds: [], videoPhaseComplete: false, questionnaireSubmitted: false, completed: false },
       preview: false,
+      completionUrl: '',
     })
     expect(await refreshStudyProgress('exp-1')).toMatchObject({ completedVideoCount: 1 })
     expect(cachedStudyJoin('exp-1')?.assignment.progress.completedVideoIds).toEqual(['v1'])
-    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValueOnce({ participantId: '', progress: EMPTY_STUDY_PROGRESS, preview: true })
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValueOnce({ participantId: '', progress: EMPTY_STUDY_PROGRESS, preview: true, completionUrl: '' })
     expect(await refreshStudyProgress('exp-1')).toBeNull()
+  })
+
+  it('takes the completion link the server gives only with a completed progress, and only an https one', async () => {
+    vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue(assignment())
+    await ensureStudyJoin(OPEN)
+    const link = 'https://app.prolific.com/submissions/complete?cc=ABC123'
+    const answer = (completed: boolean, completionUrl: string) => ({
+      participantId: 'p-0123456789abcdef0123',
+      progress: { ...EMPTY_STUDY_PROGRESS, videoPhaseComplete: completed, questionnaireSubmitted: completed, completed },
+      preview: false,
+      completionUrl,
+    })
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValueOnce(answer(true, link))
+    expect(await checkStudyProgress('exp-1')).toMatchObject({ progress: { completed: true }, completionUrl: link })
+    vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValueOnce(answer(false, link))
+    expect((await checkStudyProgress('exp-1'))?.completionUrl).toBe('')
+    for (const unsafe of ['javascript:alert(1)', 'http://app.prolific.com/x', 'not a url']) {
+      vi.mocked(endpoints.getResearchExperimentProgress).mockResolvedValueOnce(answer(true, unsafe))
+      expect((await checkStudyProgress('exp-1'))?.completionUrl, unsafe).toBe('')
+    }
   })
 })
 

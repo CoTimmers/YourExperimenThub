@@ -108,8 +108,12 @@ describe('docs/CODEBOOK.md (the export codebook)', () => {
     expect([...documentedRows('meta').keys()].sort()).toEqual(Object.keys(meta).sort());
     expect(meta).toMatchObject({ scope: 'owner', studyCode: 'CODE', generatedAt: at, syncVersion: 3, dataEpoch: 'epoch' });
     expect(meta.codebook).toMatch(/\/guide\/codebook$/);
-    // A shared dataset never names the study code (a participant credential).
-    expect(studyExportMeta('shared', { id: 'e', code: 'CODE', dataEpoch: 'epoch', syncVersion: 3 }, date).studyCode).toBe('');
+    expect(meta.appVersion).toMatch(/^\d+\.\d+\.\d+/);
+    // A shared dataset never names the study code (a participant credential),
+    // nor the deployed build (REVIEW-D 9): the owner's export keeps them.
+    const shared = studyExportMeta('shared', { id: 'e', code: 'CODE', dataEpoch: 'epoch', syncVersion: 3 }, date);
+    expect(shared).toMatchObject({ studyCode: '', appVersion: '', appCommit: '' });
+    expect(Object.keys(shared)).toEqual(Object.keys(meta));
   });
 
   it('documents every event type the participant pages record', () => {

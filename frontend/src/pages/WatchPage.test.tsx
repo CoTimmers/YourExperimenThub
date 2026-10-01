@@ -149,6 +149,7 @@ beforeEach(() => {
   vi.mocked(endpoints.assignResearchExperimentParticipant).mockResolvedValue({
     participantId: PARTICIPANT_ID, externalId: '', algorithmId: 'popularity', assignmentSource: 'single',
     progress: { completedVideoIds: [], completedVideoCount: 0, skippedVideoIds: [], videoPhaseComplete: false, questionnaireSubmitted: false, completed: false },
+    completionUrl: '',
     ownerParticipant: false,
   })
   vi.mocked(endpoints.getVideo).mockImplementation(async (id: string) => fullVideo(id))

@@ -2,10 +2,11 @@ import type { AccountTokenPurpose, ParticipantLanguage } from '@prisma/client';
 import { escapeHtml } from '../../lib/email.js';
 
 /*
- * The account emails — password reset and email confirmation — in the four
- * participant languages (the language of the page the person used, `?lang=`,
- * else English). Every word is the platform's: fixed subjects, no user input
- * except the link the platform built. The wording follows the participant
+ * The account emails — password reset, email confirmation and the "your
+ * password was changed" notice — in the four participant languages (the
+ * language of the page the person used, `?lang=`, else English). Every word
+ * is the platform's: fixed subjects, no user input except the link the
+ * platform built and the operator's configured host and contact address. The wording follows the participant
  * pages' conventions (frontend lib/i18n): French vouvoiement with a
  * non-breaking space before « : », formal Dutch (u) and German (Sie). The
  * validity sentences match ACCOUNT_TOKEN_TTL_MS (account-tokens.ts).
@@ -121,5 +122,66 @@ export function accountEmailContent(input: {
       + `<p>${escapeHtml(strings.validity)}</p>`
       + `<p>${escapeHtml(strings.ignore)}</p>`
       + '</div>',
+  };
+}
+
+interface PasswordChangedStrings {
+  subject: string;
+  /** `host` is the operator's PUBLIC_APP_URL host. */
+  changed: (host: string) => string;
+  ifYou: string;
+  /** `contact`: the operator's PRIVACY_CONTACT_EMAIL, "" when not configured. */
+  ifNotYou: (contact: string) => string;
+}
+
+/**
+ * The notice sent after a password change or reset: no link and no token
+ * (nothing to click in an email that may be a reaction to a takeover); the
+ * way back is "Forgot your password?" (the sign-in page's label in each
+ * language) and the operator.
+ */
+export const PASSWORD_CHANGED_EMAIL_STRINGS: Readonly<Record<ParticipantLanguage, PasswordChangedStrings>> = {
+  en: {
+    subject: 'Your password was changed',
+    changed: (host) => `The password of your account on ${host} was just changed.`,
+    ifYou: 'If you made this change, there is nothing else to do.',
+    ifNotYou: (contact) => 'If you did not, choose a new password right away with “Forgot your password?” on the sign-in page, '
+      + `and contact the operator of the platform${contact ? ` (${contact})` : ''}.`,
+  },
+  fr: {
+    subject: 'Votre mot de passe a été modifié',
+    changed: (host) => `Le mot de passe de votre compte sur ${host} vient d’être modifié.`,
+    ifYou: 'Si vous êtes à l’origine de cette modification, vous n’avez rien d’autre à faire.',
+    ifNotYou: (contact) => `Sinon, choisissez immédiatement un nouveau mot de passe avec «${NBSP}Mot de passe oublié${NBSP}?${NBSP}» sur la page de connexion, `
+      + `et contactez l’exploitant de la plateforme${contact ? ` (${contact})` : ''}.`,
+  },
+  nl: {
+    subject: 'Uw wachtwoord is gewijzigd',
+    changed: (host) => `Het wachtwoord van uw account op ${host} is zojuist gewijzigd.`,
+    ifYou: 'Als u dit zelf hebt gedaan, hoeft u verder niets te doen.',
+    ifNotYou: (contact) => 'Zo niet, kies dan meteen een nieuw wachtwoord via ‘Wachtwoord vergeten?’ op de aanmeldpagina '
+      + `en neem contact op met de beheerder van het platform${contact ? ` (${contact})` : ''}.`,
+  },
+  de: {
+    subject: 'Ihr Passwort wurde geändert',
+    changed: (host) => `Das Passwort Ihres Kontos auf ${host} wurde soeben geändert.`,
+    ifYou: 'Wenn Sie das selbst waren, müssen Sie nichts weiter tun.',
+    ifNotYou: (contact) => 'Wenn nicht, wählen Sie sofort ein neues Passwort über „Passwort vergessen?“ auf der Anmeldeseite '
+      + `und wenden Sie sich an den Betreiber der Plattform${contact ? ` (${contact})` : ''}.`,
+  },
+};
+
+/** Subject, plain-text and HTML parts of the "your password was changed" notice. */
+export function passwordChangedEmailContent(input: {
+  language: ParticipantLanguage;
+  host: string;
+  contact: string;
+}): { subject: string; text: string; html: string } {
+  const strings = PASSWORD_CHANGED_EMAIL_STRINGS[input.language] ?? PASSWORD_CHANGED_EMAIL_STRINGS.en;
+  const paragraphs = [strings.changed(input.host), strings.ifYou, strings.ifNotYou(input.contact)];
+  return {
+    subject: strings.subject,
+    text: paragraphs.join('\n\n'),
+    html: `<div lang="${input.language}">${paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}</div>`,
   };
 }

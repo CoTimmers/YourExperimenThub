@@ -130,15 +130,21 @@ describe('Terms of Use', () => {
     expect((await rename()).statusCode).not.toBe(403);
   });
 
-  it('counts an account that has not accepted them as anonymous where a route allows both (the administration stays hidden)', async () => {
+  it('counts an account that has not accepted them as anonymous where a route allows both (the administration stays hidden, reads included)', async () => {
     const admin = await createTestUser({ accountType: 'researcher', termsAccepted: false });
     await prisma.user.update({ where: { id: admin.id }, data: { isAdmin: true } });
     const other = await createTestUser();
     const action = await app.inject({ method: 'POST', url: `/api/v1/admin/users/${other.id}/suspend`, headers: admin.headers });
     expect(action.statusCode).toBe(404);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: other.id } })).suspendedAt).toBeNull();
-    // Reading stays possible.
-    const list = await app.inject({ method: 'GET', url: '/api/v1/admin/users', headers: admin.headers });
-    expect(list.statusCode).toBe(200);
+    // The lists too (every email address): the same not-found answer until the terms are accepted (REVIEW-D 10).
+    const unknown = await app.inject({ method: 'GET', url: '/api/v1/admin/nothing-here' });
+    for (const url of ['/api/v1/admin/users', '/api/v1/admin/videos', '/api/v1/admin/studies']) {
+      const list = await app.inject({ method: 'GET', url, headers: admin.headers });
+      expect(list.statusCode, url).toBe(404);
+      expect(list.json(), url).toEqual(unknown.json());
+    }
+    expect((await accept(admin, { version: TERMS_VERSION })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/admin/users', headers: admin.headers })).statusCode).toBe(200);
   });
 });

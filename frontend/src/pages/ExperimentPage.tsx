@@ -4,7 +4,6 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import EmptyState from '../components/EmptyState.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { useAuth } from '../context/useAuth.ts'
-import { completionRedirectUrl } from '../lib/completionUrl.ts'
 import { DEFAULT_PARTICIPANT_LANGUAGE, type ParticipantLanguage } from '../lib/experimentContract.ts'
 import {
   StudyParticipantContext,
@@ -433,10 +432,7 @@ export default function ExperimentPage() {
         />,
       )
     }
-    const completionUrl = assignment
-      ? completionRedirectUrl(experiment.completionUrl, { externalId: assignment.externalId, participantId: assignment.participantId })
-      : null
-    return frame(<StudyCompletion experimentId={experiment.id} completionUrl={completionUrl} />)
+    return frame(<StudyCompletion experimentId={experiment.id} hasCompletionUrl={experiment.hasCompletionUrl === true} />)
   }
 
   if (stage === 'questionnaire') {

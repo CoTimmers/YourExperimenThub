@@ -246,6 +246,43 @@ describe('password reset', () => {
     expect((await loginUser(app, participant.email, 'changed-password-9')).response.statusCode).toBe(200);
   });
 
+  it('tells the address its password was changed, after a reset (in the link\'s language) and a change, without any link (REVIEW-D 5)', async () => {
+    const notices = (email: string) => emails.devEmailNotices.recent.filter((notice) => notice.to === email);
+    const participant = await registered();
+    await forgot(participant.email, { language: 'de' });
+    const link = await lastLink(participant.email, 'password_reset');
+    // A refused link changes nothing and tells nothing.
+    expect((await reset('x'.repeat(43), 'a-new-password-1')).statusCode).toBe(400);
+    await emails.waitForAccountEmails();
+    expect(notices(participant.email)).toEqual([]);
+
+    const done = await app.inject({
+      method: 'POST', url: '/api/v1/auth/password/reset', payload: { token: link!.token, password: 'a-new-password-1', language: 'de' },
+    });
+    expect(done.statusCode, done.body).toBe(204);
+    await emails.waitForAccountEmails();
+    expect(notices(participant.email).map((notice) => notice.subject)).toEqual(['Ihr Passwort wurde geändert']);
+
+    const signedIn = await loginUser(app, participant.email, 'a-new-password-1');
+    const accessToken = signedIn.response.json().accessToken as string;
+    const change = (currentPassword: string) => app.inject({
+      method: 'PATCH',
+      url: '/api/v1/auth/password',
+      headers: bearer(accessToken),
+      payload: { currentPassword, newPassword: 'changed-password-9' },
+    });
+    expect((await change('not-the-password')).statusCode).toBe(401);
+    await emails.waitForAccountEmails();
+    expect(notices(participant.email)).toHaveLength(1);
+    expect((await change('a-new-password-1')).statusCode).toBe(200);
+    await emails.waitForAccountEmails();
+    expect(notices(participant.email).map((notice) => notice.subject)).toEqual(['Ihr Passwort wurde geändert', 'Your password was changed']);
+    for (const notice of notices(participant.email)) {
+      expect(notice.text).not.toMatch(/https?:\/\//);
+      expect(notice.text).not.toContain(link!.token);
+    }
+  });
+
   it('a verification link does not reset a password, nor a reset link confirm an address', async () => {
     const participant = await registered();
     const confirmation = await lastLink(participant.email, 'email_verification');
@@ -264,6 +301,25 @@ describe('password reset', () => {
     const link = await lastLink(participant.email, 'password_reset');
     const results = await Promise.all([reset(link!.token, 'racing-password-1'), reset(link!.token, 'racing-password-2')]);
     expect(results.map((response) => response.statusCode).sort()).toEqual([204, 400]);
+  });
+
+  it('a reset racing new links of the same account waits instead of deadlocking (REVIEW-D 3)', async () => {
+    const { issueAccountToken } = await import('../src/modules/auth/account-tokens.js');
+    const statuses: number[] = [];
+    for (let round = 0; round < 15; round += 1) {
+      const user = await createTestUser({ accountType: 'participant' });
+      const first = await issueAccountToken(user.id, 'password_reset', new Date(), { hourlyCap: false });
+      if (first.status !== 'issued') throw new Error('no link issued');
+      const claim = reset(first.token, 'racing-password-1');
+      // Issuance locks the account, then its links; the claim must take them in the same order.
+      const issues = Array.from({ length: 4 }, (_, index) => new Promise((resolve) => setTimeout(resolve, index * 3 + (round % 7)))
+        .then(() => issueAccountToken(user.id, 'password_reset', new Date(), { hourlyCap: false })));
+      const [response, ...issued] = await Promise.all([claim, ...issues]);
+      statuses.push(response.statusCode);
+      for (const result of issued) expect(result.status).toBe('issued');
+    }
+    // Each reset either won (204) or found its link replaced by a newer one (400) — never a 500.
+    expect(statuses.filter((status) => status !== 204 && status !== 400)).toEqual([]);
   });
 
   it('account deletion removes the account\'s links', async () => {
@@ -288,7 +344,7 @@ describe('what needs a confirmed address', () => {
     expect(response.json().error.code).toBe('EMAIL_NOT_VERIFIED');
   };
 
-  it('blocks an unconfirmed researcher from creating, publishing, inviting, uploading and building environments', async () => {
+  it('blocks an unconfirmed researcher from creating, publishing, inviting, uploading, building environments and publishing algorithms', async () => {
     const researcher = await createTestUser({ accountType: 'researcher', emailVerified: false });
     forbiddenUnverified(await putExperiment(app, researcher, experimentDraft()));
 
@@ -316,6 +372,14 @@ describe('what needs a confirmed address', () => {
     forbiddenUnverified(await app.inject({
       method: 'POST', url: '/api/v1/research/environments/env-x/rebuild', headers: researcher.headers, payload: {},
     }));
+    // The public algorithm catalog (REVIEW-D 2): refused before the source is validated.
+    forbiddenUnverified(await app.inject({
+      method: 'POST',
+      url: '/api/v1/research/published-algorithms',
+      headers: researcher.headers,
+      payload: { name: 'spam', description: 'visit evil', source: 'def rank(context):\n    return []\n' },
+    }));
+    expect(await prisma.publishedRecommenderAlgorithm.count({ where: { ownerId: researcher.id } })).toBe(0);
     // Archiving needs nothing.
     const archived = await app.inject({
       method: 'PATCH', url: `/api/v1/research/experiments/${draft.id}`, headers: researcher.headers, payload: { status: 'archived' },
@@ -479,6 +543,23 @@ describe('email delivery', () => {
       }
     }
     expect(subjects.size).toBe(8);
+  });
+
+  it('writes the "password changed" notice in the four languages: no link, the operator\'s contact when configured', async () => {
+    const { PASSWORD_CHANGED_EMAIL_STRINGS, passwordChangedEmailContent } = await import('../src/modules/auth/account-email-content.js');
+    const subjects = new Set<string>();
+    for (const language of ['en', 'fr', 'nl', 'de'] as const) {
+      const content = passwordChangedEmailContent({ language, host: 'yeh.example', contact: 'privacy@yeh.example' });
+      expect(content.subject).toBe(PASSWORD_CHANGED_EMAIL_STRINGS[language].subject);
+      subjects.add(content.subject);
+      expect(content.text).toContain('yeh.example');
+      expect(content.text).toContain('(privacy@yeh.example)');
+      expect(content.html).toContain(`<div lang="${language}">`);
+      expect(content.html).not.toContain('href');
+      expect(content.text).not.toMatch(/https?:\/\//);
+      expect(passwordChangedEmailContent({ language, host: 'yeh.example', contact: '' }).text).not.toContain('()');
+    }
+    expect(subjects.size).toBe(4);
   });
 });
 

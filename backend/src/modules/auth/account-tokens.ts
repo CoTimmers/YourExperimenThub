@@ -10,7 +10,13 @@ import { SHORT_TRANSACTION } from '../../lib/transactions.js';
  * link's URL fragment, which browsers never send to a server) and stored only
  * as its SHA-256. It works once, until it expires, and only while it is the
  * newest of its purpose: issuing another one, using it and — for a reset — a
- * password change set `consumedAt`. Deleting the account deletes the rows.
+ * password change or a successful reset set `consumedAt` (an administrator's
+ * unsuspension or address confirmation leaves the links alone). Deleting the
+ * account deletes the rows.
+ *
+ * Lock order: the account's `User` row, then its tokens — issuing, claiming,
+ * a password change and the account deletion all take them in that order, so
+ * they wait for one another instead of deadlocking.
  */
 
 export type { AccountTokenPurpose } from '@prisma/client';
@@ -96,7 +102,8 @@ export async function findUsableAccountToken(raw: string, purpose: AccountTokenP
 /**
  * Claims a usable token of `purpose` in `tx` (single use: a concurrent claim
  * of the same token finds it used) and returns its account, or null. The
- * account's other unused tokens of that purpose stop working too.
+ * account's other unused tokens of that purpose stop working too. The
+ * account row is locked first (the file comment's lock order).
  */
 export async function claimAccountToken(
   tx: Prisma.TransactionClient,
@@ -105,8 +112,12 @@ export async function claimAccountToken(
   now = new Date(),
 ): Promise<string | null> {
   if (!ACCOUNT_TOKEN_PATTERN.test(raw)) return null;
+  const tokenHash = accountTokenHash(raw);
+  const owner = await tx.accountToken.findUnique({ where: { tokenHash }, select: { userId: true } });
+  if (!owner) return null;
+  await lockRowForUpdate(tx, 'User', owner.userId);
   const claimed = await tx.accountToken.updateManyAndReturn({
-    where: { tokenHash: accountTokenHash(raw), purpose, consumedAt: null, expiresAt: { gt: now } },
+    where: { tokenHash, purpose, consumedAt: null, expiresAt: { gt: now } },
     data: { consumedAt: now },
     select: { userId: true },
   });

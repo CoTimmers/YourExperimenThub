@@ -20,8 +20,12 @@ import { useModalFocus } from '../lib/modalFocus.ts'
 import { TERMS_ERROR_CODES, TERMS_REQUIRED_EVENT, TERMS_VERSION, acceptedCurrentTerms } from '../lib/terms.ts'
 import ParticipantLoading from './ParticipantLoading.tsx'
 
-/** Pages that stay usable while the terms wait (with the acceptance shown above them): reading the texts, and the account's own data. */
-const OPEN_PATHS = ['/terms', '/privacy', '/account', '/account/deleted']
+/**
+ * Pages that stay usable while the terms wait (with the acceptance shown
+ * above them): reading the texts, the account's own data, and the pages of
+ * the emailed account links (their API calls need no session).
+ */
+const OPEN_PATHS = ['/terms', '/privacy', '/account', '/account/deleted', '/forgot-password', '/reset-password', '/verify-email']
 
 /** The study code of a study route (`/experiment/:code`, or a watch page opened with `?experiment=`). */
 function studyCodeOf(pathname: string, search: string): string | null {
@@ -79,8 +83,8 @@ function useGateLanguage(active: boolean, accountType: string | undefined): Part
  * account that has not accepted `TERMS_VERSION` is asked to, in a modal
  * that replaces the page — nothing behind it runs, so nothing is refused
  * (the API answers 403 TERMS_NOT_ACCEPTED to any change before). The terms,
- * the privacy notice and the account settings (download, deletion) stay
- * open, with the acceptance shown above them. A page older than the
+ * the privacy notice, the account settings (download, deletion) and the
+ * account-link pages stay open, with the acceptance shown above them. A page older than the
  * server's terms (the API refused a request although this build's version
  * is accepted) asks for a reload instead.
  */

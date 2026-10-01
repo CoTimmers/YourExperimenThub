@@ -53,7 +53,9 @@ export function completionUrlProblem(value: string): string | null {
 /**
  * The address a participant is sent to: the placeholders replaced by their
  * values, URL-encoded (`encodeURIComponent`). Null without a URL or with one
- * the rules refuse.
+ * the rules refuse. The server does this for participants (it hands them
+ * their link only once their study is completed; backend
+ * `completion-url.ts`, drift-tested); here it is the builder's example.
  */
 export function completionRedirectUrl(
   template: string,

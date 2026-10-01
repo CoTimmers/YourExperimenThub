@@ -547,10 +547,13 @@ keeps everything forever.
 
 ## Email
 
-The platform sends three kinds of email, all from `EMAIL_FROM` through
+The platform sends four kinds of email, all from `EMAIL_FROM` through
 [Resend](https://resend.com) (`RESEND_API_KEY`): participant invitations,
-email confirmation links (at registration, and on request) and password
-reset links ("Forgot your password?"). Subjects are fixed, the texts are the
+email confirmation links (at registration, and on request), password reset
+links ("Forgot your password?") and a "your password was changed" notice
+after a reset or a password change (no link; it tells the person to reset
+the password and contact you — `PRIVACY_CONTACT_EMAIL` — if it was not
+them). Subjects are fixed, the texts are the
 platform's in English, French, Dutch or German, and the links point to
 `PUBLIC_APP_URL` — set it to the public `https://` address.
 
@@ -651,6 +654,12 @@ every account's email address.
 - **Studies** — list and search by name, code or owner, and *archive* one:
   it stops accepting participants and stops being a shared dataset; its data
   stays with its owner, who can publish it again.
+
+**Moderating an abusive owner**: archiving or removing alone is easy to undo
+— the owner can publish the study again or upload the video again. First
+*suspend* the account (it can no longer sign in or act), then archive its
+studies and remove its videos; delete the account when it should go for
+good. Unsuspend only once the matter is settled.
 
 An administrator cannot suspend or delete their own account, and two
 administrators acting on each other at the same moment cannot leave the

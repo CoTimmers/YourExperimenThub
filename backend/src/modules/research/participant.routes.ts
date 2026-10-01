@@ -20,6 +20,7 @@ import {
   type ParticipantUser,
 } from './participant-access.js';
 import { completionExperimentSelect, videoProgress } from './completion.js';
+import { participantCompletionUrl } from './completion-url.js';
 import { consentTextHash, recordedConsent } from './consent.js';
 import { lockParticipantBinding, lostBindingError } from './participant-binding.js';
 import { rankExperimentSelect, rankParticipantSlate } from './participant-ranking.js';
@@ -65,6 +66,7 @@ const assignmentSelect = {
   customAlgorithmName: true,
   algorithmAssignmentMode: true,
   consentText: true,
+  completionUrl: true,
 } satisfies Prisma.ResearchExperimentSelect;
 
 /** Arm configuration (and consent text) re-read under the experiment row lock taken by the join. */
@@ -226,15 +228,20 @@ export default async function participantRoutes(app: FastifyInstance) {
       const manual = experiment.algorithmAssignmentMode === 'manual';
       if (armIds(experiment).length === 0) throw badRequest('This experiment has no configured algorithm arms');
 
-      const respond = async (row: ParticipantUser) => ({
-        participantId: row.participantId,
-        externalId: row.externalId,
-        algorithmId: row.algorithmId,
-        assignmentSource: row.assignmentSource,
-        progress: await participantProgress(experiment, row.participantId),
-        // The owner's own rows are real study data; the UI warns about them.
-        ownerParticipant: access.owner,
-      });
+      const respond = async (row: ParticipantUser) => {
+        const progress = await participantProgress(experiment, row.participantId);
+        return {
+          participantId: row.participantId,
+          externalId: row.externalId,
+          algorithmId: row.algorithmId,
+          assignmentSource: row.assignmentSource,
+          progress,
+          // Only once the server counts the study as completed (API-CONTRACT.md "Completion URL").
+          completionUrl: participantCompletionUrl(experiment.completionUrl, progress, row),
+          // The owner's own rows are real study data; the UI warns about them.
+          ownerParticipant: access.owner,
+        };
+      };
 
       // An imported participant's profile is research data the team imported
       // (contract C12): neither the claim nor a re-join may replace it.
@@ -399,20 +406,23 @@ export default async function participantRoutes(app: FastifyInstance) {
     const { id } = IdParam.parse(req.params);
     const experiment = await prisma.researchExperiment.findUnique({
       where: { id },
-      select: { ...studyAccessSelect, ...progressExperimentSelect },
+      select: { ...studyAccessSelect, ...progressExperimentSelect, completionUrl: true },
     });
     if (!experiment) throw notFound(STUDY_NOT_FOUND_MESSAGE);
     const access = await resolveStudyAccess(experiment, req.user!, { participantAccount: true });
     const assignment = await boundParticipantRow(id, req.user!.id);
     if (!assignment) {
-      // Owner preview: nothing is stored for a preview.
-      if (access.owner) return { participantId: '', progress: EMPTY_PROGRESS, preview: true };
+      // Owner preview: nothing is stored for a preview, and it never leaves for the completion URL.
+      if (access.owner) return { participantId: '', progress: EMPTY_PROGRESS, preview: true, completionUrl: '' };
       throw forbidden('Request a participant assignment before reading study progress');
     }
+    const progress = await participantProgress(experiment, assignment.participantId);
     return {
       participantId: assignment.participantId,
-      progress: await participantProgress(experiment, assignment.participantId),
+      progress,
       preview: false,
+      // The participant's own completion link, only once the study is completed (API-CONTRACT.md "Completion URL").
+      completionUrl: participantCompletionUrl(experiment.completionUrl, progress, assignment),
     };
   });
 

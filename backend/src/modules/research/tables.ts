@@ -778,7 +778,9 @@ export const STUDY_EXPORT_FORMAT_VERSION = 1;
  * The provenance block of a whole-study JSON export (docs/CODEBOOK.md
  * "meta"): what produced the file, when, from which incarnation and save of
  * the study, and where its columns are documented. A shared dataset's never
- * names the study code (a participant credential).
+ * names the study code (a participant credential), nor the platform's
+ * version and commit (the deployed build is the operator's business, not
+ * every researcher's).
  */
 export function studyExportMeta(
   scope: TableScope,
@@ -794,8 +796,8 @@ export function studyExportMeta(
     studyCode: scope === 'owner' ? experiment.code : '',
     dataEpoch: experiment.dataEpoch,
     syncVersion: experiment.syncVersion,
-    appVersion: APP_VERSION.version,
-    appCommit: APP_VERSION.commit,
+    appVersion: scope === 'owner' ? APP_VERSION.version : '',
+    appCommit: scope === 'owner' ? APP_VERSION.commit : '',
     codebook: `${config.PUBLIC_APP_URL.replace(/\/+$/, '')}/guide/codebook`,
   };
 }

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { requireResearcher } from '../../lib/authz.js';
+import { requireConfirmedEmail, requireResearcher } from '../../lib/authz.js';
 import { isTest } from '../../config.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
@@ -238,6 +238,8 @@ export default async function publishedAlgorithmRoutes(app: FastifyInstance) {
     { ...publishLimit, preHandler: [app.authenticate], bodyLimit: 256 * 1024 },
     async (req, reply) => {
       requireResearcher(req);
+      // A public listing: a confirmed address, like publishing a study.
+      requireConfirmedEmail(req);
       const body = PublishAlgorithmSchema.parse(req.body);
       const existing = body.id
         ? await prisma.publishedRecommenderAlgorithm.findUnique({ where: { id: body.id } })

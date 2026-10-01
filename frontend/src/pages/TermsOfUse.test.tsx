@@ -82,6 +82,9 @@ async function renderAt(url: string, user: User | null) {
               <Route path="/terms" element={<TermsPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/account" element={<div>Account page</div>} />
+              <Route path="/forgot-password" element={<div>Forgot password page</div>} />
+              <Route path="/reset-password" element={<div>Reset password page</div>} />
+              <Route path="/verify-email" element={<div>Verify email page</div>} />
               <Route path="*" element={<div>Study page</div>} />
             </Routes>
           </TermsGate>
@@ -239,6 +242,21 @@ describe('accepting the Terms of Use', () => {
     expect(text()).toContain('Account page')
     expect(container!.querySelector('[role="dialog"]')).toBeNull()
     expect(container!.querySelector('[role="region"]')?.textContent).toContain('Accept and continue')
+  })
+
+  it('keeps the pages of the emailed links usable for a signed-in account with stale terms (REVIEW-D nit)', async () => {
+    for (const [url, page, accept] of [
+      ['/reset-password?lang=fr', 'Reset password page', 'Accepter et continuer'],
+      ['/verify-email', 'Verify email page', 'Accept and continue'],
+      ['/forgot-password', 'Forgot password page', 'Accept and continue'],
+    ] as const) {
+      await renderAt(url, account('participant', '2000-01-01'))
+      expect(text(), url).toContain(page)
+      expect(container!.querySelector('[role="dialog"]'), url).toBeNull()
+      expect(container!.querySelector('[role="region"]')?.textContent, url).toContain(accept)
+      act(() => root?.unmount())
+      container?.remove()
+    }
   })
 
   it('asks a participant inside a study in the study language', async () => {

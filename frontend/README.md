@@ -37,10 +37,13 @@ at http://localhost:3001.
     view for long and short formats, the platform shorts view and the
     end-of-list screen (`NoPlayableVideosLeft`: the video phase ends only once
     the server progress agrees) and the completion screen (`StudyCompletion`:
-    "Study complete" once the outbox drained; with the study's completion URL
-    — `lib/completionUrl.ts`, the backend's rules, drift-tested — "Return to
-    <host>" and a cancelable 5-second redirect once `GET …/progress` says
-    `completed`; the owner preview never redirects);
+    "Study complete" once the outbox drained; when the study has a
+    completion URL (`hasCompletionUrl`), "Return to <host>" and a cancelable
+    5-second redirect to the participant's own link, which `GET …/progress`
+    gives only once it says `completed` (`lib/studySession.ts`
+    `checkStudyProgress`; the builder checks the URL with
+    `lib/completionUrl.ts`, the backend's rules, drift-tested); the owner
+    preview never redirects);
   - `CreateExperimentPage.tsx` (state + save/publish) + `pages/create-experiment/`
     — one component per builder step, the Python method editor, prompt
     editor, published-algorithm catalog, and dialogs;
@@ -74,8 +77,9 @@ at http://localhost:3001.
     /capabilities`). `components/TermsGate.tsx` (in the layout) replaces the
     page with the acceptance when the signed-in account has not accepted
     `lib/terms.ts` `TERMS_VERSION` (in a study, in the study's language),
-    keeps `/terms`, `/privacy` and `/account` open with the acceptance above
-    them, and asks for a reload when the API answers `403
+    keeps `/terms`, `/privacy`, `/account` and the account-link pages
+    (`/forgot-password`, `/reset-password`, `/verify-email`) open with the
+    acceptance above them, and asks for a reload when the API answers `403
     TERMS_NOT_ACCEPTED` to a page older than the server's terms.
   - `GuidePage.tsx` (`/guide`, `/guide/codebook`): the researcher guide and
     the export codebook, `../docs/*.md` imported with `?raw` at build time

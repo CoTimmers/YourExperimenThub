@@ -9,15 +9,27 @@ import {
 import {
   COMPLETION_URL_PLACEHOLDERS,
   MAX_COMPLETION_URL_LENGTH,
+  completionRedirectUrl as backendRedirectUrl,
   completionUrlProblem,
 } from '../src/modules/research/completion-url.js';
-import { buildTestApp, createTestUser } from './helpers/integration.js';
-import { createExperiment, experimentDatabase, experimentDraft, putExperiment, videoRow } from './helpers/research.js';
+import { buildTestApp, createTestUser, type TestUser } from './helpers/integration.js';
+import {
+  createExperiment,
+  experimentDatabase,
+  experimentDraft,
+  interactionRow,
+  participantRef,
+  putExperiment,
+  videoRow,
+} from './helpers/research.js';
 
 // The completion URL of a study (API-CONTRACT.md "Completion URL"): the
 // rules (https only, no credentials, no whitespace or control characters,
 // known placeholders outside the host, length), shared with the web app; the
-// payloads that carry it (owner, participant — never a shared dataset); and
+// template reaches the owner only (it usually carries the recruitment
+// platform's completion code — never the participant payload nor a shared
+// dataset); a participant gets their own link, placeholders filled in, from
+// the progress answers once the server counts their study as completed; and
 // it stays editable once data collection started.
 
 const PROLIFIC = 'https://app.prolific.com/submissions/complete?cc=C1A2B3C4';
@@ -87,6 +99,12 @@ describe('completion URL rules', () => {
     expect(completionRedirectUrl('', { externalId: 'x', participantId: 'p' })).toBeNull();
     expect(completionRedirectUrl('http://example.org/', { externalId: 'x', participantId: 'p' })).toBeNull();
   });
+
+  it('are filled in by the server exactly as the web app\'s builder example does', () => {
+    const values = { externalId: 'a b&c=d#e/f?g@evil.example$&é', participantId: 'p-0123' };
+    for (const template of ACCEPTED) expect(backendRedirectUrl(template, values), template).toBe(completionRedirectUrl(template, values) ?? '');
+    for (const template of REFUSED) expect(backendRedirectUrl(template, values), template).toBe('');
+  });
 });
 
 describe('completion URL of a study', () => {
@@ -99,7 +117,7 @@ describe('completion URL of a study', () => {
     await app.close();
   });
 
-  it('is refused at save when invalid, stored when valid, and carried by the owner and participant payloads only', async () => {
+  it('is refused at save when invalid, stored when valid, and carried by the owner payloads only', async () => {
     const owner = await createTestUser({ accountType: 'researcher' });
     for (const completionUrl of ['http://example.org/', 'https://example.org/?id={PROLIFIC_PID}', 'https://{externalId}.example.org/']) {
       const draft = experimentDraft({ completionUrl });
@@ -114,13 +132,72 @@ describe('completion URL of a study', () => {
     expect(ownerView.json().experiment.completionUrl).toBe(completionUrl);
     const mine = await app.inject({ method: 'GET', url: '/api/v1/research/experiments/mine', headers: owner.headers });
     expect(mine.json().items.find((item: { id: string }) => item.id === draft.id).completionUrl).toBe(completionUrl);
+    // Anyone with the study link reads the participant payload: it only says there is a URL (REVIEW-D 1).
     const participantView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${draft.code}` });
-    expect(participantView.json().experiment.completionUrl).toBe(completionUrl);
+    expect(participantView.statusCode, participantView.body).toBe(200);
+    expect(participantView.json().experiment).toMatchObject({ completionUrl: '', hasCompletionUrl: true });
+    expect(participantView.body).not.toContain('C1A2B3C4');
     // Another researcher's view of the shared dataset never carries the study's completion code.
     const colleague = await createTestUser({ accountType: 'researcher' });
     const shared = await app.inject({ method: 'GET', url: `/api/v1/research/shared-datasets/${draft.id}/database`, headers: colleague.headers });
     expect(shared.statusCode, shared.body).toBe(200);
     expect(shared.json().experiment.completionUrl).toBe('');
+    expect(shared.body).not.toContain('C1A2B3C4');
+  });
+
+  it('reaches a participant only once the server counts their study as completed, with their values filled in', async () => {
+    const owner = await createTestUser({ accountType: 'researcher' });
+    const participant = await createTestUser({ accountType: 'participant' });
+    const template = 'https://app.prolific.com/submissions/complete?cc=C1A2B3C4&pid={externalId}&sid={participantId}';
+    const { draft } = await createExperiment(app, owner, { status: 'published', completionUrl: template }, { videos: [videoRow('placeholder', 'video-1')] });
+    const join = (user: TestUser, payload: Record<string, unknown> = {}) =>
+      app.inject({ method: 'POST', url: `/api/v1/research/experiments/${draft.id}/assignment`, headers: user.headers, payload });
+    const progress = (user: TestUser) =>
+      app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/progress`, headers: user.headers });
+
+    const joined = await join(participant, { externalId: 'PRO 42/x' });
+    expect(joined.statusCode, joined.body).toBe(200);
+    const participantId = joined.json().participantId as string;
+    expect(joined.json()).toMatchObject({ completionUrl: '', progress: { completed: false } });
+    const before = await progress(participant);
+    expect(before.json()).toMatchObject({ completionUrl: '', progress: { completed: false } });
+    // Signed in, the participant payload is no different.
+    const payload = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${draft.code}`, headers: participant.headers });
+    for (const response of [joined, before, payload]) expect(response.body).not.toContain('C1A2B3C4');
+
+    const recorded = await app.inject({
+      method: 'POST',
+      url: `/api/v1/research/experiments/${draft.id}/interactions`,
+      headers: participant.headers,
+      payload: { user: participantRef(draft.id, participantId), interaction: interactionRow(draft.id, participantId, { videoId: 'video-1' }) },
+    });
+    expect(recorded.statusCode, recorded.body).toBe(200);
+    expect(recorded.body).not.toContain('C1A2B3C4');
+
+    const expected = `https://app.prolific.com/submissions/complete?cc=C1A2B3C4&pid=PRO%2042%2Fx&sid=${participantId}`;
+    const after = await progress(participant);
+    expect(after.json()).toMatchObject({ completionUrl: expected, progress: { completed: true }, preview: false });
+    // Re-joining (another tab) resumes the same state.
+    expect((await join(participant)).json()).toMatchObject({ completionUrl: expected, progress: { completed: true } });
+
+    // The owner's preview has no binding: it never gets a link to leave for.
+    expect((await progress(owner)).json()).toMatchObject({ preview: true, completionUrl: '' });
+
+    // A study without a completion URL: nothing, completed or not.
+    const plain = await createExperiment(app, owner, { status: 'published' }, { videos: [videoRow('placeholder', 'video-1')] });
+    const plainPayload = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${plain.draft.code}` });
+    expect(plainPayload.json().experiment).toMatchObject({ completionUrl: '', hasCompletionUrl: false });
+    const other = await createTestUser({ accountType: 'participant' });
+    const otherJoin = await app.inject({ method: 'POST', url: `/api/v1/research/experiments/${plain.draft.id}/assignment`, headers: other.headers, payload: {} });
+    const otherId = otherJoin.json().participantId as string;
+    await app.inject({
+      method: 'POST',
+      url: `/api/v1/research/experiments/${plain.draft.id}/interactions`,
+      headers: other.headers,
+      payload: { user: participantRef(plain.draft.id, otherId), interaction: interactionRow(plain.draft.id, otherId, { videoId: 'video-1' }) },
+    });
+    const plainProgress = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${plain.draft.id}/progress`, headers: other.headers });
+    expect(plainProgress.json()).toMatchObject({ completionUrl: '', progress: { completed: true } });
   });
 
   it('can still be changed once data collection started (not part of the structural lock)', async () => {
@@ -135,7 +212,9 @@ describe('completion URL of a study', () => {
     // Tables left out keep their stored rows; only the definition changes.
     const saved = await putExperiment(app, owner, { ...draft, completionUrl: fixed, syncVersion }, {});
     expect(saved.statusCode, saved.body).toBe(200);
+    const ownerView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/${draft.id}/database`, headers: owner.headers });
+    expect(ownerView.json().experiment.completionUrl).toBe(fixed);
     const participantView = await app.inject({ method: 'GET', url: `/api/v1/research/experiments/code/${draft.code}` });
-    expect(participantView.json().experiment.completionUrl).toBe(fixed);
+    expect(participantView.json().experiment).toMatchObject({ completionUrl: '', hasCompletionUrl: true });
   });
 });

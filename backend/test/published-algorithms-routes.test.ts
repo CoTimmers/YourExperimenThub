@@ -67,12 +67,12 @@ async function testApp() {
   app.decorate('authenticate', async (req) => {
     const type = req.headers['x-test-account'];
     if (type !== 'researcher' && type !== 'participant') throw new Error('test authentication required');
-    req.user = { id: `${type}-1`, handle: type, accountType: type, authVersion: 0 };
+    req.user = { id: `${type}-1`, handle: type, accountType: type, authVersion: 0, emailVerified: true, isAdmin: false, termsAccepted: true };
   });
   app.decorate('optionalAuth', async (req) => {
     const type = req.headers['x-test-account'];
     if (type === 'researcher' || type === 'participant') {
-      req.user = { id: `${type}-1`, handle: type, accountType: type, authVersion: 0 };
+      req.user = { id: `${type}-1`, handle: type, accountType: type, authVersion: 0, emailVerified: true, isAdmin: false, termsAccepted: true };
     }
   });
   await app.register(publishedAlgorithmRoutes, { prefix: '/api/v1' });

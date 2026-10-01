@@ -184,7 +184,7 @@ describe('research table reads', () => {
       expect(response.body, url).not.toContain(shared.code);
     }
     const meta = (await get(attacker, `/research/shared-datasets/${shared.id}/export?format=json`)).json().meta;
-    expect(meta).toMatchObject({ scope: 'shared', studyId: shared.id, studyCode: '' });
+    expect(meta).toMatchObject({ scope: 'shared', studyId: shared.id, studyCode: '', appVersion: '', appCommit: '' });
     // The owner still has it.
     expect((await get(owner, `/research/experiments/${shared.id}/database`)).json().experiment.code).toBe(shared.code);
   });

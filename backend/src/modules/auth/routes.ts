@@ -11,7 +11,7 @@ import { authLimit, passwordForgotLimit, verificationEmailLimit } from '../../li
 import { avatarColorFor, toOwnUser } from '../../lib/serialize.js';
 import { TermsVersionSchema } from '../account/schemas.js';
 import { TERMS_VERSION, termsChanged } from '../account/terms.js';
-import { accountEmailsAvailable, requestPasswordReset, sendAccountLink } from './account-emails.js';
+import { accountEmailsAvailable, notifyPasswordChanged, requestPasswordReset, sendAccountLink } from './account-emails.js';
 import { claimAccountToken, findUsableAccountToken, supersedeAccountTokens } from './account-tokens.js';
 import { assertReauthAllowed, recordReauthFailure } from './reauth.js';
 import {
@@ -99,6 +99,8 @@ const LoginSchema = z.object({
 const PasswordSchema = z.object({
   currentPassword: z.string().min(1).max(128),
   newPassword: NewPasswordSchema,
+  // The language of the "your password was changed" notice.
+  language: EmailLanguageSchema,
 });
 
 const emailDeliveryUnavailable = () => new AppError(
@@ -327,6 +329,7 @@ export default async function authRoutes(app: FastifyInstance) {
       return { user: fresh, pair };
     }, SHORT_TRANSACTION);
     if (!changed) throw unauthorized('Password changed concurrently; sign in again');
+    notifyPasswordChanged({ userId: user.id, email: changed.user.email, language: body.language }, req.log);
     setRefreshCookie(reply, changed.pair.refreshToken);
     return { user: toOwnUser(changed.user), accessToken: changed.pair.accessToken };
   });
@@ -345,7 +348,9 @@ export default async function authRoutes(app: FastifyInstance) {
 
   // A new password from a reset link: every session ends (authVersion, refresh
   // tokens), the re-authentication lock is cleared, and the address counts as
-  // confirmed (the link reached its inbox). The person signs in afterwards.
+  // confirmed (the link reached its inbox). The person signs in afterwards;
+  // the address gets a "your password was changed" notice (a forwarded or
+  // leaked link must not take an account over silently).
   app.post('/password/reset', authLimit(10), async (req, reply) => {
     const body = ResetPasswordSchema.parse(req.body);
     // An unusable link answers before the (slow) password hash.
@@ -354,9 +359,9 @@ export default async function authRoutes(app: FastifyInstance) {
     const reset = await prisma.$transaction(async (tx) => {
       const now = new Date();
       const userId = await claimAccountToken(tx, body.token, 'password_reset', now);
-      if (!userId) return false;
-      const user = await tx.user.findUnique({ where: { id: userId }, select: { deletionRequestedAt: true, emailVerifiedAt: true } });
-      if (!user || user.deletionRequestedAt) return false;
+      if (!userId) return null;
+      const user = await tx.user.findUnique({ where: { id: userId }, select: { email: true, deletionRequestedAt: true, emailVerifiedAt: true } });
+      if (!user || user.deletionRequestedAt) return null;
       await tx.user.update({
         where: { id: userId },
         data: {
@@ -368,9 +373,10 @@ export default async function authRoutes(app: FastifyInstance) {
         },
       });
       await tx.refreshToken.deleteMany({ where: { userId } });
-      return true;
+      return { userId, email: user.email };
     }, SHORT_TRANSACTION);
     if (!reset) throw invalidAccountLink();
+    notifyPasswordChanged({ ...reset, language: body.language }, req.log);
     return reply.status(204).send();
   });
 

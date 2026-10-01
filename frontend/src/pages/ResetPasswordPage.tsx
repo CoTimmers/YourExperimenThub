@@ -51,7 +51,7 @@ function ResetPasswordForm({ token }: { token: string | null }) {
     setFieldError(null)
     setSubmitting(true)
     try {
-      await endpoints.resetPassword({ token, password })
+      await endpoints.resetPassword({ token, password, ...(language ? { language } : {}) })
       // Every session of the account was ended by the server: this tab's too.
       if (user) await endpoints.logout()
       setDone(true)

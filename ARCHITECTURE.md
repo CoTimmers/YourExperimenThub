@@ -265,11 +265,15 @@ production behaviour.
   app; a newer link, a password change and account deletion end the older
   ones. "Forgot password" answers `202` before the account lookup (no
   enumeration by answer or timing); at most 3 links of a purpose per account
-  and hour (rows of the last hour, counted under the account's row lock). A
-  reset bumps `authVersion` and deletes the refresh tokens. Researchers need a
+  and hour (rows of the last hour, counted under the account's row lock;
+  every path takes the account row before its links, so a claim racing an
+  issuance or a deletion waits instead of deadlocking). A reset bumps
+  `authVersion` and deletes the refresh tokens; a reset or a password change
+  emails a "your password was changed" notice (no link). Researchers need a
   confirmed address (`emailVerifiedAt`, read with the per-request user lookup)
   for the actions that publish or spend platform resources — creating and
-  publishing studies, invitations, uploads, environment builds — while
+  publishing studies, invitations, uploads, environment builds, algorithm
+  publications — while
   participants never do; `EMAIL_VERIFICATION_REQUIRED=false` lifts it for a
   server without email. Without a provider, development prints the links
   (`[dev-only]`, outside the structured log); production sends nothing.
@@ -289,18 +293,25 @@ production behaviour.
   app's `lib/terms.ts`): the per-request user lookup also reads the
   account's accepted `termsVersion`; the auth plugin refuses any
   state-changing request of an account that has not accepted the version in
-  force (`403 TERMS_NOT_ACCEPTED`) except accepting it and deleting the
-  account (export is a GET, sign-out and refresh use the cookie), and counts
-  such an account as anonymous on the routes open to anonymous visitors. The
-  web app's `TermsGate` replaces the page with the acceptance (no page behind
-  it sends anything), and the participant outbox keeps events refused for
-  this reason.
+  force (`403 TERMS_NOT_ACCEPTED`) except accepting it, deleting the
+  account, changing its contact consent (`PATCH /account`) or its password,
+  and asking for a new email confirmation link (`TERMS_EXEMPT_ROUTES`; the
+  export is a GET, sign-out and refresh use the cookie), and counts such an
+  account as anonymous on the routes open to anonymous visitors; the
+  administration answers it like an unknown route, reads included. The web
+  app's `TermsGate` replaces the page with the acceptance (no page behind it
+  sends anything; the terms, the privacy notice, the account settings and
+  the account-link pages stay open), and the participant outbox keeps events
+  refused for this reason.
 - A study's completion URL (`research/completion-url.ts`, mirrored by the
   web app's `lib/completionUrl.ts`) is validated at every save — `https://`,
   no credentials, no whitespace or control characters, only the
-  `{externalId}`/`{participantId}` placeholders, which cannot change the host
-  — and the web app substitutes the values URL-encoded and navigates only
-  after the server reports the participant's study `completed`.
+  `{externalId}`/`{participantId}` placeholders, which cannot change the host.
+  It usually carries the recruitment platform's completion code: only owner
+  payloads carry it (the participant draft says `hasCompletionUrl`); the
+  server substitutes a participant's values URL-encoded and returns their
+  link with the progress only once their study is `completed`, and the web
+  app navigates to it only then.
 - Zod-validated bodies/params/queries; Prisma parameterized queries (the few
   raw SQL statements are parameterized). Input containing U+0000, which
   PostgreSQL text cannot store, is rejected with `400` before any query.

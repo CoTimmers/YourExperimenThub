@@ -14,8 +14,11 @@ export const TERMS_VERSION = '2026-10-01';
 
 export const TERMS_ERROR_CODES = {
   // 403 on any state-changing request of an account that has not accepted
-  // TERMS_VERSION (except accepting it, signing out, and the account's own
-  // data export and deletion).
+  // TERMS_VERSION, except accepting it, deleting the account, changing its
+  // contact consent (PATCH /account) or its password, and asking for a new
+  // email confirmation link (plugins/auth.ts TERMS_EXEMPT_ROUTES). Reads —
+  // the account's data export included — and the cookie routes (sign-out,
+  // session refresh) are never refused.
   notAccepted: 'TERMS_NOT_ACCEPTED',
   // 409 on registration or acceptance naming another version than the one in
   // force (the page was loaded before the terms changed: reload it).

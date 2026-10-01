@@ -39,6 +39,8 @@ export const ForgotPasswordSchema = z.object({
 export const ResetPasswordSchema = z.object({
   token: TokenSchema,
   password: NewPasswordSchema,
+  // The language of the "your password was changed" notice (the link's `?lang=`).
+  language: EmailLanguageSchema,
 }).strict();
 
 export const VerifyEmailSchema = z.object({

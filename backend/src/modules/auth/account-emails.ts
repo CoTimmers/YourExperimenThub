@@ -3,19 +3,20 @@ import type { FastifyBaseLogger } from 'fastify';
 import { config, isTest } from '../../config.js';
 import { emailDeliveryConfigured, platformHost, sendEmail } from '../../lib/email.js';
 import { prisma } from '../../lib/prisma.js';
-import { accountEmailContent } from './account-email-content.js';
+import { accountEmailContent, passwordChangedEmailContent } from './account-email-content.js';
 import { issueAccountToken, type IssuedAccountToken } from './account-tokens.js';
 
 /*
  * Sending the account links (API-CONTRACT.md "Auth"): a password reset or an
- * email confirmation, through the email provider. Without one, a development
- * or test server prints the link on the API's standard output instead,
- * marked dev-only; a production server has no way to deliver them, so both
- * features are unavailable there (`503 EMAIL_DELIVERY_UNAVAILABLE`) and the
- * API warns at startup (config.ts). A token or link never reaches the API's
- * structured log: the scrubber masks fragments (lib/logging.ts), and the
- * dev-only lines bypass the logger on purpose and exist only outside
- * production.
+ * email confirmation, through the email provider — and, after a password
+ * change or reset, a notice without a link (`notifyPasswordChanged`).
+ * Without a provider, a development or test server prints the link on the
+ * API's standard output instead, marked dev-only; a production server has
+ * no way to deliver them, so both features are unavailable there (`503
+ * EMAIL_DELIVERY_UNAVAILABLE`) and the API warns at startup (config.ts). A
+ * token or link never reaches the API's structured log: the scrubber masks
+ * fragments (lib/logging.ts), and the dev-only lines bypass the logger on
+ * purpose and exist only outside production.
  */
 
 export type AccountEmailDelivery = 'provider' | 'dev-log' | 'unavailable';
@@ -120,6 +121,40 @@ export async function sendAccountLink(
     logger?.warn({ err, userId: input.userId, purpose: input.purpose }, 'account email delivery failed');
   }));
   return { status: 'issued' };
+}
+
+/**
+ * The notices this process printed instead of sending them (a development or
+ * test server without email delivery; the tests read them).
+ */
+export const devEmailNotices = {
+  recent: [] as Array<{ to: string; subject: string; text: string }>,
+};
+
+/**
+ * "Your password was changed" (after `PATCH /auth/password` or a reset), in
+ * the background: no link, no token — if it was not the account's owner,
+ * they choose a new password with "Forgot your password?" and contact the
+ * operator (PRIVACY_CONTACT_EMAIL, when configured). A server without email
+ * delivery sends nothing (development prints a dev-only line).
+ */
+export function notifyPasswordChanged(
+  input: { userId: string; email: string; language: ParticipantLanguage },
+  logger?: FastifyBaseLogger,
+): void {
+  const content = passwordChangedEmailContent({ language: input.language, host: platformHost(), contact: config.PRIVACY_CONTACT_EMAIL });
+  track((async () => {
+    if (emailDeliveryConfigured()) {
+      await sendEmail({ to: input.email, ...content });
+      return;
+    }
+    if (config.NODE_ENV === 'production') return;
+    devEmailNotices.recent.push({ to: input.email, subject: content.subject, text: content.text });
+    if (devEmailNotices.recent.length > DEV_LINKS_KEPT) devEmailNotices.recent.shift();
+    devEmailLinks.write(`[dev-only] Email delivery is not configured: the "${content.subject}" email to ${input.email} was not sent.\n`);
+  })().catch((err: unknown) => {
+    logger?.warn({ err, userId: input.userId }, 'password change notice delivery failed');
+  }));
 }
 
 /**
