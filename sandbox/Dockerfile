@@ -27,6 +27,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     NUMEXPR_NUM_THREADS=1 \
     VECLIB_MAXIMUM_THREADS=1
 
+# The GNU OpenMP runtime: wheels such as lightgbm and xgboost link against
+# libgomp.so.1 and do not bundle it (numpy/scipy/scikit-learn bring their own),
+# so researcher environments with them would install but fail to import.
+# Resolved from Debian at build time, like other OS packages (CONTRIBUTING.md
+# "Not pinned").
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # --require-hashes: only the exact, reviewed artifacts listed in the lock are
 # accepted. --only-binary: never build from an sdist (no setup.py execution).
 COPY requirements.lock /opt/yeh/requirements.lock

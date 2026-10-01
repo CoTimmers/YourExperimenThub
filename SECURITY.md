@@ -52,7 +52,8 @@ the latest release will be supported.
   of each pinned release. The executor and the egress proxy use the Python
   standard library only; the API image keeps no package manager at run time.
 - Not pinned to exact content: the Alpine packages the API image installs
-  when it is built (ffmpeg, openssl), the engine binaries the locked Prisma
+  when it is built (ffmpeg, openssl), the Debian `libgomp1` of the sandbox
+  base image, the engine binaries the locked Prisma
   packages download, the runner's Node and Python (exact versions, not
   hashes), its apt packages (age, gVisor) and Trivy's vulnerability database
   (always the latest, on purpose).

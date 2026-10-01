@@ -424,7 +424,9 @@ Not pinned to exact content:
   (`apk add ffmpeg openssl` in `backend/Dockerfile`): Alpine removes a
   superseded version from its repository, so a version pin would break the
   build at the next security fix. An image built later than CI's scan can
-  contain newer versions of them than the scanned one;
+  contain newer versions of them than the scanned one; likewise the Debian
+  package the sandbox base installs (`libgomp1` in `sandbox/Dockerfile`, the
+  OpenMP runtime lightgbm/xgboost wheels need);
 - the engine binaries the locked Prisma packages download during `npm ci`
   (for their exact version);
 - on the runners: the apt packages (`age`; gVisor's `runsc` from its
