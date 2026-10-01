@@ -45,7 +45,7 @@ function FakeAuth({ children }: { children: ReactNode }) {
     login: vi.fn(),
     register: async (input: RegisterInput) => {
       registered(input)
-      const created: User = { id: 'participant-new', email: input.email, handle: 'participant_abc', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
+      const created: User = { id: 'participant-new', email: input.email, handle: 'participant_abc', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
       localStorage.setItem('yeh.activeAccountId', created.id)
       setProfile({ accountType: 'participant' })
       setUser(created)
@@ -180,9 +180,10 @@ describe('a recruitment link opened by someone without an account', () => {
     await act(async () => container!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     await settle()
 
-    // The contact consent goes to the server with the account (never to browser storage).
+    // The contact consent goes to the server with the account (never to browser storage),
+    // and the study language, for the email confirmation.
     expect(registered.mock.calls[0]![0]).toEqual({
-      accountType: 'participant', email: 'new@example.com', password: 'correct horse', privacyNoticeAcknowledged: true, contactAgain: true,
+      accountType: 'participant', email: 'new@example.com', password: 'correct horse', privacyNoticeAcknowledged: true, contactAgain: true, language: 'fr',
     })
     // Back on the study link: the join carries the recruitment id from the URL.
     expect(vi.mocked(endpoints.assignResearchExperimentParticipant).mock.calls[0]).toEqual(['exp-1', { externalId: 'PRO-7' }])

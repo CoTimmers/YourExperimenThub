@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { requireResearcher } from '../../lib/authz.js';
+import { requireConfirmedEmail, requireResearcher } from '../../lib/authz.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { invitationDeliveryConfigured, issueInvitations, listInvitations } from './invitations.js';
@@ -14,6 +14,7 @@ export default async function invitationRoutes(app: FastifyInstance) {
     { ...invitationSendLimit, preHandler: [app.authenticate], bodyLimit: 128 * 1024 },
     async (req) => {
       requireResearcher(req);
+      requireConfirmedEmail(req);
       const { id } = IdParam.parse(req.params);
       const body = SendInvitationsSchema.parse(req.body ?? {});
       const experiment = await prisma.researchExperiment.findFirst({

@@ -161,8 +161,20 @@ const EnvSchema = z.object({
   VIDEO_ENRICHMENT_INTERVAL_MS: z.coerce.number().int().min(60_000).max(86_400_000).default(15 * 60 * 1000),
   VIDEO_ENRICHMENT_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(25),
   PUBLIC_APP_URL: z.string().url().default('http://localhost:5173'),
+  // Email delivery (Resend): invitations, password reset and email
+  // confirmation links. Without a key, development and test servers print the
+  // account links on the API's standard output (marked dev-only) instead of
+  // sending them; a production server sends nothing — password reset and
+  // email confirmation are then unavailable (OPERATIONS.md "Email").
   RESEND_API_KEY: z.string().trim().default(''),
   EMAIL_FROM: z.string().trim().default('YourExperimentHub <studies@example.com>'),
+  // Researchers confirm their email address (a link sent at registration)
+  // before they create or publish studies, send invitations, upload videos or
+  // build Python environments: 403 EMAIL_NOT_VERIFIED until then. false: every
+  // researcher counts as confirmed — the operator's choice for a server
+  // without email delivery (README.md "Email confirmation"). Participants are
+  // never blocked.
+  EMAIL_VERIFICATION_REQUIRED: BoolEnv,
   // Research
   INVITATION_TTL_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   // Invitation emails one researcher may hand to the email provider per UTC
@@ -275,6 +287,7 @@ export const config = {
   VIDEO_UPLOADS_ENABLED: parsed.data.VIDEO_UPLOADS_ENABLED ?? false,
   ALLOW_PARTICIPANT_UPLOADS: parsed.data.ALLOW_PARTICIPANT_UPLOADS ?? false,
   ALLOW_INSECURE_EXECUTOR: parsed.data.ALLOW_INSECURE_EXECUTOR ?? false,
+  EMAIL_VERIFICATION_REQUIRED: parsed.data.EMAIL_VERIFICATION_REQUIRED ?? true,
   PRIVACY_OPERATOR_NAME: parsed.data.PRIVACY_OPERATOR_NAME ?? '',
   PRIVACY_CONTACT_EMAIL: parsed.data.PRIVACY_CONTACT_EMAIL ?? '',
   PRIVACY_POLICY_URL: parsed.data.PRIVACY_POLICY_URL ?? '',
@@ -362,9 +375,30 @@ export function logRetentionMismatch(
     + '(OPERATIONS.md "Logs").';
 }
 
+/**
+ * What a production server without email delivery cannot do, said loudly at
+ * startup (null when email delivery is configured, or outside production,
+ * where account links are printed instead).
+ */
+export function emailDeliveryWarning(
+  settings: Pick<typeof config, 'NODE_ENV' | 'RESEND_API_KEY' | 'EMAIL_VERIFICATION_REQUIRED'> = config,
+): string | null {
+  if (settings.NODE_ENV !== 'production' || settings.RESEND_API_KEY) return null;
+  const common = 'EMAIL DELIVERY IS NOT CONFIGURED (RESEND_API_KEY is empty): no password reset, no email confirmation '
+    + 'and no invitation email can be sent.';
+  return settings.EMAIL_VERIFICATION_REQUIRED
+    ? `${common} Researchers cannot confirm their email address, so they cannot create or publish studies, send `
+      + 'invitations, upload videos or build Python environments. Configure RESEND_API_KEY and EMAIL_FROM, or set '
+      + 'EMAIL_VERIFICATION_REQUIRED=false to let researchers work without a confirmed address; an operator can '
+      + 'also issue a link by hand: node dist/cli/account-links.js (OPERATIONS.md "Email").'
+    : `${common} EMAIL_VERIFICATION_REQUIRED=false: researchers work without a confirmed address (OPERATIONS.md "Email").`;
+}
+
 // The platform stores personal data (accounts, research participation): in
 // production the privacy notice must say who is responsible for it.
 if (isProd) {
+  const emailWarning = emailDeliveryWarning();
+  if (emailWarning) console.warn(`WARNING: ${emailWarning}`);
   const logMismatch = logRetentionMismatch();
   if (logMismatch) console.warn(logMismatch);
   const missing = missingPrivacyOperatorSettings();

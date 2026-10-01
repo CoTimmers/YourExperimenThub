@@ -254,6 +254,21 @@ production behaviour.
   the same cost (timing-safe); tight nginx-level `/auth` limits.
 - Refresh token only in an HttpOnly cookie, access token only in memory, CSRF
   header on cookie-authenticated routes (see Identity above).
+- Password reset and email confirmation (`auth/account-tokens.ts`,
+  `account-emails.ts`): 256-bit single-use tokens stored as SHA-256 (purpose,
+  expiry, `consumedAt`), carried in the link's URL fragment (never in a server
+  or proxy log, nor a Referer) and stripped from the address bar by the web
+  app; a newer link, a password change and account deletion end the older
+  ones. "Forgot password" answers `202` before the account lookup (no
+  enumeration by answer or timing); at most 3 links of a purpose per account
+  and hour (rows of the last hour, counted under the account's row lock). A
+  reset bumps `authVersion` and deletes the refresh tokens. Researchers need a
+  confirmed address (`emailVerifiedAt`, read with the per-request user lookup)
+  for the actions that publish or spend platform resources — creating and
+  publishing studies, invitations, uploads, environment builds — while
+  participants never do; `EMAIL_VERIFICATION_REQUIRED=false` lifts it for a
+  server without email. Without a provider, development prints the links
+  (`[dev-only]`, outside the structured log); production sends nothing.
 - Zod-validated bodies/params/queries; Prisma parameterized queries (the few
   raw SQL statements are parameterized). Input containing U+0000, which
   PostgreSQL text cannot store, is rejected with `400` before any query.
@@ -319,7 +334,8 @@ production behaviour.
   YouTube Data API key. A researcher's key is sent with the synthetic run or
   enrichment request that uses it, kept in memory for that work only, and never
   stored or logged; keyless enrichment falls back to public oEmbed fields.
-  Email delivery (Resend) is the only operator-provided integration.
+  Email delivery (Resend: invitations, password reset, email confirmation) is
+  the only operator-provided integration.
 - React escaping + no `dangerouslySetInnerHTML`; embedded players are built
   only from validated YouTube IDs on a fixed origin, direct streams only from
   `http(s)` URLs; media served with exact Content-Type. Security headers are
@@ -501,8 +517,9 @@ production behaviour.
   (a warm sandbox that died before its call) are retried, never blamed on the
   researcher.
 - **Retention:** daily job (in-process, idempotent, safe under N replicas)
-  deletes `VideoView` dedup rows older than 24 h, expired refresh tokens and
-  deletion-journal rows no backup can need any more;
+  deletes `VideoView` dedup rows older than 24 h, expired refresh tokens,
+  expired email links (`AccountToken`) and deletion-journal rows no backup
+  can need any more;
   an hourly sweep deletes upload spool files (`tmp/` in the media store) that
   nothing has written to for `UPLOAD_TMP_MAX_AGE_HOURS`; the account-deletion
   supervisor (boot + every 10 min) finishes deletions that a crash or a failed

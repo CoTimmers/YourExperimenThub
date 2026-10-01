@@ -267,3 +267,27 @@ describe('HTTPS and forwarded addresses', () => {
     }
   });
 });
+
+describe('email delivery and the email confirmation requirement', () => {
+  const production = { NODE_ENV: 'production', JWT_SECRET: STRONG_SECRET, DATA_KEY_SECRET: STRONG_DATA_KEY };
+
+  it('requires confirmed researcher addresses unless explicitly turned off', () => {
+    expect(bootedConfig(bootConfig({ EMAIL_VERIFICATION_REQUIRED: undefined })).EMAIL_VERIFICATION_REQUIRED).toBe(true);
+    expect(bootedConfig(bootConfig({ EMAIL_VERIFICATION_REQUIRED: '' })).EMAIL_VERIFICATION_REQUIRED).toBe(true);
+    expect(bootedConfig(bootConfig({ EMAIL_VERIFICATION_REQUIRED: 'false' })).EMAIL_VERIFICATION_REQUIRED).toBe(false);
+    expect(bootConfig({ EMAIL_VERIFICATION_REQUIRED: 'sometimes' }).status).toBe(1);
+  });
+
+  it('warns loudly in production without a provider, and says what the operator can choose', () => {
+    const required = bootConfig({ ...production, RESEND_API_KEY: undefined, EMAIL_VERIFICATION_REQUIRED: undefined });
+    expect(required.status).toBe(0);
+    expect(required.stderr).toContain('WARNING: EMAIL DELIVERY IS NOT CONFIGURED');
+    expect(required.stderr).toContain('EMAIL_VERIFICATION_REQUIRED=false');
+    const optOut = bootConfig({ ...production, RESEND_API_KEY: undefined, EMAIL_VERIFICATION_REQUIRED: 'false' });
+    expect(optOut.stderr).toContain('researchers work without a confirmed address');
+    const configured = bootConfig({ ...production, RESEND_API_KEY: 're_test_key' });
+    expect(configured.stderr).not.toContain('EMAIL DELIVERY IS NOT CONFIGURED');
+    // Development prints the links instead: no warning.
+    expect(bootConfig({ NODE_ENV: 'development', RESEND_API_KEY: undefined }).stderr).not.toContain('EMAIL DELIVERY');
+  });
+});

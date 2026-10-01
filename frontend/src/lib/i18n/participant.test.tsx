@@ -42,6 +42,8 @@ const SAMPLE_ARGUMENTS: Record<string, unknown[][]> = {
   views: [[1, '1'], [1200, '1.2K']],
   accountTypeMismatch: [[true], [false]],
   requirementSentence: [['give a rating']],
+  resetLinkSent: [['person@example.org']],
+  confirmationSent: [['person@example.org']],
 }
 
 function render(path: string, value: unknown): string[] {

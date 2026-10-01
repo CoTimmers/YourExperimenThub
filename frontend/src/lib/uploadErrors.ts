@@ -1,4 +1,5 @@
 import { ApiError } from '../api/client.ts'
+import { AUTH_ERROR_CODES } from './accountLinks.ts'
 import { UPLOADS_DISABLED_CODE } from './platformCapabilities.ts'
 
 /**
@@ -19,8 +20,8 @@ function limitFromMessage(message: string): number | null {
  * What went wrong with an upload, in words a researcher can act on: the size
  * limit (from the server's answer, or the client limit when a proxy refused
  * the body without our JSON error), the storage quota, full media storage,
- * an unsupported or mislabelled file, uploads disabled on this server, the
- * account type, the hourly limit.
+ * an unsupported or mislabelled file, uploads disabled on this server, an
+ * unconfirmed email address, the account type, the hourly limit.
  */
 export function uploadErrorMessage(err: unknown): string {
   if (!(err instanceof ApiError)) return 'Something went wrong during the upload. Please try again.'
@@ -39,6 +40,9 @@ export function uploadErrorMessage(err: unknown): string {
   }
   if (err.status === 403 && err.code === UPLOADS_DISABLED_CODE) {
     return 'Video uploads are disabled on this server. Videos already on the platform can still be watched and used in studies.'
+  }
+  if (err.status === 403 && err.code === AUTH_ERROR_CODES.emailNotVerified) {
+    return 'Confirm your email address before uploading: open the link we sent you, or send a new one from the banner or your account settings.'
   }
   if (err.status === 403) return 'Only researcher accounts can upload videos.'
   if (err.status === 429) return 'Upload limit reached (10 uploads per hour). Please wait a while and try again.'

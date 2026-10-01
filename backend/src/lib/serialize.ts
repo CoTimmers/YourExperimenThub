@@ -25,6 +25,10 @@ export function toOwnUser(u: User) {
     // it was chosen (researchers: false / null). Changed with PATCH /account.
     contactAgain: u.contactAgain,
     contactAgainUpdatedAt: u.contactAgainUpdatedAt,
+    // The owner opened an email confirmation (or password reset) link.
+    // Researchers need it for research actions unless the server does not
+    // require it (GET /capabilities `emailVerificationRequired`).
+    emailVerified: u.emailVerifiedAt !== null,
   };
 }
 

@@ -39,7 +39,7 @@ const YT2 = 'M7lc1UVf-VE'
 const PARTICIPANT_ID = 'p-0123456789abcdef0123'
 
 function user(accountType: 'participant' | 'researcher'): User {
-  return { id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000', accountType, createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
+  return { id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000', accountType, createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
 }
 
 function auth(current: User | null): AuthContextValue {

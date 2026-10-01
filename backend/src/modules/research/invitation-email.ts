@@ -1,3 +1,4 @@
+import { escapeHtml } from '../../lib/email.js';
 import type { ParticipantLanguage } from './schemas.js';
 
 /*
@@ -65,14 +66,6 @@ export const INVITATION_EMAIL_STRINGS: Readonly<Record<ParticipantLanguage, Invi
   },
 };
 
-export function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#039;');
-}
 
 /** Line and paragraph breaks and every other control character (C0, DEL, C1: NEL, VT, FF…). */
 const EMAIL_LINE_BREAKS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;

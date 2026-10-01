@@ -20,6 +20,7 @@ export const fr: PrivacyNoticeText = {
         'Votre compte : votre adresse e-mail, votre mot de passe (uniquement sous forme d’empreinte sécurisée et irréversible), votre type de compte et, pour les chercheurs, le nom et la description de chaîne qu’ils ont choisis. Les comptes participants reçoivent un nom généré, de sorte qu’aucun identifiant d’étude ne devient un nom public.',
         'Vos choix : si les équipes de recherche peuvent vous recontacter pour de futures études, le fait que vous avez lu cette politique, et la date de ces choix.',
         'Les sessions de connexion : quand chaque connexion a été ouverte et quand elle expire (au plus 30 jours). La clé de session elle-même n’est conservée que sous forme d’empreinte.',
+        'Les liens envoyés par e-mail : si et quand vous avez confirmé votre adresse e-mail et, pour chaque lien que la plateforme vous envoie pour confirmer votre adresse ou choisir un nouveau mot de passe, quand il a été envoyé, quand il expire (au plus 48 heures) et s’il a été utilisé. Le lien lui-même n’est conservé que sous forme d’empreinte.',
         'Votre participation aux études : pour chaque étude que vous rejoignez, un identifiant de participant propre à l’étude attribué par la plateforme, l’identifiant de recrutement que vous saisissez (par exemple votre identifiant Prolific), le groupe d’étude auquel vous avez été affecté(e), le moment où vous avez rejoint l’étude et accepté ses informations, ce que vous avez fait dans l’étude (vidéos affichées et regardées, durée de visionnage, notes, choix, commentaires écrits) et vos réponses aux dernières questions.',
         'Votre activité en dehors des études : commentaires, mentions « J’aime », abonnements, historique et, si vous publiez des vidéos, ces vidéos et leurs informations. Les études qui utilisent l’une de vos vidéos n’affichent son titre, sa description, ses mots-clés, sa miniature et le nom de votre chaîne que tant qu’elle est publique ou non répertoriée : la rendre privée ou la supprimer les retire de toutes les études.',
         'Les invitations : si une équipe de recherche vous invite par e-mail, votre adresse e-mail et l’état de l’invitation (envoyée, acceptée).',
@@ -51,7 +52,7 @@ export const fr: PrivacyNoticeText = {
       heading: 'Autres services',
       items: [
         'Les études peuvent afficher des vidéos, et leurs images d’aperçu, de YouTube ou d’autres sites choisis par l’équipe de recherche. Lorsqu’elles sont affichées, ce site reçoit votre adresse IP et des informations techniques de votre navigateur. Les vidéos YouTube sont intégrées dans leur mode de confidentialité renforcée.',
-        'Si l’exploitant a configuré l’envoi d’e-mails, les e-mails d’invitation sont envoyés par son prestataire d’e-mails.',
+        'Si l’exploitant a configuré l’envoi d’e-mails, les e-mails de la plateforme — invitations, liens de confirmation d’adresse et de réinitialisation du mot de passe — sont envoyés par son prestataire d’e-mails, qui reçoit votre adresse e-mail.',
       ],
     },
     {
@@ -66,7 +67,7 @@ export const fr: PrivacyNoticeText = {
       items: [
         'Données du compte : jusqu’à la suppression de votre compte.',
         'Données d’étude : tant que l’équipe de recherche conserve son étude. Lorsque vous supprimez votre compte, vous choisissez si vos données d’étude sont supprimées ou conservées sans lien avec votre compte ; les copies pseudonymisées que d’autres chercheurs ont déjà faites à partir d’un jeu de données partagé ne sont pas liées à votre compte et sont conservées.',
-        'Sessions de connexion : au plus 30 jours. Codes de comptage des vues : au plus 24 heures.',
+        'Sessions de connexion : au plus 30 jours. Liens envoyés par e-mail : supprimés au plus un jour après leur expiration. Codes de comptage des vues : au plus 24 heures.',
         'Sauvegardes : copies de la base de données et des vidéos publiées, conservées uniquement pour restaurer la plateforme après une panne, pendant au plus {backupDays} jours. Les données que vous supprimez, par exemple en supprimant votre compte, en disparaissent à leur expiration.',
         'Journaux du serveur : au plus {logDays} jours, puis supprimés automatiquement.',
       ],

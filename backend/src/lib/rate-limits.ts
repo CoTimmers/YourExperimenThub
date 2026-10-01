@@ -72,6 +72,16 @@ export const viewLimit = limit(30, '1 minute', ipKey);
 /** `/auth/*`: per IP — credentials endpoints have no trustworthy user yet. */
 export const authLimit = (max: number) => limit(max, '1 minute', ipKey);
 
+/**
+ * `POST /auth/password/forgot`: 10 per 15 minutes per IP (a lab behind one
+ * NAT shares it). Each account also receives at most 3 reset emails an hour
+ * whoever asks (modules/auth/account-tokens.ts).
+ */
+export const passwordForgotLimit = limit(10, '15 minutes', ipKey);
+
+/** `POST /auth/email/verification` (a new confirmation link): 5 per 15 minutes per user, besides the hourly cap per account. */
+export const verificationEmailLimit = limit(5, '15 minutes');
+
 /** `GET /account/export`: a whole personal-data export streams many tables — 5/hour/user. */
 export const accountExportLimit = limit(5, '1 hour');
 

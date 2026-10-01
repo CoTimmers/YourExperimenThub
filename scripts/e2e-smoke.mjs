@@ -8,6 +8,12 @@
 //   (from a 2nd user) -> view counting ({ counted }) -> search -> refresh
 //   (HttpOnly cookie + CSRF header) -> logout -> personal-data export and
 //   account deletion of the 2nd user (password re-check, counters follow).
+//   Account links: a researcher with an unconfirmed address is refused a
+//   research action (403 EMAIL_NOT_VERIFIED) until a one-time confirmation
+//   link is opened; forgot-password answers the same for any address; a
+//   password reset link ends every session of the 2nd user. The links come
+//   from the operator command in the API image (scripts/e2e-account-links.mjs:
+//   run from the stack's directory, or set E2E_ACCOUNT_LINKS_CMD).
 //
 // Video uploads are off unless the server sets VIDEO_UPLOADS_ENABLED=true.
 // On such a server the script checks that an upload is refused (403
@@ -38,6 +44,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { accountLink, linkToken } from './e2e-account-links.mjs';
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
@@ -154,7 +161,21 @@ async function registerUser(label, accountType = 'researcher') {
   assert(json?.accessToken && json?.user?.id, 'register: missing accessToken/user in response');
   assertNoRefreshTokenInBody(json, 'register');
   const cookie = sessionCookieFrom(setCookies, 'register');
-  return { ...user, id: json.user.id, token: json.accessToken, cookie };
+  return { ...user, id: json.user.id, token: json.accessToken, cookie, emailVerified: json.user.emailVerified };
+}
+
+/** Opens the account's one-time email confirmation link (issued by the operator command). */
+async function confirmEmail(user) {
+  const url = await accountLink('verify-email', user.email);
+  assert(url.pathname === '/verify-email' && /^[A-Za-z0-9_-]{43}$/.test(linkToken(url)), `unexpected confirmation link ${url.pathname}`);
+  const { res, json } = await authApi('POST', '/api/v1/auth/email/verify', { body: { token: linkToken(url) } });
+  expectStatus(res, json, 200, 'email confirmation');
+  const reused = await authApi('POST', '/api/v1/auth/email/verify', { body: { token: linkToken(url) } });
+  expectStatus(reused.res, reused.json, 400, 'the same confirmation link a second time');
+  assert(reused.json?.error?.code === 'INVALID_TOKEN', `a used link: expected INVALID_TOKEN, got ${reused.json?.error?.code}`);
+  const me = await api('GET', '/api/v1/auth/me', { token: user.token });
+  expectStatus(me.res, me.json, 200, 'me after the confirmation');
+  assert(me.json?.user?.emailVerified === true, 'me: emailVerified should be true after the confirmation');
 }
 
 // Prefer a locally ffmpeg-generated mp4; fall back to the embedded one.
@@ -188,10 +209,13 @@ async function main() {
   const uniq = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const title = `Smoke test video ${uniq}`;
 
-  const uploadsEnabled = await step('GET /capabilities says whether this server accepts video uploads', async () => {
+  const capabilities = await step('GET /capabilities says whether this server accepts video uploads and sends account emails', async () => {
     const { res, json } = await api('GET', '/api/v1/capabilities');
     expectStatus(res, json, 200, 'capabilities');
     assert(typeof json?.videoUploads === 'boolean', `capabilities: videoUploads must be a boolean, got ${JSON.stringify(json)}`);
+    for (const key of ['accountEmails', 'emailVerificationRequired']) {
+      assert(typeof json?.[key] === 'boolean', `capabilities: ${key} must be a boolean, got ${JSON.stringify(json)}`);
+    }
     const privacy = json?.privacy;
     assert(
       privacy && ['operatorName', 'contactEmail', 'policyUrl'].every((key) => typeof privacy[key] === 'string'),
@@ -203,8 +227,9 @@ async function main() {
         `EXPECT_VIDEO_UPLOADS=${EXPECT_VIDEO_UPLOADS} but the server reports videoUploads=${json.videoUploads} (VIDEO_UPLOADS_ENABLED on the api service)`,
       );
     }
-    return json.videoUploads;
+    return json;
   });
+  const uploadsEnabled = capabilities.videoUploads;
 
   await step('GET /auth/registration-options reports the researcher sign-up mode', async () => {
     const { res, json } = await api('GET', '/api/v1/auth/registration-options');
@@ -234,6 +259,20 @@ async function main() {
     alice.token = json.accessToken; // use the freshest token from here on
     alice.cookie = sessionCookieFrom(setCookies, 'login');
   });
+
+  // Researchers confirm their address before research actions (unless the
+  // operator set EMAIL_VERIFICATION_REQUIRED=false).
+  if (capabilities.emailVerificationRequired) {
+    await step('an unconfirmed researcher is refused a research action (403 EMAIL_NOT_VERIFIED)', async () => {
+      assert(alice.emailVerified === false, 'register: a new account should not be confirmed yet');
+      const { res, json } = await api('POST', '/api/v1/research/environments', { token: alice.token, body: {} });
+      expectStatus(res, json, 403, 'environment build before the confirmation');
+      assert(json?.error?.code === 'EMAIL_NOT_VERIFIED', `expected EMAIL_NOT_VERIFIED, got ${json?.error?.code}`);
+    });
+    await step('user 1 opens a one-time email confirmation link (single use)', () => confirmEmail(alice));
+  } else {
+    console.log(`${yellow('SKIP')}  email confirmation: this server does not require it (EMAIL_VERIFICATION_REQUIRED=false)`);
+  }
 
   // The ingress must let a study save through up to the API's own 32 MiB
   // limit (a 25 000-row import is ~11-24 MB), far above nginx's 8 MB default
@@ -407,6 +446,44 @@ async function main() {
       headers: SESSION_HEADERS,
     });
     expectStatus(again.res, again.json, 401, 'refresh after logout');
+  });
+
+  // --- Account links (API-CONTRACT.md "Auth") --------------------------------
+  await step('forgot-password answers the same for an unknown and an existing address', async () => {
+    const unknown = await authApi('POST', '/api/v1/auth/password/forgot', { body: { email: `smoke_nobody_${uniq}@example.com` } });
+    const known = await authApi('POST', '/api/v1/auth/password/forgot', { body: { email: bob.email } });
+    const expected = capabilities.accountEmails ? 202 : 503;
+    expectStatus(unknown.res, unknown.json, expected, 'forgot-password for an unknown address');
+    expectStatus(known.res, known.json, expected, 'forgot-password for an existing address');
+    assert(JSON.stringify(unknown.json) === JSON.stringify(known.json),
+      `forgot-password: different answers (${JSON.stringify(unknown.json)} / ${JSON.stringify(known.json)})`);
+    if (!capabilities.accountEmails) {
+      assert(known.json?.error?.code === 'EMAIL_DELIVERY_UNAVAILABLE', `expected EMAIL_DELIVERY_UNAVAILABLE, got ${known.json?.error?.code}`);
+    }
+  });
+
+  await step('a password reset link sets a new password and ends every session of user 2', async () => {
+    const url = await accountLink('reset-password', bob.email);
+    assert(url.pathname === '/reset-password', `unexpected reset link ${url.pathname}`);
+    const newPassword = 'reset-password-456!';
+    const weak = await authApi('POST', '/api/v1/auth/password/reset', { body: { token: linkToken(url), password: 'short' } });
+    expectStatus(weak.res, weak.json, 400, 'a reset with a too-short password');
+    const done = await authApi('POST', '/api/v1/auth/password/reset', { body: { token: linkToken(url), password: newPassword } });
+    expectStatus(done.res, done.json, 204, 'password reset');
+    const again = await authApi('POST', '/api/v1/auth/password/reset', { body: { token: linkToken(url), password: newPassword } });
+    expectStatus(again.res, again.json, 400, 'the same reset link a second time');
+    const me = await api('GET', '/api/v1/auth/me', { token: bob.token });
+    expectStatus(me.res, me.json, 401, 'the access token from before the reset');
+    const refresh = await authApi('POST', '/api/v1/auth/refresh', { cookie: bob.cookie.header, headers: SESSION_HEADERS });
+    expectStatus(refresh.res, refresh.json, 401, 'the session cookie from before the reset');
+    const old = await authApi('POST', '/api/v1/auth/login', { body: { email: bob.email, password: bob.password } });
+    expectStatus(old.res, old.json, 401, 'login with the old password');
+    const login = await authApi('POST', '/api/v1/auth/login', { body: { email: bob.email, password: newPassword } });
+    expectStatus(login.res, login.json, 200, 'login with the new password');
+    assert(login.json?.user?.emailVerified === true, 'a reset link proves the address: emailVerified should be true');
+    bob.password = newPassword;
+    bob.token = login.json.accessToken;
+    bob.cookie = sessionCookieFrom(login.setCookies, 'login after the reset');
   });
 
   // --- Personal data (API-CONTRACT.md "Account") ---------------------------

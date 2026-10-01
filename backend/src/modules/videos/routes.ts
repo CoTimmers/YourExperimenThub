@@ -8,6 +8,7 @@ import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
 import { dataKey } from '../../lib/data-keys.js';
 import { config } from '../../config.js';
+import { requireConfirmedEmail } from '../../lib/authz.js';
 import { AppError, badRequest, forbidden, notFound, payloadTooLarge, storageFull, uploadsDisabled } from '../../lib/errors.js';
 import {
   clampLimit,
@@ -527,6 +528,8 @@ export default async function videoRoutes(app: FastifyInstance) {
     if (req.user!.accountType !== 'researcher' && !config.ALLOW_PARTICIPANT_UPLOADS) {
       throw forbidden('Only researcher accounts can upload videos');
     }
+    // Hosting media needs a confirmed address (whoever uploads), before any byte is spooled.
+    requireConfirmedEmail(req);
     // The multipart body is at most MAX_UPLOAD_MB plus a little framing; a
     // declared Content-Length narrows the estimate for small files.
     const declaredLength = Number(req.headers['content-length']);

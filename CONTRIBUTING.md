@@ -307,7 +307,11 @@ node scripts/e2e-research-algorithm.mjs http://localhost:8080
 `e2e-smoke.mjs` targets `http://localhost:8080` and `e2e-research-algorithm.mjs`
 the API on `http://localhost:3001` by default; pass a URL argument or set
 `BASE_URL` to target another deployment. Both register researcher accounts, so
-they send `RESEARCHER_SIGNUP_CODE` when it is set.
+they send `RESEARCHER_SIGNUP_CODE` when it is set, and confirm their email
+address with a link printed by the operator command in the API image
+(`scripts/e2e-account-links.mjs`: `docker compose exec -T api node
+dist/cli/account-links.js` from this directory; against a development API set
+`E2E_ACCOUNT_LINKS_CMD="node --env-file=backend/.env --import ./backend/node_modules/tsx/dist/loader.mjs backend/src/cli/account-links.ts"`).
 
 Changes to volumes, to where media files live, or to columns that hold media
 keys also concern the backups: `scripts/backup-lib.sh` (`db_media_references`)
@@ -316,7 +320,8 @@ lists the columns that reference media files, and
 stack, see [OPERATIONS.md](OPERATIONS.md#testing-the-tools)) must still pass.
 
 Backend integration tests build the real app with `buildTestApp()` and create
-users with `createTestUser()` (`backend/test/helpers/`). They run on
+users with `createTestUser()` (`backend/test/helpers/`; their email address is
+confirmed unless `emailVerified: false`). They run on
 PostgreSQL, never on the development database: the vitest global setup
 (`backend/test/setup/global-db.ts`) uses `TEST_DATABASE_URL` when set (any
 PostgreSQL 13+ server and a role with `CREATEDB`; the URL's database is only

@@ -40,7 +40,7 @@ applies the same check as `GET /videos/:id`:
 ## Capabilities
 | Method | Path | Auth | Returns |
 |---|---|---|---|
-| GET | /capabilities | – | `{ videoUploads: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload (a direct visit explains it) but keeps "Your videos" (`/studio`); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR"), and `logRetentionDays`: the longest time server logs are kept (`PRIVACY_LOG_RETENTION_DAYS`, whole days 1–3650, or `null` when the operator states none; OPERATIONS.md "Logs") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured |
+| GET | /capabilities | – | `{ videoUploads: boolean, accountEmails: boolean, emailVerificationRequired: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `accountEmails`: password reset and email confirmation links can be sent (email delivery configured — `RESEND_API_KEY` — or a development/test server, which prints them; [Auth](#password-reset-and-email-confirmation)); `false` hides "Forgot your password?". `emailVerificationRequired`: researchers must confirm their address before research actions (`EMAIL_VERIFICATION_REQUIRED`, default `true`). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload (a direct visit explains it) but keeps "Your videos" (`/studio`); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR"), and `logRetentionDays`: the longest time server logs are kept (`PRIVACY_LOG_RETENTION_DAYS`, whole days 1–3650, or `null` when the operator states none; OPERATIONS.md "Logs") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured |
 
 Researcher-only integrations are `GET /research/capabilities` (below). The web
 app reads both field by field (frontend `lib/platformCapabilities.ts` and
@@ -51,12 +51,16 @@ answers).
 | Method | Path | Auth | Body | Returns |
 |---|---|---|---|---|
 | GET | /auth/registration-options | – | – | `{ researcherSignup: "open" \| "code" \| "closed" }` |
-| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, contactAgain? }` — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie |
+| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, contactAgain?, language? }` (`language` ∈ `en \| fr \| nl \| de`, default `en`: the study link's language, for the confirmation email) — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie; an email confirmation link is sent ([below](#password-reset-and-email-confirmation)) |
 | POST | /auth/login | – | `{ email, password }` | `{ user, accessToken }` + session cookie |
 | POST | /auth/refresh | cookie + `X-YEH-Session: 1` | – | `{ user, accessToken }` + rotated session cookie |
 | POST | /auth/logout | cookie + `X-YEH-Session: 1` | – | `204`, deletes the presented refresh token and clears the cookie (idempotent; no Bearer needed) |
 | PATCH | /auth/password | ✓ | `{ currentPassword, newPassword }` | `{ user, accessToken }` + new session cookie; every other session is ended. A wrong `currentPassword` is `401`; wrong passwords count toward the account's re-authentication lock ([Account](#account)): `429 RATE_LIMITED` while locked |
 | GET | /auth/me | ✓ | – | `{ user }` |
+| POST | /auth/password/forgot | – | `{ email, language? }` | `202 { status: "accepted" }` whether or not an account has this address; `503 EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email. 10 per 15 min per IP |
+| POST | /auth/password/reset | – | `{ token, password }` (password: 8–128 characters, as at registration) | `204`; `400 INVALID_TOKEN` |
+| POST | /auth/email/verify | – | `{ token }` | `{ emailVerified: true }`; `400 INVALID_TOKEN` |
+| POST | /auth/email/verification | ✓ | `{ language? }` | `202 { status: "sent" }` — a new confirmation link for the signed-in account; `409 CONFLICT` already confirmed; `429 RATE_LIMITED` (+ `retry-after`) past 3 links an hour; `503 EMAIL_DELIVERY_UNAVAILABLE`. 5 per 15 min per account |
 
 Session cookie: `yeh_refresh=<opaque>; HttpOnly; SameSite=Strict;
 Path=/api/v1/auth; Max-Age=REFRESH_TOKEN_TTL_DAYS·86400`, plus `Secure` when
@@ -89,7 +93,7 @@ registration carrying `handle`, `displayName` or `researcherSignupCode` is
 Researcher handles are 3–30 characters `[a-z0-9_]` (lower-cased) and may not
 start with `participant_` (`400 VALIDATION`).
 
-`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt, contactAgain, contactAgainUpdatedAt }`.
+`user` (own): `{ id, email, handle, displayName, description, avatarColor, accountType, createdAt, contactAgain, contactAgainUpdatedAt, emailVerified }`.
 Public shapes never include `email`.
 
 Registration consents: `privacyNoticeAcknowledged` is the form's required
@@ -111,6 +115,59 @@ deleted stays taken until its purge has finished (usually before `DELETE
 for any existing account — nothing reveals that a deletion is pending. Unknown-email and wrong-password
 logins take the same bcrypt time.
 
+### Password reset and email confirmation
+One-time links sent by email: `${PUBLIC_APP_URL}/reset-password[?lang=xx]#<token>`
+(valid 1 hour) and `${PUBLIC_APP_URL}/verify-email[?lang=xx]#<token>` (valid 48
+hours). The token — 256 random bits, base64url (43 characters) — travels in
+the URL fragment, which browsers never send to a server (no server or proxy
+log, no `Referer`); the web app reads it and removes it from the address bar.
+Only its SHA-256 is stored (`AccountToken`: purpose, expiry, `consumedAt`). A
+link works once, until it expires, and only while it is the newest of its
+purpose: asking for another one, using it and — for a reset — a password
+change (`PATCH /auth/password`) end it; deleting the account deletes the
+links. An unknown, used, replaced or expired link is `400 INVALID_TOKEN`
+(one answer for all). Each account receives at most 3 links of a purpose per
+hour, whoever asks (a stranger cannot flood someone's inbox with any number
+of IP addresses); the rows of the last hour count, and the daily retention
+job deletes expired rows.
+
+- **Forgot password**: `POST /auth/password/forgot` answers `202 { status:
+  "accepted" }` immediately, for any well-formed address; the account lookup,
+  the link and the email happen after the answer, so neither the answer nor
+  its timing says whether an account exists. Nothing is sent to an unknown
+  address, an account being deleted, or an account past its hourly cap.
+- **Reset**: `POST /auth/password/reset` sets the new password (registration's
+  rules), bumps `authVersion` and deletes every refresh token (every session
+  and private-media URL ends), clears the re-authentication lock
+  ([Account](#account)), consumes the link, and marks the address confirmed
+  if it was not (the link reached its inbox). The person then signs in.
+- **Email confirmation**: registration sends a link (in `language`); `POST
+  /auth/email/verify` needs no session (the link may be opened on another
+  device) and sets `emailVerifiedAt` — `user.emailVerified` from then on.
+  `POST /auth/email/verification` sends a new one to the signed-in account.
+- **What needs a confirmed address**: for researchers (and anyone uploading),
+  creating a study (`PUT …/database` of a new id, including a copy of a shared
+  dataset), publishing one (`PATCH` to `published`), sending invitations,
+  uploading a video and building or rebuilding a Python environment answer
+  `403 EMAIL_NOT_VERIFIED` until then. Editing, archiving, exporting and
+  deleting never need it. **Participants are never blocked**: joining and
+  taking part in a study never need a confirmed address (recruitment links
+  keep working); confirmation is offered to them (the link at registration,
+  a new one in the account settings) and nothing else depends on it.
+  `EMAIL_VERIFICATION_REQUIRED=false` (the operator's choice for a server
+  without email delivery) lifts the requirement: every researcher then counts
+  as confirmed.
+- **Delivery**: through the email provider (`RESEND_API_KEY`; fixed subject
+  per language, plain text and HTML, en/fr/nl/de: the page's `?lang=`, else
+  English). Without a provider, a development or test server prints each link
+  on the API's standard output, marked `[dev-only]`; a production server
+  sends nothing and answers `503 EMAIL_DELIVERY_UNAVAILABLE` to `forgot` and
+  `verification` (registration still works, without a link), and warns at
+  startup. No link or token ever appears in the API's log. An operator can
+  issue a link by hand — printed, not emailed — with `node
+  dist/cli/account-links.js verify-email|reset-password <email> [--language
+  xx]` in the API image (OPERATIONS.md "Email").
+
 ## Account
 The signed-in account's own data (frontend `lib/accountContract.ts` mirrors
 the constants, drift-tested).
@@ -123,14 +180,15 @@ the constants, drift-tested).
 | DELETE | /account | ✓ | `{ password, choice? }` (strict; `choice` ∈ `withdraw \| anonymize`, required for a participant account — `400 VALIDATION` without it — and refused for a researcher account) → `204` (deleted within about 10 seconds) or `202 { status: "pending" }` (the account is locked out and the rest is removed in the background: a large researcher account, or a purge that failed part-way; see below). The refresh cookie is cleared either way. Wrong password: `403 INVALID_PASSWORD`, nothing changes. 5/min per account, and nginx bounds it per IP like the credential endpoints. Re-authentication lock: wrong passwords of `DELETE /account` and `PATCH /auth/password` are counted per account; after 5 in a row each further one locks both for 1, 2, 4… minutes (at most an hour) — `429 RATE_LIMITED` with `retry-after`, the password not even checked; a correct password resets the count |
 
 **Export** (`{ format: "yourexperimenthub-personal-data", version: 1,
-exportedAt, account, consents, sessions, videos, comments, commentLikes,
+exportedAt, account, consents, sessions, emailLinks, videos, comments, commentLikes,
 videoReactions, subscriptions, watchHistory, viewDeduplication, research,
 complete: true }`): `account` = the own
-shape plus `subscriberCount` and `storageUsedBytes` (a decimal string);
+shape (with `emailVerifiedAt` instead of `emailVerified`) plus `subscriberCount` and `storageUsedBytes` (a decimal string);
 `consents` = `{ contactAgain, contactAgainUpdatedAt,
 privacyNoticeAcknowledgedAt }`; `sessions` = `[{ createdAt, expiresAt,
 replacedAt }]` (never a token or its hash; the password hash never appears
-either); `videos` = the account's uploads (metadata, not the files); comments,
+either); `emailLinks` = `[{ purpose, sentAt, expiresAt, usedOrReplacedAt }]`
+(password reset and email confirmation links, without the token or its hash); `videos` = the account's uploads (metadata, not the files); comments,
 comment likes, reactions (`{ videoId, type, createdAt }`), subscriptions
 (`{ channelId, channelHandle, createdAt }`) and watch history (`{ videoId,
 watchedAt }`) of the account; `viewDeduplication` = the view-counting keys
@@ -154,8 +212,9 @@ holds the study's data (not duplicated here). No other person's email,
 comment or answer is included.
 
 **Deletion.** The request re-checks the password, then flags the account:
-from that commit it cannot sign in, every refresh token is deleted and every
-access token is stale (`authVersion`). The data is then removed step by step,
+from that commit it cannot sign in, every refresh token and emailed link
+(password reset, email confirmation) is deleted and every access token is
+stale (`authVersion`). The data is then removed step by step,
 each step in bounded batches or one bounded transaction per study or video,
 each one deleting only what is still there. The request waits for the purge
 about 10 seconds: past that it answers `202` and the purge goes on in the
@@ -259,7 +318,7 @@ cards still carry the public author/channel shape.)
 | GET | /videos/mine | ✓ | studio shape, all visibilities, `latest` cursor |
 | GET | /videos/:id | opt | `{ video }` full shape; visibility enforced |
 | GET | /videos/:id/related | opt | public related videos ranked by the Python recommender when configured; fallback is exact tag overlap + same channel, max 20 |
-| POST | /videos | ✓ researcher | multipart: `file` + text fields `title, description?, tags?, visibility?` (tags = one comma-separated string, ≤ 10 tags, each ≤ 30 chars). Only on a server with uploads enabled (`VIDEO_UPLOADS_ENABLED=true`, [Capabilities](#capabilities)): otherwise `403 UPLOADS_DISABLED` "Video uploads are disabled on this server", for every caller, before authentication and before any byte of the body is read. Researcher accounts only: a participant account gets `403 FORBIDDEN` "Only researcher accounts can upload videos" before the body is read, unless the server sets `ALLOW_PARTICIPANT_UPLOADS=true`. Accepts real MP4 (`ftyp` brands on an allowlist — HEIC/3GP/QuickTime are rejected) and WebM (EBML DocType `webm` — other Matroska is rejected). Returns `201 { video }` (full shape — metadata probe runs inline; on ffmpeg failure `durationSec: 0`, `thumbnailUrl: null`). Over `MAX_UPLOAD_MB` → `413 PAYLOAD_TOO_LARGE`; per-user storage quota (`USER_QUOTA_MB`) → `413 QUOTA_EXCEEDED`; platform-wide media cap (`MEDIA_TOTAL_MAX_GB`, all users together) reached, or less than `MEDIA_MIN_FREE_GB` free on the media volume after the upload → `507 STORAGE_FULL` "Media storage is full; uploads are temporarily disabled" (checked before the body is streamed when already evident, and again atomically once the size is known) |
+| POST | /videos | ✓ researcher | multipart: `file` + text fields `title, description?, tags?, visibility?` (tags = one comma-separated string, ≤ 10 tags, each ≤ 30 chars). Only on a server with uploads enabled (`VIDEO_UPLOADS_ENABLED=true`, [Capabilities](#capabilities)): otherwise `403 UPLOADS_DISABLED` "Video uploads are disabled on this server", for every caller, before authentication and before any byte of the body is read. Researcher accounts only: a participant account gets `403 FORBIDDEN` "Only researcher accounts can upload videos" before the body is read, unless the server sets `ALLOW_PARTICIPANT_UPLOADS=true`. The uploader's email address must be confirmed (`403 EMAIL_NOT_VERIFIED` before the body is read; [Auth](#password-reset-and-email-confirmation)). Accepts real MP4 (`ftyp` brands on an allowlist — HEIC/3GP/QuickTime are rejected) and WebM (EBML DocType `webm` — other Matroska is rejected). Returns `201 { video }` (full shape — metadata probe runs inline; on ffmpeg failure `durationSec: 0`, `thumbnailUrl: null`). Over `MAX_UPLOAD_MB` → `413 PAYLOAD_TOO_LARGE`; per-user storage quota (`USER_QUOTA_MB`) → `413 QUOTA_EXCEEDED`; platform-wide media cap (`MEDIA_TOTAL_MAX_GB`, all users together) reached, or less than `MEDIA_MIN_FREE_GB` free on the media volume after the upload → `507 STORAGE_FULL` "Media storage is full; uploads are temporarily disabled" (checked before the body is streamed when already evident, and again atomically once the size is known) |
 | PATCH | /videos/:id | ✓ owner | body: any of `title, description, tags, visibility`; returns updated `{ video }` |
 | DELETE | /videos/:id | ✓ owner | `204`; deletes media through the storage adapter |
 | POST | /videos/:id/view | opt | `200 { counted: boolean }` — `counted` is true when this call counted a new view, false when the viewer's view was already counted in the current 6 h window (clients reconcile an optimistic increment with it). Counts a view deduped per viewer per 6 h (viewer key = userId, else server-derived hash of IP+UA — best-effort for anon). When authenticated, **always** upserts the watch-history row (`watchedAt = now`) — this is the single history write path. Counted views are buffered by the API replica and added to `viewCount` in batches every `VIEW_FLUSH_INTERVAL_MS` (default 5 s) and on graceful shutdown, so `viewCount` in any response may lag by that much (a crashed replica loses at most that interval's increments) |
@@ -326,12 +385,12 @@ owner routes (existence is not revealed).
 | GET | /research/capabilities | researcher | `{ emailDelivery, pythonProjects, environments: { maxEnvironments, maxTotalBytes, maxEnvironmentBytes, dailyComputeSeconds }, platformVideos }` — `platformVideos`: there is a platform video the caller can build a study on (a public video, or one of the caller's own unlisted uploads; private videos never play in studies) — the builder offers "Videos on this platform" when it is true or uploads are enabled; `emailDelivery`: invitation email delivery configured; `pythonProjects`: the sandbox executor is configured and ready and — in production — its runtime proved kernel isolation (`insecureRuntime: false`) unless the operator set `ALLOW_INSECURE_EXECUTOR=true`; while it is false for that reason, project validation and environment builds answer `400 VALIDATION` and project arms fall back (reason `unavailable`) (there are no platform OpenRouter/YouTube keys) |
 | POST | /research/python-filters/validate | researcher | `{ stage: "pre" \| "algorithm" \| "post", source, samples[] }` → `{ valid, error?, results? }`; expects `pre_filter`, `score_candidate` or `post_filter` respectively; the recommender unreachable or answering malformed results → `503 PYTHON_RECOMMENDER_UNAVAILABLE` |
 | GET | /research/experiments/mine | researcher | `?limit&cursor` → `{ items: draftSummary[], nextCursor }`. A *draft summary* is the draft without the raw import fields `videoIds`, `interactions`, `metadata`, `userIds` (they can reach ~5 MB per experiment); it includes `researcherId` and `syncVersion`. The complete draft is `GET …/database` |
-| PUT | /research/experiments/:id/database | owner | `{ experiment, database }` → `{ syncVersion, status, createdAt, updatedAt, warnings }` — see [Saving a study](#saving-a-study) for the exact body (strict: any unknown or server-owned field is `400 VALIDATION`). Creates or replaces the definition and the researcher-imported tables; the arm and questionnaire rows are derived by the server. A save never changes the status of an existing experiment: `experiment.status` is required when the save creates it (`draft` or `published`; missing or `archived` → `400 VALIDATION`) and refused on a save of an existing one (`400 VALIDATION` "experiment.status: A save keeps the status of an existing experiment; change it with PATCH") — publishing, unpublishing and archiving are PATCH only, and `status` in the answer is the stored one. `experiment.syncVersion` must equal the stored value (0 for a new experiment): mismatch `409 CONFLICT`, code used by another experiment `409 CODE_TAKEN`, a structural change after data collection started or any save while a synthetic run is queued/running `409 EXPERIMENT_LOCKED` (see [Structural lock](#structural-lock)). Body ≤ 32 MiB (`413 PAYLOAD_TOO_LARGE` beyond; `503 SAVE_BUSY` + `retry-after` when too many large saves are parsed at once); authentication is checked before the body is read. Custom Python (filters, a function-mode arm) is validated by the recommender first: `400 VALIDATION` when invalid, `503 PYTHON_RECOMMENDER_UNAVAILABLE` when the recommender cannot be reached. `warnings[]` (`{ code, message }`, non-blocking): `GUESSABLE_PARTICIPANT_IDS` (see [Participant identity](#participant-identity)). Emails removed from `participantEmails` lose their invitation in the same save |
+| PUT | /research/experiments/:id/database | owner | `{ experiment, database }` → `{ syncVersion, status, createdAt, updatedAt, warnings }` — see [Saving a study](#saving-a-study) for the exact body (strict: any unknown or server-owned field is `400 VALIDATION`). Creates or replaces the definition and the researcher-imported tables; the arm and questionnaire rows are derived by the server. Creating an experiment needs a confirmed email address (`403 EMAIL_NOT_VERIFIED`; saving an existing one does not). A save never changes the status of an existing experiment: `experiment.status` is required when the save creates it (`draft` or `published`; missing or `archived` → `400 VALIDATION`) and refused on a save of an existing one (`400 VALIDATION` "experiment.status: A save keeps the status of an existing experiment; change it with PATCH") — publishing, unpublishing and archiving are PATCH only, and `status` in the answer is the stored one. `experiment.syncVersion` must equal the stored value (0 for a new experiment): mismatch `409 CONFLICT`, code used by another experiment `409 CODE_TAKEN`, a structural change after data collection started or any save while a synthetic run is queued/running `409 EXPERIMENT_LOCKED` (see [Structural lock](#structural-lock)). Body ≤ 32 MiB (`413 PAYLOAD_TOO_LARGE` beyond; `503 SAVE_BUSY` + `retry-after` when too many large saves are parsed at once); authentication is checked before the body is read. Custom Python (filters, a function-mode arm) is validated by the recommender first: `400 VALIDATION` when invalid, `503 PYTHON_RECOMMENDER_UNAVAILABLE` when the recommender cannot be reached. `warnings[]` (`{ code, message }`, non-blocking): `GUESSABLE_PARTICIPANT_IDS` (see [Participant identity](#participant-identity)). Emails removed from `participantEmails` lose their invitation in the same save |
 | GET | /research/experiments/:id/database | owner | Study summary `{ experiment, database: { experiment, videos, algorithms, feedbackQuestions }, counts: { videos, users, interactions, questionnaireResponses, syntheticLlmCalls, rankingEvents }, unavailableVideos: [{ videoId, participants, lastReportedAt }] }`: `experiment` is the complete draft (raw imports included), `videos` omit `metadataJson`. `unavailableVideos` lists the videos participants reported they could not play (`video_unavailable` events; each is [skipped](#completion) for that participant), most reported first, at most 200. Result tables are read with the tables endpoint or exported |
 | GET | /research/experiments/:id/tables/:table | owner | `?limit=1–500 (100)&cursor=` → `{ items, nextCursor, total }` for `table` ∈ `videos \| users \| interactions \| questionnaireResponses \| syntheticLlmCalls \| rankingEvents \| algorithms \| feedbackQuestions` (unknown table `400 VALIDATION`). A page holds at most `limit` rows **and** about 8 MiB of rows (at least one): pages of large rows — LLM calls keep prompts and answers of up to 200 000 characters each — are shorter than `limit`; follow `nextCursor` until it is `null`. Cursors (≤ 8 000 characters) are sealed and bound to the read they came from: the experiment (and its incarnation: an id deleted and created again does not match), the scope (the owner's tables or the [shared dataset](#published-algorithms-and-shared-datasets)), the table and the `source` filter — any other cursor is `400 VALIDATION` "Invalid cursor". Rows are the [table row shapes](#table-rows); keyset order: videos `(position, videoId)`, users `participantId`, interactions `interactionId`, questionnaire responses `(participantId, questionId)`, LLM calls `(createdAt, callId)`, ranking events newest first `(createdAt, id)`, algorithms `algorithmId`, questions `(position, questionId)`. `total` is the table's row count. `?source=imported\|runtime\|synthetic` (interactions only; any other table or value `400 VALIDATION`) reads the interactions of that source, newest first `(createdAt, interactionId)` descending — the order of the `(experimentId, source, createdAt DESC, interactionId DESC)` index; its cursors resume only that filtered view (another view's cursor `400`) and `total` counts the filtered rows |
 | GET | /research/experiments/:id/ranking-summary | owner | `{ total, firstAt, lastAt, groups: [{ algorithmId, source, outcome, reason, count, withWarnings, latencyMsTotal }], topWarnings: [{ message, count }] }` — every [ranking event](#ranking-events) of the experiment aggregated server-side (no row limit): one group per (arm, `source`, `outcome`, `reason`) with its event count, the events whose `warnings` list is not empty and the sum of `latencyMs` (average = `latencyMsTotal / count`), groups sorted by those four keys (code-point order); `firstAt`/`lastAt` the oldest/newest `createdAt` (ISO, `null` without events); `topWarnings` the five most frequent trimmed non-blank warning texts (occurrences over all events, most frequent first, ties by text). Rate limit as the tables endpoint |
 | GET | /research/experiments/:id/export | owner | `?format=csv\|json&table=<table>` → streamed attachment (`content-disposition: attachment; filename="<CODE>-<table>.<ext>"`, `cache-control: no-store`), read in keyset batches of at most 1 000 rows and about 8 MiB (at least one row) and written in chunks of about 1 MiB, so memory stays bounded whatever the rows hold. `format=json` + `table` → JSON array of rows; `format=json` without `table` → the whole study `{ experiment: <complete draft>, tables: { videos, users, interactions, questionnaireResponses, syntheticLlmCalls, rankingEvents, algorithms, feedbackQuestions } }`; `format=csv` requires `table` (`400` otherwise). `&source=imported\|runtime\|synthetic` (with `table=interactions` only, `400` otherwise) exports the interactions of that source in the filtered order of the tables endpoint (`filename="<CODE>-interactions-<source>.<ext>"`). CSV: UTF-8 BOM, header line, CRLF line ends, RFC 4180 quoting (cells with `,` `"` CR or LF are quoted, `"` doubled), cells starting with `=` `+` `-` `@` TAB or CR are prefixed with `'` (spreadsheet formula injection) |
-| PATCH | /research/experiments/:id | owner | `{ status?, shareData?, shareAlgorithm? }` (any other field → `400`) → `{ experiment: draftSummary }` (bumps `syncVersion`; raw import fields left out like `mine`). The only way to change the sharing flags (a save keeps them): `shareData` requires the resulting status to be `published` (`400` otherwise); `shareAlgorithm` also sets `shared` on the built-in and researcher arm rows. **Publishing applies the draft's sharing choice**: a PATCH that makes a non-published study `published` without `shareData` sets `shareData` to the stored `shareDataOnPublish` (saved with the draft) in the same update, whichever client publishes; an explicit `shareData` wins. An explicit `shareData` on a study that stays published also becomes its `shareDataOnPublish` (the researcher's current choice); leaving `published` (unpublish, archive — which must withdraw a shared dataset with `shareData: false`) keeps the choice for the next publication. These rules and `shareData ⇒ published` are checked on the locked row, so concurrent PATCHes (archive + share) cannot both pass |
+| PATCH | /research/experiments/:id | owner | `{ status?, shareData?, shareAlgorithm? }` (any other field → `400`) → `{ experiment: draftSummary }` (bumps `syncVersion`; raw import fields left out like `mine`). Publishing a study that is not published needs a confirmed email address (`403 EMAIL_NOT_VERIFIED`). The only way to change the sharing flags (a save keeps them): `shareData` requires the resulting status to be `published` (`400` otherwise); `shareAlgorithm` also sets `shared` on the built-in and researcher arm rows. **Publishing applies the draft's sharing choice**: a PATCH that makes a non-published study `published` without `shareData` sets `shareData` to the stored `shareDataOnPublish` (saved with the draft) in the same update, whichever client publishes; an explicit `shareData` wins. An explicit `shareData` on a study that stays published also becomes its `shareDataOnPublish` (the researcher's current choice); leaving `published` (unpublish, archive — which must withdraw a shared dataset with `shareData: false`) keeps the choice for the next publication. These rules and `shareData ⇒ published` are checked on the locked row, so concurrent PATCHes (archive + share) cannot both pass |
 | DELETE | /research/experiments/:id | owner | `204` |
 | POST | /research/experiments/:id/videos/enrich | owner | `{ force? = false, limit? 1–25 (25), youtubeApiKey? }` (any other field → `400`) → `{ summary: { scanned, enriched, partial, skipped, failed, remaining }, videos: [videoRow] }` where `videos` are the full rows (≤ 200) this call enriched plus rows another claimant finished while it waited. One bounded batch per request; `force: true` first re-marks every video for enrichment. When another claimant (the batch started by a save, the worker, another replica) holds the videos, the call waits for it (≤ 20 s) and `remaining` counts every video not enriched yet, including those in flight. Clients loop with `force: false` until `remaining === 0` or a batch makes no progress. Without the researcher's `youtubeApiKey` only public oEmbed fields are resolved |
 
@@ -628,7 +687,7 @@ projects are not enabled on this server".
 |---|---|---|---|
 | GET | /research/environment-bases | researcher | `{ items: [{ id, python, packages: [{ name, version }] }] }` (the shared read-only base, currently `scientific-cpu-1`: Python 3.12 + numpy, scipy, pandas, scikit-learn, CPU only) |
 | GET | /research/environments | researcher | `{ items: [Environment], usage: { environments, totalBytes, computeSecondsToday } }` |
-| POST | /research/environments | researcher | `{ name (1–80), baseId, requirements }` → `202 { environment, warnings[] }`. Requirements: ≤ 40 lines, ≤ 4 000 characters, one `name==version` (or `name[extra]==version`) per line; no options, URLs, paths, markers or hashes; GPU packages refused; base packages may only be pinned at their base version. `400 VALIDATION` names the offending line; `409 ENVIRONMENT_QUOTA_EXCEEDED`; `409 COMPUTE_QUOTA_EXCEEDED`; `503 EXECUTOR_BUSY` / `RUNTIME_UNVERIFIED` (both with the executor's `retry-after`) / `EXECUTOR_UNAVAILABLE`; `507 ENV_STORAGE_FULL`. Identical requirements reuse the same content-addressed image at no cost |
+| POST | /research/environments | researcher | `{ name (1–80), baseId, requirements }` → `202 { environment, warnings[] }`. Needs a confirmed email address (`403 EMAIL_NOT_VERIFIED`, as the rebuild). Requirements: ≤ 40 lines, ≤ 4 000 characters, one `name==version` (or `name[extra]==version`) per line; no options, URLs, paths, markers or hashes; GPU packages refused; base packages may only be pinned at their base version. `400 VALIDATION` names the offending line; `409 ENVIRONMENT_QUOTA_EXCEEDED`; `409 COMPUTE_QUOTA_EXCEEDED`; `503 EXECUTOR_BUSY` / `RUNTIME_UNVERIFIED` (both with the executor's `retry-after`) / `EXECUTOR_UNAVAILABLE`; `507 ENV_STORAGE_FULL`. Identical requirements reuse the same content-addressed image at no cost |
 | GET | /research/environments/:id | owner | `{ environment, log }` (build log ≤ 64 KB; a build lost by an executor restart becomes `failed` "Build interrupted; start it again") |
 | POST | /research/environments/:id/rebuild | owner | `202 { environment, warnings[] }`; only for `failed` environments (`409 CONFLICT` otherwise) |
 | DELETE | /research/environments/:id | owner | `204`; `409 ENVIRONMENT_IN_USE` while **any** experiment references it, archived ones included (experiments are never silently switched to the base image; a save referencing an environment deleted meanwhile is `400 VALIDATION`) |
@@ -843,7 +902,7 @@ another participant's id.
 ### Invitations
 | Method | Path | Auth | Body → Returns / notes |
 |---|---|---|---|
-| POST | /research/experiments/:id/invitations/send | owner | `{ resendPending? = false }` (any other field → `400`; links always use `PUBLIC_APP_URL`) → `{ deliveryConfigured, invitations: [{ email, status, inviteUrl?, error? }] }`. Answers without calling the email provider; delivery runs in the background. `409 INVITATION_QUOTA_EXCEEDED` when the emails this send would deliver exceed the researcher's daily cap (nothing is issued then) |
+| POST | /research/experiments/:id/invitations/send | owner | `{ resendPending? = false }` (any other field → `400`; links always use `PUBLIC_APP_URL`; needs a confirmed email address: `403 EMAIL_NOT_VERIFIED`) → `{ deliveryConfigured, invitations: [{ email, status, inviteUrl?, error? }] }`. Answers without calling the email provider; delivery runs in the background. `409 INVITATION_QUOTA_EXCEEDED` when the emails this send would deliver exceed the researcher's daily cap (nothing is issued then) |
 | GET | /research/experiments/:id/invitations | owner | `{ deliveryConfigured, invitations: [{ email, status, error, sentAt, acceptedAt, expiresAt }] }` (`error` a string, `""` when none; `sentAt`/`acceptedAt` ISO or `null`; `expiresAt` always an ISO string) — no tokens, no links |
 | POST | /research/invitations/accept | participant | `{ token }` → `{ experimentId, participantId, code, studyName, participantLanguage }` (`participantLanguage`: the study's, so the invitation and study pages speak it). Unknown (including an email removed from the study's list: its invitation is deleted), expired or unpublished → `404`; signed in with another email → `403` |
 
@@ -1132,8 +1191,10 @@ client stops reading Python responses after 2 MiB.
   `/auth/*` and the expensive research routes are additionally bounded
   globally at nginx (`limit_req`, `429`).
   - reads (default): 300/min · `/media/*`: 1200/min in its own bucket
-  - `/auth/register`, `/auth/login`, `/auth/password`: 10/min/IP · `/auth/refresh`: 300/min/IP
-  - nginx (global, per client IP): register/login/password 10/min (burst 5) ·
+  - `/auth/register`, `/auth/login`, `/auth/password`, `/auth/password/reset`: 10/min/IP · `/auth/email/verify`: 30/min/IP ·
+    `/auth/password/forgot`: 10 per 15 min per IP · `/auth/email/verification`: 5 per 15 min per account (and at most
+    3 links of a purpose per account and hour, see [Auth](#password-reset-and-email-confirmation)) · `/auth/refresh`: 300/min/IP
+  - nginx (global, per client IP): register/login/password and the account-link routes 10/min (burst 5) ·
     refresh, `/auth/me`, logout together 300/min (burst 150), so a class
     behind one NAT address is not logged out by a `429` on refresh ·
     registration options 60/min
@@ -1159,7 +1220,9 @@ client stops reading Python responses after 2 MiB.
 - Status codes: validation `400 VALIDATION` · auth `401 UNAUTHORIZED` ·
   ownership/CSRF `403 FORBIDDEN` · uploads disabled on this server
   `403 UPLOADS_DISABLED` · account deletion with a wrong password
-  `403 INVALID_PASSWORD` · missing-or-private `404 NOT_FOUND` ·
+  `403 INVALID_PASSWORD` · a research action before the email confirmation
+  `403 EMAIL_NOT_VERIFIED` · an unknown, used or expired account link
+  `400 INVALID_TOKEN` · no email delivery `503 EMAIL_DELIVERY_UNAVAILABLE` · missing-or-private `404 NOT_FOUND` ·
   conflicts `409 CONFLICT` (plus `CODE_TAKEN`, `EXPERIMENT_LOCKED`,
   `SYNTHETIC_RESULTS_EXIST`, `SYNTHETIC_RUN_ACTIVE`, `ENVIRONMENT_QUOTA_EXCEEDED`,
   `ENVIRONMENT_IN_USE`, `COMPUTE_QUOTA_EXCEEDED`, `QUESTIONNAIRE_ALREADY_SUBMITTED`,

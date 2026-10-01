@@ -87,6 +87,8 @@ export type RegisterInput =
       privacyNoticeAcknowledged: true
       /** "May contact me again for future studies" (off unless ticked); changed later with `updateAccount`. */
       contactAgain?: boolean
+      /** The study link's language (`?lang=`): the email confirmation is written in it. */
+      language?: ParticipantLanguage
     }
   | {
       accountType: 'researcher'
@@ -181,6 +183,40 @@ export function getAccountDeletionPreview(options?: RequestOptions): Promise<Acc
 export async function deleteAccount(input: { password: string; choice?: DeletionChoice }): Promise<'deleted' | 'pending'> {
   const body = await api.del<{ status?: unknown } | undefined>('/account', undefined, input)
   return body && typeof body === 'object' && body.status === 'pending' ? 'pending' : 'deleted'
+}
+
+/* ---- Account links (API-CONTRACT.md "Auth"): password reset and email confirmation ---- */
+
+/**
+ * `POST /auth/password/forgot`: always `202`, whether or not an account has
+ * this address (the email, if any, is written in `language`). `503
+ * EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email.
+ */
+export async function requestPasswordReset(input: { email: string; language?: ParticipantLanguage }): Promise<void> {
+  await api.post<unknown>('/auth/password/forgot', input)
+}
+
+/**
+ * `POST /auth/password/reset`: the token of a reset link and the new password
+ * (`204`; every session of the account ends — the person signs in again).
+ * `400 INVALID_TOKEN`: unknown, used, replaced or expired link.
+ */
+export async function resetPassword(input: { token: string; password: string }): Promise<void> {
+  await api.post<unknown>('/auth/password/reset', input)
+}
+
+/** `POST /auth/email/verify`: the token of a confirmation link (no session needed). `400 INVALID_TOKEN` otherwise. */
+export async function verifyEmail(token: string): Promise<void> {
+  await api.post<unknown>('/auth/email/verify', { token })
+}
+
+/**
+ * `POST /auth/email/verification`: a new confirmation link for the signed-in
+ * account (`202`). `409` already confirmed, `429` too many links this hour,
+ * `503 EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email.
+ */
+export async function sendEmailVerification(input: { language?: ParticipantLanguage } = {}): Promise<void> {
+  await api.post<unknown>('/auth/email/verification', input)
 }
 
 /** PATCH /auth/password — revokes every other session and starts a fresh one for this browser. */

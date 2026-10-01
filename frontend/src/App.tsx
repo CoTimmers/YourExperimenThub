@@ -41,6 +41,9 @@ const UploadPage = lazy(() => import('./pages/UploadPage.tsx'))
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage.tsx'))
 const AccountSettingsPage = lazy(() => import('./pages/AccountSettingsPage.tsx'))
 const AccountDeletedPage = lazy(() => import('./pages/AccountDeletedPage.tsx'))
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage.tsx'))
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage.tsx'))
+const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage.tsx'))
 
 type AccountRole = 'researcher' | 'participant'
 
@@ -238,6 +241,10 @@ const appRoutes = createRoutesFromElements(
     />
     <Route path="/login" element={<LoginPage />} />
     <Route path="/register" element={<RegisterPage />} />
+    {/* Account links (API-CONTRACT.md "Auth"): the token is in the URL fragment, read once and removed. */}
+    <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+    <Route path="/reset-password" element={<ResetPasswordPage />} />
+    <Route path="/verify-email" element={<VerifyEmailPage />} />
     {/* Privacy notice (every visitor) and the account's privacy controls (API-CONTRACT.md "Account"). */}
     <Route path="/privacy" element={<PrivacyPage />} />
     <Route

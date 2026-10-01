@@ -30,8 +30,11 @@ development and tests, a Docker Compose stack in production.
 - **Accounts & channels** — email/password auth (bcrypt 12), short-lived JWT
   access tokens kept in browser memory + rotating, revocable refresh tokens in
   an HttpOnly cookie (sessions synchronized across tabs); researcher sign-up
-  can be open, gated by an access code, or closed; every researcher owns a
-  channel (@handle, display name, description, avatar, subscriber count).
+  can be open, gated by an access code, or closed; "Forgot your password?"
+  and email confirmation with one-time links (researchers confirm their
+  address before research actions; participants are never blocked); every
+  researcher owns a channel (@handle, display name, description, avatar,
+  subscriber count).
   Participants get a generated `participant_…` handle and the neutral name
   "Participant" and have no public channel, so a study id never becomes a
   public identity.
@@ -132,7 +135,10 @@ deletes it with its data).
 
 Open http://localhost:5173. The first screen asks whether you are a researcher
 or a participant. With `--seed`, log in using
-**demo1@example.com … demo8@example.com**, password **password123**.
+**demo1@example.com … demo8@example.com**, password **password123** (their
+email addresses count as confirmed). Development sends no email: the email
+confirmation link of a new account and password reset links are printed in
+the API's output, on lines starting with `[dev-only]` — open them from there.
 
 To start from an empty database, omit `--seed` and register your first account
 in the app. Development accepts video uploads (researcher account menu →
@@ -201,8 +207,11 @@ bypassing a researcher's configured method.
 
 **Optional participant integrations**
 
-- Email invitation delivery uses Resend. Set `PUBLIC_APP_URL`,
-  `RESEND_API_KEY`, and a verified `EMAIL_FROM`. The email (subject and
+- Email delivery uses Resend — invitations, and the password reset and email
+  confirmation links of every account ([Email confirmation](#email-confirmation)).
+  Set `PUBLIC_APP_URL`, `RESEND_API_KEY`, and a verified `EMAIL_FROM`
+  ([OPERATIONS.md](OPERATIONS.md#email): domain, SPF, DKIM, DMARC). An
+  invitation (subject and
   body) is written in the study's participant language (English, French,
   Dutch or German). Emails are sent in the
   background after the request returns; the dashboard shows each invitation's
@@ -294,10 +303,17 @@ printf 'JWT_SECRET=%s\nDATA_KEY_SECRET=%s\nPOSTGRES_PASSWORD=%s\nRESEARCHER_SIGN
 docker compose up -d --build
 
 # 3. Open http://localhost:8080 — then verify the user and research journeys
-#    (the scripts register a researcher, so export the same access code):
+#    (the scripts register a researcher, so export the same access code; they
+#    confirm its email address with the operator command of "Email
+#    confirmation" below, so run them from this directory):
 export RESEARCHER_SIGNUP_CODE="$(sed -n 's/^RESEARCHER_SIGNUP_CODE=//p' .env)"
 node scripts/e2e-smoke.mjs
 node scripts/e2e-research-algorithm.mjs http://localhost:8080
+
+# 4. This stack sends no email (no RESEND_API_KEY): confirm the researcher
+#    account you register in the browser with a link printed here (or set
+#    EMAIL_VERIFICATION_REQUIRED=false; see "Email confirmation" below):
+docker compose exec -T api node dist/cli/account-links.js verify-email you@example.org
 ```
 
 **Deploy on a VPS with HTTPS** (Let's Encrypt; follow the host checklist of
@@ -348,10 +364,40 @@ video playable. The smoke journey above uploads a video when the server
 accepts uploads and otherwise checks the `403` and skips its media steps
 (`EXPECT_VIDEO_UPLOADS=true` makes it fail instead).
 
-Every knob (HTTPS, cookie security, invitation TTL, trusted upstream
+Every knob (HTTPS, cookie security, email, invitation TTL, trusted upstream
 proxies, upload and media limits, database pool and PostgreSQL settings,
 recommender budgets, Python-project executor, container memory, logs) is
 documented in [.env.example](.env.example).
+
+### Email confirmation
+
+Every account gets a one-time link to confirm its email address when it
+registers, and "Forgot your password?" emails a reset link
+([API-CONTRACT.md](API-CONTRACT.md#password-reset-and-email-confirmation)).
+**Researchers** confirm their address before they create or publish studies,
+send invitations, upload videos or build Python environments (`403
+EMAIL_NOT_VERIFIED`; the web app shows a banner with "Send a new link").
+**Participants are never blocked**: recruitment links, joining and taking
+part work without a confirmed address; they are offered the link and nothing
+depends on it.
+
+Both features need email delivery (`RESEND_API_KEY`,
+[OPERATIONS.md](OPERATIONS.md#email)). A production server without it sends
+nothing, offers no "Forgot your password?", and warns loudly at startup.
+Choose one:
+
+- **Configure email delivery** (recommended): researchers confirm their
+  address themselves, and everyone can reset a forgotten password.
+- **`EMAIL_VERIFICATION_REQUIRED=false`** in `.env`: researchers are not asked
+  to confirm their address; keep researcher sign-up behind an access code
+  then. There is no self-service password reset.
+
+Either way, an operator can issue a link by hand — printed, not emailed — for
+someone whose mailbox never gets the platform's emails:
+`docker compose exec -T api node dist/cli/account-links.js verify-email|reset-password <email>`
+([OPERATIONS.md](OPERATIONS.md#email)). The end-to-end journeys use the same
+command to confirm their test researchers, so run them from the stack's
+directory (or set `E2E_ACCOUNT_LINKS_CMD`).
 
 **Python projects (optional).** They need gVisor on the host and the executor
 overlay:
@@ -481,7 +527,7 @@ notice links it.
 
 **What you must check.** The notice describes what this software stores and
 does (below). Read it in the four languages and make sure it matches your
-installation: your email provider (Resend, if you configured invitations),
+installation: your email provider (Resend, if you configured email),
 the countries your servers and backups are in, your legal basis and
 supervisory authority. The notice states how long backups keep data —
 deleted data included — from `PRIVACY_BACKUP_RETENTION_DAYS` (default 30,
@@ -499,8 +545,10 @@ studies: each study's informed-consent text (builder, step 1) must say who
 runs it, why, what is collected, how long it is kept and how to withdraw.
 
 **What the platform does**
-- Stores accounts (email, bcrypt password hash, consent choices with their
-  time), sign-in sessions (hashed, ≤ 30 days), study participation (a
+- Stores accounts (email and whether it was confirmed, bcrypt password hash,
+  consent choices with their time), sign-in sessions (hashed, ≤ 30 days),
+  emailed one-time links (password reset ≤ 1 hour, email confirmation
+  ≤ 48 hours: hashed, deleted within a day after they expire), study participation (a
   study-specific participant id, the recruitment id typed, the arm, join and
   consent time, interactions, questionnaire answers), platform activity
   (comments, likes, subscriptions, history, uploads) and invitation emails.
@@ -594,9 +642,9 @@ Base path `/api/v1` — full contract with shapes and conventions in
 
 | Area | Endpoints |
 |---|---|
-| Capabilities | `GET /capabilities` (public: `videoUploads`, privacy notice operator and retentions) |
+| Capabilities | `GET /capabilities` (public: `videoUploads`, `accountEmails`, `emailVerificationRequired`, privacy notice operator and retentions) |
 | Account | `PATCH /account` (contact consent) · `GET /account/export` · `GET /account/deletion-preview` · `DELETE /account` |
-| Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` |
+| Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` · `POST /auth/password/forgot` · `POST /auth/password/reset` · `POST /auth/email/verify` · `POST /auth/email/verification` |
 | Channels | `GET /channels/:handle` · `GET /channels/:handle/videos` · `PATCH /channels/me` |
 | Videos | `GET /videos` (feed: `recommended` / `latest` / `popular`) · `GET /videos/search` · `GET /videos/liked` · `GET /videos/mine` · `GET /videos/:id` · `GET /videos/:id/related` · `POST /videos` (upload, when enabled) · `PATCH /videos/:id` · `DELETE /videos/:id` · `POST /videos/:id/view` · `PUT /videos/:id/reaction` |
 | Media | `GET /media/videos/:id/stream` (Range/206) · `GET /media/videos/:id/thumb` |

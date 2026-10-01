@@ -4,8 +4,8 @@ This guide is for the person who runs a YourExperimenThub installation: one
 VPS with the Docker Compose stack of [README.md](README.md#production-deployment-docker-compose)
 (optionally the executor overlay, gVisor without `/dev/kvm`), one operator.
 It covers the server itself (host setup, HTTPS with Let's Encrypt, security
-headers, container hardening, sizing), updating a deployment, the logs and
-how long they are kept,
+headers, container hardening, sizing), email delivery, updating a
+deployment, the logs and how long they are kept,
 what to back up, how backups run and are verified, how to restore
 (including onto a new server), the encryption keys, off-site copies, the
 deletion journal, and what backups mean for personal data (GDPR).
@@ -493,7 +493,7 @@ else writes log files. What a line holds:
 |---|---|---|
 | caddy (TLS overlay) | certificate management (issuance, renewal), start and stop, proxy errors — filtered in the Caddyfile: no client address, no request headers, no query string. No access log | none |
 | frontend (nginx) | **access log**: client address, time, method, path **without its query string**, status, bytes, duration, request id — no referer, no user agent; **error log**: critical conditions only (`error_log stderr crit` — nginx's ordinary error lines repeat the full request line, query string included; rate-limited and failed requests show in the access log as 429, 502, 504) | **IP addresses** |
-| api | per request: method, path without query string, status, duration, request id — no client address; background jobs; errors; account deletions as an audit line (random id, account type, choice, counts). Passwords, tokens (access, refresh, media `?t=`, invitation), API keys, cookies, `Authorization` headers and email addresses are masked in every line, whatever the call site passes ([`backend/src/lib/logging.ts`](backend/src/lib/logging.ts): pino `redact` + a scrubbing hook, tested) | random ids in paths (videos, studies, accounts) and study codes; no IP, no email |
+| api | per request: method, path without query string, status, duration, request id — no client address; background jobs; errors; account deletions as an audit line (random id, account type, choice, counts). Passwords, tokens (access, refresh, media `?t=`, invitation, password reset and email confirmation links), API keys, cookies, `Authorization` headers and email addresses are masked in every line, whatever the call site passes ([`backend/src/lib/logging.ts`](backend/src/lib/logging.ts): pino `redact` + a scrubbing hook, tested) | random ids in paths (videos, studies, accounts) and study codes; no IP, no email |
 | recommender | request id, path, status, duration; start-up budget checks; its own errors — never request bodies, participant ids or researcher code output | none |
 | executor, egress proxy | request path (experiment, build and image ids), status; sandbox and build lifecycle; the host:port a build connects to. Researcher code output goes back to the researcher, never to a log; sandboxes log nothing (`--log-driver none`) | none |
 | postgres | start, checkpoints, errors — with `log_error_verbosity=terse` (`POSTGRES_LOG_ERROR_VERBOSITY`): without the DETAIL lines that quote row values, such as a duplicate email address | none expected |
@@ -544,6 +544,69 @@ protection officer: long enough to investigate abuse, no longer.
 `journalctl CONTAINER_NAME=<project>-frontend-1 --since today`. Never
 `LOG_DRIVER=json-file`: without the options the anchor cannot carry, it
 keeps everything forever.
+
+## Email
+
+The platform sends three kinds of email, all from `EMAIL_FROM` through
+[Resend](https://resend.com) (`RESEND_API_KEY`): participant invitations,
+email confirmation links (at registration, and on request) and password
+reset links ("Forgot your password?"). Subjects are fixed, the texts are the
+platform's in English, French, Dutch or German, and the links point to
+`PUBLIC_APP_URL` — set it to the public `https://` address.
+
+**Set it up once.**
+1. A sending domain you control, ideally a subdomain used only for this
+   (`mail.experiments.example.org`), so its reputation is the platform's own.
+2. Add the domain in Resend and create the DNS records it shows: **SPF** (a
+   TXT record on Resend's bounce subdomain authorizing its servers),
+   **DKIM** (the TXT record with Resend's public key) and, for the domain,
+   a **DMARC** policy — start with `_dmarc.<domain> TXT "v=DMARC1; p=none;
+   rua=mailto:dmarc@example.org"`, then tighten to `p=quarantine` once the
+   reports show only Resend sending. Wait until Resend shows the domain as
+   verified.
+3. An API key with *sending access* only, for that domain:
+   `RESEND_API_KEY=re_…` and `EMAIL_FROM="Experiments <no-reply@mail.experiments.example.org>"`
+   in `.env`; `docker compose up -d`. Check: register an account, confirm
+   with the link received, then "Forgot your password?".
+
+Resend processes the recipients' addresses on your behalf: name it in your
+records of processing and, where required, sign its data processing
+agreement; check that the privacy notice's "Other services" fits
+([README.md](README.md#privacy--gdpr)).
+
+**Without email delivery** (no `RESEND_API_KEY`) a production server sends
+nothing: no invitation email (researchers share the links themselves), no
+email confirmation and no password reset (`503 EMAIL_DELIVERY_UNAVAILABLE`;
+the web app hides "Forgot your password?"). The API says so at every start
+(`WARNING: EMAIL DELIVERY IS NOT CONFIGURED`). Researchers then cannot
+confirm their address, which they need to create or publish studies, send
+invitations, upload videos or build environments — unless you set
+`EMAIL_VERIFICATION_REQUIRED=false` (they are then not asked to; keep
+researcher sign-up behind `RESEARCHER_SIGNUP_CODE`). Development and test
+servers print the confirmation and reset links on the API's output instead,
+marked `[dev-only]`; a production server never prints or logs a link.
+
+**A link by hand.** For a person whose mailbox never receives the platform's
+emails (or a server without delivery), issue the link and give it to them
+through a channel you trust — it is printed, not emailed, and works like the
+emailed one (single use; the person's earlier link of that kind stops
+working):
+
+```bash
+docker compose exec -T api node dist/cli/account-links.js verify-email person@example.org
+docker compose exec -T api node dist/cli/account-links.js reset-password person@example.org --language fr
+```
+
+Exit status 3: no account with that address. Opening a confirmation link
+yourself confirms the address — do that only for someone whose identity you
+checked otherwise.
+
+**Limits.** An account receives at most 3 links of each kind per hour,
+whoever asks; `POST /auth/password/forgot` accepts 10 requests per 15 minutes
+per client address (and nginx's auth limit applies); invitations follow
+`RESEARCH_MAX_INVITATION_EMAILS_PER_DAY`. Delivery failures are logged by
+the API without the address or the link (`account email delivery failed`,
+`invitation delivery failed`).
 
 ## Updating a deployment
 
@@ -1277,6 +1340,7 @@ The stack's `.env` ([.env.example](.env.example)): `JWT_SECRET` and
 unchanged); `PRIVACY_BACKUP_RETENTION_DAYS`
 (default 30) — the backup retention the privacy notice states (and the
 deletion journal's); `PRIVACY_LOG_RETENTION_DAYS` — the log retention it
-states ([Logs](#logs)); `LOG_DRIVER`; the TLS overlay's variables
+states ([Logs](#logs)); `LOG_DRIVER`; `RESEND_API_KEY`, `EMAIL_FROM`,
+`EMAIL_VERIFICATION_REQUIRED` ([Email](#email)); the TLS overlay's variables
 ([HTTPS](#https-with-lets-encrypt-the-tls-overlay)); the memory limits
 ([Sizing](#sizing)).

@@ -6,10 +6,22 @@ import { isUniqueConstraintError, prisma } from '../../lib/prisma.js';
 import { SHORT_TRANSACTION } from '../../lib/transactions.js';
 import { newId } from '../../lib/ids.js';
 import { config, isProd } from '../../config.js';
-import { conflict, forbidden, unauthorized } from '../../lib/errors.js';
-import { authLimit } from '../../lib/rate-limits.js';
+import { AppError, conflict, forbidden, rateLimited, unauthorized } from '../../lib/errors.js';
+import { authLimit, passwordForgotLimit, verificationEmailLimit } from '../../lib/rate-limits.js';
 import { avatarColorFor, toOwnUser } from '../../lib/serialize.js';
+import { accountEmailsAvailable, requestPasswordReset, sendAccountLink } from './account-emails.js';
+import { claimAccountToken, findUsableAccountToken, supersedeAccountTokens } from './account-tokens.js';
 import { assertReauthAllowed, recordReauthFailure } from './reauth.js';
+import {
+  AUTH_ERROR_CODES,
+  EmailLanguageSchema,
+  EmailSchema,
+  ForgotPasswordSchema,
+  NewPasswordSchema,
+  ResetPasswordSchema,
+  SendVerificationSchema,
+  VerifyEmailSchema,
+} from './schemas.js';
 import { deleteRefreshToken, issueTokenPair, rotateRefreshToken, toAuthUser } from './tokens.js';
 
 // Participant accounts get a server-generated handle (`participant_` + 10
@@ -27,8 +39,8 @@ function randomParticipantHandle(): string {
   return `${PARTICIPANT_HANDLE_PREFIX}${suffix}`;
 }
 
-const RegisterEmailSchema = z.string().trim().toLowerCase().email().max(254);
-const RegisterPasswordSchema = z.string().min(8).max(128);
+const RegisterEmailSchema = EmailSchema;
+const RegisterPasswordSchema = NewPasswordSchema;
 /**
  * The registration form's required "I have read the privacy notice" box
  * (API-CONTRACT.md "Auth"): anything but `true` is a 400. Its time is stored
@@ -64,6 +76,9 @@ const RegisterSchema = z.discriminatedUnion('accountType', [
     // "May contact me again for future studies": the participant's consent,
     // off unless ticked; changed later in the account settings.
     contactAgain: z.boolean().default(false),
+    // The language of the study link the participant came from (`?lang=`):
+    // the email confirmation is written in it.
+    language: EmailLanguageSchema,
   }).strict(),
 ]);
 
@@ -78,8 +93,20 @@ const LoginSchema = z.object({
 
 const PasswordSchema = z.object({
   currentPassword: z.string().min(1).max(128),
-  newPassword: z.string().min(8).max(128),
+  newPassword: NewPasswordSchema,
 });
+
+const emailDeliveryUnavailable = () => new AppError(
+  503,
+  AUTH_ERROR_CODES.emailDeliveryUnavailable,
+  'This server cannot send email: password reset and email confirmation are unavailable. Contact its operator.',
+);
+
+const invalidAccountLink = () => new AppError(
+  400,
+  AUTH_ERROR_CODES.invalidToken,
+  'This link is invalid or has expired: it may have been used already, or a newer one was sent. Ask for a new link.',
+);
 
 // Hash comparison target when the email doesn't exist — keeps login timing
 // indistinguishable between "no such user" and "wrong password", so it must
@@ -196,6 +223,14 @@ export default async function authRoutes(app: FastifyInstance) {
       }
     }
     const pair = await issueTokenPair(toAuthUser(user));
+    // The email confirmation link (sent in the background); a failure here
+    // never fails the registration — the account settings can send another.
+    if (accountEmailsAvailable()) {
+      await sendAccountLink(
+        { userId: user.id, email: user.email, purpose: 'email_verification', language: participant?.language ?? 'en' },
+        req.log,
+      ).catch((err: unknown) => req.log.warn({ err, userId: user.id }, 'email confirmation link not issued'));
+    }
     setRefreshCookie(reply, pair.refreshToken);
     return reply.status(201).send({ user: toOwnUser(user), accessToken: pair.accessToken });
   });
@@ -268,6 +303,8 @@ export default async function authRoutes(app: FastifyInstance) {
       });
       if (update.count !== 1) return null;
       await tx.refreshToken.deleteMany({ where: { userId: user.id } });
+      // A reset link sent before the change no longer works.
+      await supersedeAccountTokens(tx, user.id, 'password_reset');
       const fresh = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
       const pair = await issueTokenPair(toAuthUser(fresh), tx);
       return { user: fresh, pair };
@@ -275,6 +312,84 @@ export default async function authRoutes(app: FastifyInstance) {
     if (!changed) throw unauthorized('Password changed concurrently; sign in again');
     setRefreshCookie(reply, changed.pair.refreshToken);
     return { user: toOwnUser(changed.user), accessToken: changed.pair.accessToken };
+  });
+
+  // ---- Account links (API-CONTRACT.md "Auth": password reset, email confirmation) ----
+
+  // The same 202 whatever the address: the lookup and the email happen after
+  // the answer (account-emails.ts), so neither the answer nor its timing
+  // says whether an account exists.
+  app.post('/password/forgot', passwordForgotLimit, async (req, reply) => {
+    const body = ForgotPasswordSchema.parse(req.body);
+    if (!accountEmailsAvailable()) throw emailDeliveryUnavailable();
+    requestPasswordReset(body.email, body.language, req.log);
+    return reply.status(202).send({ status: 'accepted' });
+  });
+
+  // A new password from a reset link: every session ends (authVersion, refresh
+  // tokens), the re-authentication lock is cleared, and the address counts as
+  // confirmed (the link reached its inbox). The person signs in afterwards.
+  app.post('/password/reset', authLimit(10), async (req, reply) => {
+    const body = ResetPasswordSchema.parse(req.body);
+    // An unusable link answers before the (slow) password hash.
+    if (!(await findUsableAccountToken(body.token, 'password_reset'))) throw invalidAccountLink();
+    const passwordHash = await bcrypt.hash(body.password, config.BCRYPT_ROUNDS);
+    const reset = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const userId = await claimAccountToken(tx, body.token, 'password_reset', now);
+      if (!userId) return false;
+      const user = await tx.user.findUnique({ where: { id: userId }, select: { deletionRequestedAt: true, emailVerifiedAt: true } });
+      if (!user || user.deletionRequestedAt) return false;
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          passwordHash,
+          authVersion: { increment: 1 },
+          reauthFailures: 0,
+          reauthLockedUntil: null,
+          emailVerifiedAt: user.emailVerifiedAt ?? now,
+        },
+      });
+      await tx.refreshToken.deleteMany({ where: { userId } });
+      return true;
+    }, SHORT_TRANSACTION);
+    if (!reset) throw invalidAccountLink();
+    return reply.status(204).send();
+  });
+
+  // No session needed: the link may be opened on another device.
+  app.post('/email/verify', authLimit(30), async (req) => {
+    const body = VerifyEmailSchema.parse(req.body);
+    const verified = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const userId = await claimAccountToken(tx, body.token, 'email_verification', now);
+      if (!userId) return false;
+      const account = await tx.user.findUnique({ where: { id: userId }, select: { deletionRequestedAt: true, emailVerifiedAt: true } });
+      if (!account || account.deletionRequestedAt) return false;
+      // An address confirmed meanwhile (a reset link) keeps its first time.
+      if (!account.emailVerifiedAt) await tx.user.update({ where: { id: userId }, data: { emailVerifiedAt: now } });
+      return true;
+    }, SHORT_TRANSACTION);
+    if (!verified) throw invalidAccountLink();
+    return { emailVerified: true };
+  });
+
+  // A new confirmation link for the signed-in account (the earlier one stops working).
+  app.post('/email/verification', { ...verificationEmailLimit, preHandler: [app.authenticate] }, async (req, reply) => {
+    const body = SendVerificationSchema.parse(req.body ?? {});
+    if (req.user!.emailVerified) throw conflict('Your email address is already confirmed');
+    if (!accountEmailsAvailable()) throw emailDeliveryUnavailable();
+    const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { email: true } });
+    if (!user) throw unauthorized();
+    const sent = await sendAccountLink(
+      { userId: req.user!.id, email: user.email, purpose: 'email_verification', language: body.language },
+      req.log,
+    );
+    if (sent.status === 'gone') throw unauthorized();
+    if (sent.status === 'throttled') {
+      throw rateLimited('Too many confirmation emails were sent to this address. Wait a while before asking for another one.', sent.retryAfterSeconds);
+    }
+    return reply.status(202).send({ status: 'sent' });
   });
 
   app.get('/me', { preHandler: [app.authenticate] }, async (req) => {

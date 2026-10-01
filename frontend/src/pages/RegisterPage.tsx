@@ -156,7 +156,15 @@ export default function RegisterPage() {
       // account settings); the privacy box is required for everyone.
       await register(
         accountType === 'participant'
-          ? { accountType, email: email.trim(), password, privacyNoticeAcknowledged: true, contactAgain }
+          ? {
+              accountType,
+              email: email.trim(),
+              password,
+              privacyNoticeAcknowledged: true,
+              contactAgain,
+              // The email confirmation is written in the study link's language.
+              ...(studyLanguage && studyLanguage !== 'en' ? { language: studyLanguage } : {}),
+            }
           : {
               accountType,
               email: email.trim(),

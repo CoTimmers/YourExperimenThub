@@ -2,11 +2,12 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
-import { deleteAccount, downloadPersonalData, getAccountDeletionPreview, updateAccount } from '../api/endpoints.ts'
+import { deleteAccount, downloadPersonalData, getAccountDeletionPreview, sendEmailVerification, updateAccount } from '../api/endpoints.ts'
 import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { ACCOUNT_ERROR_CODES, ACCOUNT_LIMITS, type AccountDeletionPreview, type DeletionChoice } from '../lib/accountContract.ts'
+import { AUTH_ERROR_CODES } from '../lib/accountLinks.ts'
 import { downloadBlob } from '../lib/download.ts'
 import {
   formatLongDate,
@@ -16,6 +17,7 @@ import {
   withLanguageParam,
 } from '../lib/i18n/participant.ts'
 import { useModalFocus } from '../lib/modalFocus.ts'
+import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 
 const ACCOUNT_CSS = `
 .account-page { width: min(760px, 100%); margin: 32px auto 48px; display: grid; gap: 18px; }
@@ -66,7 +68,7 @@ function researchCounts(preview: AccountDeletionPreview): string[] {
  * `?lang=` like the other participant pages.
  */
 export default function AccountSettingsPage() {
-  const { user, updateUser } = useAuth()
+  const { user, updateUser, refreshUser } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
   const participant = user?.accountType === 'participant'
@@ -74,6 +76,8 @@ export default function AccountSettingsPage() {
   const dictionary = useParticipantDictionary(language)
   useStudyLanguage(language)
   const id = useId()
+  const { capabilities } = usePlatformCapabilities()
+  const [confirmationState, setConfirmationState] = useState<'idle' | 'sending' | 'sent' | 'tooMany' | 'unavailable' | 'failed'>('idle')
 
   const [contactState, setContactState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
   /** The choice being saved, shown at once (the server's answer replaces it; a failure reverts it). */
@@ -113,6 +117,24 @@ export default function AccountSettingsPage() {
       setContactState('failed')
     } finally {
       setPendingContact(null)
+    }
+  }
+
+  async function sendConfirmation() {
+    setConfirmationState('sending')
+    try {
+      await sendEmailVerification(language && language !== 'en' ? { language } : {})
+      setConfirmationState('sent')
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        // Confirmed meanwhile (another tab, another device).
+        await refreshUser()
+        setConfirmationState('idle')
+        return
+      }
+      setConfirmationState(error instanceof ApiError && error.status === 429
+        ? 'tooMany'
+        : error instanceof ApiError && error.code === AUTH_ERROR_CODES.emailDeliveryUnavailable ? 'unavailable' : 'failed')
     }
   }
 
@@ -174,6 +196,40 @@ export default function AccountSettingsPage() {
         <h1>{t.title}</h1>
         <p className="muted" style={{ marginTop: 4 }}>{t.signedInAs(user.email)}</p>
       </header>
+
+      <section className="account-section" aria-labelledby={`${id}-email`}>
+        <h2 id={`${id}-email`}>{t.emailTitle}</h2>
+        {user.emailVerified ? (
+          <p>{t.emailConfirmed}</p>
+        ) : (
+          <>
+            <p>{t.emailUnconfirmed}</p>
+            {!participant && capabilities?.emailVerificationRequired !== false && (
+              <p style={{ marginTop: 8 }}>
+                Until then, you cannot create or publish studies, send invitations, upload videos or build Python environments.
+              </p>
+            )}
+            {capabilities?.accountEmails === false || confirmationState === 'unavailable' ? (
+              <p style={{ marginTop: 8 }}>{t.emailUnavailable}</p>
+            ) : (
+              <button
+                type="button"
+                className="btn"
+                style={{ marginTop: 12 }}
+                onClick={() => void sendConfirmation()}
+                disabled={confirmationState === 'sending' || confirmationState === 'sent'}
+              >
+                {confirmationState === 'sending' ? t.sendingConfirmation : t.sendConfirmation}
+              </button>
+            )}
+            <div className="account-status" role="status" aria-live="polite">
+              {confirmationState === 'sent' ? t.confirmationSent(user.email)
+                : confirmationState === 'tooMany' ? t.confirmationTooMany
+                  : confirmationState === 'failed' ? t.confirmationFailed : ''}
+            </div>
+          </>
+        )}
+      </section>
 
       {participant && (
         <section className="account-section" aria-labelledby={`${id}-contact`}>

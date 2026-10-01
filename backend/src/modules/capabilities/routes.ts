@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { config } from '../../config.js';
+import { accountEmailsAvailable } from '../auth/account-emails.js';
 
 /**
  * What this server offers, so the web app can adapt its navigation before
@@ -13,6 +14,14 @@ export function platformCapabilities() {
     // answers 403 UPLOADS_DISABLED and the web app hides Upload and Studio;
     // stored videos stay playable either way.
     videoUploads: config.VIDEO_UPLOADS_ENABLED,
+    // Password reset and email confirmation links can be sent (email delivery
+    // configured; development servers print them). False: the web app hides
+    // "Forgot password?" and the routes answer 503 EMAIL_DELIVERY_UNAVAILABLE.
+    accountEmails: accountEmailsAvailable(),
+    // Researchers confirm their address before research actions
+    // (EMAIL_VERIFICATION_REQUIRED, on by default): 403 EMAIL_NOT_VERIFIED
+    // until then, and the web app shows a banner.
+    emailVerificationRequired: config.EMAIL_VERIFICATION_REQUIRED,
     // Who runs this installation and how to reach them about personal data,
     // for the privacy notice (/privacy); "" when the operator did not say.
     // `policyUrl`: the operator's own full privacy policy, linked by the notice.

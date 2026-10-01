@@ -300,8 +300,13 @@ services:
       RESEARCH_PYTHON_TIMEOUT_MS: ${RESEARCH_PYTHON_TIMEOUT_MS:-15000}
       # Optional participant recruitment integrations.
       PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:8080}
+      # Email (OPERATIONS.md "Email"): invitations, password reset and email
+      # confirmation. Without a key nothing is emailed and the API warns.
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: "${EMAIL_FROM:-YourExperimentHub <studies@example.com>}"
+      # Researchers confirm their address before research actions; false only
+      # for a server without email delivery (README.md "Email confirmation").
+      EMAIL_VERIFICATION_REQUIRED: ${EMAIL_VERIFICATION_REQUIRED:-true}
       # There is no platform OpenRouter or YouTube key: researchers send their
       # own key with each synthetic run or enrichment request (never stored).
       # Concurrent recommender (Python) calls per experiment, per API replica.

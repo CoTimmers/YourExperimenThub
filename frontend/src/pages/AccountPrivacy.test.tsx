@@ -37,7 +37,7 @@ const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '', backupR
 function account(accountType: 'participant' | 'researcher', overrides: Partial<User> = {}): User {
   return {
     id: `${accountType}-1`, email: `${accountType}@example.com`, handle: 'h', displayName: 'D', description: '', avatarColor: '#000',
-    accountType, createdAt: 'x', contactAgain: true, contactAgainUpdatedAt: '2026-09-01T10:00:00.000Z', ...overrides,
+    accountType, createdAt: 'x', contactAgain: true, contactAgainUpdatedAt: '2026-09-01T10:00:00.000Z', emailVerified: true, ...overrides,
   }
 }
 
@@ -128,7 +128,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   resetPlatformCapabilitiesForTests()
   auth.forgetDeletedAccount.mockImplementation(async () => undefined)
-  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false, privacy: NO_OPERATOR })
+  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR })
   vi.mocked(endpoints.getAccountDeletionPreview).mockResolvedValue(preview())
 })
 
@@ -143,6 +143,8 @@ describe('PrivacyPage', () => {
   it('names the operator and speaks the language of the link, with <html lang>', async () => {
     vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({
       videoUploads: false,
+      accountEmails: true,
+      emailVerificationRequired: true,
       privacy: { operatorName: 'Université Exemple', contactEmail: 'dpo@example.org', policyUrl: '', backupRetentionDays: 45, logRetentionDays: 14 },
     })
     await renderAt('/privacy?lang=fr', null)
@@ -173,6 +175,8 @@ describe('PrivacyPage', () => {
     resetPlatformCapabilitiesForTests()
     vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({
       videoUploads: false,
+      accountEmails: true,
+      emailVerificationRequired: true,
       privacy: { operatorName: '', contactEmail: '', policyUrl: 'https://example.org/privacy', backupRetentionDays: null, logRetentionDays: null },
     })
     await renderAt('/privacy', null)
@@ -299,7 +303,7 @@ describe('AccountSettingsPage', () => {
       },
     }))
     vi.mocked(endpoints.deleteAccount).mockResolvedValue('pending')
-    await renderAt('/account', account('researcher', { contactAgain: false, contactAgainUpdatedAt: null }))
+    await renderAt('/account', account('researcher', { contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }))
     expect(container!.querySelector('.account-check')).toBeNull()
     expect(text()).toContain('4 studies (2 published, 1 shared as datasets) with all their data: 57 participants, 1200 interactions, 90 questionnaire answers')
     expect(text()).toContain('1 synthetic run in progress (stopped first)')

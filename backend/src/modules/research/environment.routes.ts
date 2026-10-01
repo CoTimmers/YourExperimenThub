@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { requireResearcher } from '../../lib/authz.js';
+import { requireConfirmedEmail, requireResearcher } from '../../lib/authz.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { assertComputeBudget } from './compute-usage.js';
@@ -66,6 +66,7 @@ export default async function environmentRoutes(app: FastifyInstance) {
     { ...environmentBuildLimit, preHandler: [app.authenticate], bodyLimit: 64 * 1024 },
     async (req, reply) => {
       requireResearcher(req);
+      requireConfirmedEmail(req);
       requirePythonProjects();
       await assertExecutorRuntimeAcceptable();
       const ownerId = req.user!.id;
@@ -174,6 +175,7 @@ export default async function environmentRoutes(app: FastifyInstance) {
     { ...environmentBuildLimit, preHandler: [app.authenticate] },
     async (req, reply) => {
       requireResearcher(req);
+      requireConfirmedEmail(req);
       requirePythonProjects();
       await assertExecutorRuntimeAcceptable();
       const ownerId = req.user!.id;

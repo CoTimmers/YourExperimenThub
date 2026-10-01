@@ -12,9 +12,15 @@ export interface AuthUser {
   authVersion: number;
 }
 
+/** The account of an authenticated request: its token claims, re-read from the database. */
+export interface RequestUser extends AuthUser {
+  /** The owner confirmed the email address (`emailVerifiedAt`); lib/authz.ts `requireConfirmedEmail`. */
+  emailVerified: boolean;
+}
+
 declare module 'fastify' {
   interface FastifyRequest {
-    user?: AuthUser;
+    user?: RequestUser;
   }
   interface FastifyInstance {
     authenticate: (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
@@ -62,12 +68,12 @@ function verifyAccessToken(token: string): Pick<AuthUser, 'id' | 'authVersion'> 
   }
 }
 
-async function authenticatedUser(token: string): Promise<AuthUser | null> {
+async function authenticatedUser(token: string): Promise<RequestUser | null> {
   const claims = verifyAccessToken(token);
   if (!claims) return null;
   const user = await prisma.user.findUnique({
     where: { id: claims.id },
-    select: { id: true, handle: true, accountType: true, authVersion: true, deletionRequestedAt: true },
+    select: { id: true, handle: true, accountType: true, authVersion: true, deletionRequestedAt: true, emailVerifiedAt: true },
   });
   // A deletion bumps authVersion too; the flag also covers a token minted in between.
   if (!user || user.authVersion !== claims.authVersion || user.deletionRequestedAt) return null;
@@ -76,6 +82,7 @@ async function authenticatedUser(token: string): Promise<AuthUser | null> {
     handle: user.handle,
     accountType: user.accountType,
     authVersion: user.authVersion,
+    emailVerified: user.emailVerifiedAt !== null,
   };
 }
 

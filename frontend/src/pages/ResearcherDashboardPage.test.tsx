@@ -26,7 +26,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const researcher: User = {
-  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null,
+  id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true,
 }
 
 function auth(): AuthContextValue {

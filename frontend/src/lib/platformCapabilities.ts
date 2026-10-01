@@ -12,6 +12,18 @@ export interface PlatformCapabilities {
    * the API answers `403 UPLOADS_DISABLED`; stored videos stay playable.
    */
   videoUploads: boolean
+  /**
+   * Password reset and email confirmation links can be sent (email delivery
+   * configured; development servers print them). Otherwise "Forgot password?"
+   * is hidden and the routes answer `503 EMAIL_DELIVERY_UNAVAILABLE`.
+   */
+  accountEmails: boolean
+  /**
+   * Researchers confirm their email address before creating or publishing
+   * studies, sending invitations, uploading videos and building environments
+   * (`403 EMAIL_NOT_VERIFIED` until then; the web app shows a banner).
+   */
+  emailVerificationRequired: boolean
   /** Who runs this installation, for the privacy notice (`''` when the operator did not say). */
   privacy: PrivacyOperator
 }
@@ -38,7 +50,13 @@ export const UPLOADS_DISABLED_CODE = 'UPLOADS_DISABLED'
 export const EMPTY_PRIVACY_OPERATOR: PrivacyOperator = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null, logRetentionDays: null }
 
 /** What the web app assumes until the server answered (or when it could not be reached): nothing optional. */
-export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = { videoUploads: false, privacy: EMPTY_PRIVACY_OPERATOR }
+export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = {
+  videoUploads: false,
+  accountEmails: false,
+  // The server's default: a researcher's unconfirmed address is reported as such until the server says otherwise.
+  emailVerificationRequired: true,
+  privacy: EMPTY_PRIVACY_OPERATOR,
+}
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
@@ -63,9 +81,14 @@ function normalizePrivacyOperator(value: unknown): PrivacyOperator {
   }
 }
 
-/** Field by field: anything but an exact `true` reads as unavailable. */
+/** Field by field: anything but an exact `true` reads as unavailable (and only an exact `false` turns the email requirement off). */
 export function normalizePlatformCapabilities(value: unknown): PlatformCapabilities {
   if (!value || typeof value !== 'object') return DEFAULT_PLATFORM_CAPABILITIES
   const candidate = value as Partial<Record<keyof PlatformCapabilities, unknown>>
-  return { videoUploads: candidate.videoUploads === true, privacy: normalizePrivacyOperator(candidate.privacy) }
+  return {
+    videoUploads: candidate.videoUploads === true,
+    accountEmails: candidate.accountEmails === true,
+    emailVerificationRequired: candidate.emailVerificationRequired !== false,
+    privacy: normalizePrivacyOperator(candidate.privacy),
+  }
 }

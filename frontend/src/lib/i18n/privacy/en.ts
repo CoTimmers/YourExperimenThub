@@ -26,6 +26,7 @@ export const en = {
         'Your account: your email address, your password (only as a secure one-way hash), your account type and, for researchers, the channel name and description they chose. Participant accounts get a generated name, so no study identifier becomes a public name.',
         'Your choices: whether research teams may contact you again for future studies, that you read this notice, and when you made these choices.',
         'Sign-in sessions: when each sign-in was issued and when it expires (at most 30 days). The session key itself is only stored as a hash.',
+        'Email links: whether and when you confirmed your email address, and for each link the platform emails you to confirm your address or to choose a new password, when it was sent, when it expires (at most 48 hours) and whether it was used. The link itself is only stored as a hash.',
         'Your participation in studies: for each study you join, a study-specific participant ID assigned by the platform, the recruitment ID you enter (for example your Prolific ID), the study group you were assigned to, when you joined and agreed to the study information, what you did in the study (videos shown and watched, watch time, ratings, choices, written feedback) and your answers to the final questions.',
         'Your activity outside studies: comments, likes, subscriptions, watch history and, if you upload videos, the videos and their details. Studies that use one of your videos show its title, description, tags, thumbnail and your channel name only while it is public or unlisted: making it private or deleting it removes them from every study.',
         'Invitations: if a research team invites you by email, your email address and whether the invitation was sent and accepted.',
@@ -57,7 +58,7 @@ export const en = {
       heading: 'Other services',
       items: [
         'Studies can show videos, and their preview images, from YouTube or from other websites chosen by the research team. When they are shown, that website receives your IP address and technical information from your browser. YouTube videos are embedded in its privacy-enhanced mode.',
-        'If the operator configured email delivery, invitation emails are sent through its email provider.',
+        'If the operator configured email delivery, the platform’s emails — invitations, email confirmation and password reset links — are sent through its email provider, which receives your email address.',
       ],
     },
     {
@@ -72,7 +73,7 @@ export const en = {
       items: [
         'Account data: until you delete your account.',
         'Study data: as long as the research team keeps its study. When you delete your account you choose whether your study data is deleted or kept without a link to your account; pseudonymized copies other researchers already made from a shared dataset are not linked to your account and stay.',
-        'Sign-in sessions: at most 30 days. View counting codes: at most 24 hours.',
+        'Sign-in sessions: at most 30 days. Email links: deleted at most a day after they expire. View counting codes: at most 24 hours.',
         'Backups: copies of the database and of uploaded videos, kept only to restore the platform after a failure, for at most {backupDays} days. Data you delete, for example by deleting your account, disappears from them when they expire.',
         'Server logs: at most {logDays} days, then deleted automatically.',
       ],

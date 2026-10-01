@@ -38,6 +38,12 @@ export interface User {
   contactAgain: boolean
   /** When `contactAgain` was last chosen (null for researchers). */
   contactAgainUpdatedAt: string | null
+  /**
+   * The owner opened an email confirmation (or password reset) link.
+   * Researchers need it for research actions while the server requires it
+   * (`GET /capabilities` → `emailVerificationRequired`).
+   */
+  emailVerified: boolean
 }
 
 export interface PublishedAlgorithmSummary {

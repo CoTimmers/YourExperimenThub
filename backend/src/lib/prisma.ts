@@ -23,7 +23,7 @@ export function isUniqueConstraintError(error: unknown): boolean {
  */
 export async function lockRowForUpdate(
   tx: Prisma.TransactionClient,
-  table: 'Video' | 'ResearchExperiment',
+  table: 'Video' | 'ResearchExperiment' | 'User',
   id: string,
 ): Promise<void> {
   await tx.$executeRaw`SELECT 1 FROM ${Prisma.raw(`"${table}"`)} WHERE "id" = ${id} FOR UPDATE`;

@@ -21,9 +21,14 @@
 //   BASE_URL=http://localhost:8080 node scripts/e2e-research-algorithm.mjs
 //   RESEARCHER_SIGNUP_CODE=...   # sent with the researcher registration when
 //                                # the server runs in "code" sign-up mode
+//   E2E_ACCOUNT_LINKS_CMD=...    # how the researcher's email confirmation link
+//                                # is issued (scripts/e2e-account-links.mjs;
+//                                # default: docker compose exec … in this directory)
 //
 // Session contract: refresh tokens are HttpOnly cookies and never appear in
 // JSON; this script only needs the Bearer access tokens it receives.
+
+import { accountLink, linkToken } from './e2e-account-links.mjs';
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:3001').replace(/\/+$/, '');
 const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
@@ -110,7 +115,22 @@ async function registerUser(label, accountType) {
   expectStatus(res, json, 201, 'register');
   assert(json?.accessToken, 'register: missing accessToken');
   assert(!('refreshToken' in json), 'register: refreshToken must never appear in a JSON body');
-  return { ...user, token: json.accessToken, id: json.user.id };
+  return { ...user, token: json.accessToken, id: json.user.id, emailVerified: json.user.emailVerified };
+}
+
+/**
+ * A researcher confirms their email address before research actions (unless
+ * the server does not require it): the one-time link comes from the operator
+ * command in the API image (scripts/e2e-account-links.mjs).
+ */
+async function confirmResearcherEmail(user) {
+  const capabilities = await api('GET', '/api/v1/capabilities');
+  expectStatus(capabilities.res, capabilities.json, 200, 'capabilities');
+  if (capabilities.json?.emailVerificationRequired === false) return 'not required';
+  const url = await accountLink('verify-email', user.email);
+  const { res, json } = await authApi('POST', '/api/v1/auth/email/verify', { body: { token: linkToken(url) } });
+  expectStatus(res, json, 200, 'email confirmation');
+  return 'confirmed';
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +255,7 @@ async function main() {
   console.log(dim(`BASE_URL = ${BASE_URL}`));
 
   const researcher = await step('register researcher', () => registerUser('res', 'researcher'));
+  await step('the researcher confirms their email address (one-time link)', () => confirmResearcherEmail(researcher));
 
   await step('validate custom numpy source via backend validate endpoint', async () => {
     const { res, json } = await api('POST', '/api/v1/research/python-filters/validate', {
@@ -259,7 +280,12 @@ async function main() {
     return json.syncVersion;
   });
 
-  const participant = await step('register participant', () => registerUser('part', 'participant'));
+  // Participants never need a confirmed address to take part (this one never confirms it).
+  const participant = await step('register participant (email address not confirmed)', async () => {
+    const registered = await registerUser('part', 'participant');
+    assert(registered.emailVerified === false, 'register: a new participant account should not be confirmed');
+    return registered;
+  });
 
   const consentTextHash = await step('the study payload carries the consent text; a join without the agreement is 409 CONSENT_REQUIRED', async () => {
     const payload = await api('GET', `/api/v1/research/experiments/code/${CODE}`, { token: participant.token });

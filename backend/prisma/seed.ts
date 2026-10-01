@@ -468,7 +468,7 @@ async function main(): Promise<void> {
     accountType: 'researcher' as const,
     subscriberCount: 0, // set below from actual subscription rows
     createdAt: new Date(now - (560 + randInt(0, 90)) * DAY),
-  }));
+  })).map((user) => ({ ...user, emailVerifiedAt: user.createdAt })); // demo addresses count as confirmed
 
   // ---- Subscriptions (each user follows 2–5 others) ------------------------
   const subscriptions: { subscriberId: string; channelId: string; createdAt: Date }[] = [];

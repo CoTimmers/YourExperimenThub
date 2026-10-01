@@ -263,6 +263,7 @@ describe('hand-written schema objects (init migration, section 3)', () => {
     expect(columns.map((column) => `${column.table_name}.${column.column_name}:${column.udt_name}${column.is_nullable === 'YES' ? '?' : ''}`)).toEqual([
       'AccountDeletionJournal.accountType:AccountType',
       'AccountDeletionJournal.choice:DeletionChoice?',
+      'AccountToken.purpose:AccountTokenPurpose',
       'ResearchEnvironment.packages:jsonb',
       'ResearchEnvironment.status:EnvironmentStatus',
       'ResearchExperiment.algorithmAssignmentMode:AlgorithmAssignmentMode',

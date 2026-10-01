@@ -15,12 +15,16 @@
 //   node scripts/e2e-python-project.mjs [BASE_URL]     # default http://localhost:8080
 //   RESEARCHER_SIGNUP_CODE=...                          # when sign-up is gated
 //   E2E_ENVIRONMENT_TIMEOUT_S=600                        # environment build wait
+//   E2E_ACCOUNT_LINKS_CMD=...                           # how the researcher's email confirmation
+//                                                       # link is issued (scripts/e2e-account-links.mjs)
 //
 // Requires the executor overlay (docker-compose.executor.yml) to be running.
 // Without gVisor (runc only, development): SANDBOX_RUNTIME=runc
 // EXECUTOR_ALLOW_INSECURE_RUNTIME=true for the executor and
 // ALLOW_INSECURE_EXECUTOR=true for the API, which otherwise reports
 // pythonProjects=false for an executor with insecureRuntime.
+
+import { accountLink, linkToken } from './e2e-account-links.mjs';
 
 const BASE_URL = (process.argv[2] ?? process.env.BASE_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 const RESEARCHER_SIGNUP_CODE = process.env.RESEARCHER_SIGNUP_CODE ?? '';
@@ -104,7 +108,22 @@ async function registerUser(label, accountType) {
     throw new Error(`register: ${json?.error?.message ?? 'forbidden'} — set RESEARCHER_SIGNUP_CODE`);
   }
   expectStatus(res, json, 201, 'register');
-  return { token: json.accessToken, id: json.user.id };
+  return { token: json.accessToken, id: json.user.id, email: body.email };
+}
+
+/**
+ * A researcher confirms their email address before research actions (unless
+ * the server does not require it): the one-time link comes from the operator
+ * command in the API image (scripts/e2e-account-links.mjs).
+ */
+async function confirmResearcherEmail(user) {
+  const capabilities = await api('GET', '/api/v1/capabilities');
+  expectStatus(capabilities.res, capabilities.json, 200, 'capabilities');
+  if (capabilities.json?.emailVerificationRequired === false) return 'not required';
+  const url = await accountLink('verify-email', user.email);
+  const { res, json } = await patientApi('POST', '/api/v1/auth/email/verify', { body: { token: linkToken(url) } });
+  expectStatus(res, json, 200, 'email confirmation');
+  return 'confirmed';
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +269,7 @@ function syncBody(environmentId) {
 async function main() {
   console.log(dim(`BASE_URL = ${BASE_URL}`));
   const researcher = await step('register researcher', () => registerUser('proj', 'researcher'));
+  await step('the researcher confirms their email address (one-time link)', () => confirmResearcherEmail(researcher));
 
   await step('capabilities report Python projects', async () => {
     const { res, json } = await api('GET', '/api/v1/research/capabilities', { token: researcher.token });

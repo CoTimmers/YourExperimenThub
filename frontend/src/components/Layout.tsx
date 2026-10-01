@@ -2,6 +2,7 @@ import { Suspense } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { participantStrings, useShellLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { isStudyRoute } from '../lib/studyShell.ts'
+import EmailVerificationBanner from './EmailVerificationBanner.tsx'
 import Navbar from './Navbar.tsx'
 import Sidebar from './Sidebar.tsx'
 import Spinner from './Spinner.tsx'
@@ -43,6 +44,8 @@ export default function Layout() {
       <div className="app-body">
         {videoSurface && <Sidebar />}
         <main className={videoSurface ? 'app-main' : 'app-main app-main--wide'}>
+          {/* A researcher's unconfirmed address (never inside a study). */}
+          {!studyMode && <EmailVerificationBanner />}
           <Suspense
             fallback={
               <div className="page-fallback">

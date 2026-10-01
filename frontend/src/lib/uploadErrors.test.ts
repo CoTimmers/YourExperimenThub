@@ -33,6 +33,7 @@ describe('uploadErrorMessage', () => {
 
   it('covers the account type, the hourly limit, the network and unknown failures', () => {
     expect(uploadErrorMessage(new ApiError(403, 'FORBIDDEN', 'Only researcher accounts can upload videos'))).toBe('Only researcher accounts can upload videos.')
+    expect(uploadErrorMessage(new ApiError(403, 'EMAIL_NOT_VERIFIED', 'Confirm your email address first'))).toMatch(/^Confirm your email address before uploading/)
     expect(uploadErrorMessage(new ApiError(429, 'RATE_LIMITED', 'Too many'))).toMatch(/10 uploads per hour/)
     expect(uploadErrorMessage(new ApiError(0, 'NETWORK', 'Network error during upload'))).toBe('Network error during upload. Check your connection and try again.')
     expect(uploadErrorMessage(new ApiError(400, 'VALIDATION', 'title: Title is required'))).toBe('title: Title is required')

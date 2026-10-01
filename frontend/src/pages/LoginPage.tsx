@@ -11,6 +11,7 @@ import { storedOutboxItemCount } from '../lib/experiments/outbox.ts'
 import { activeAccountStorageScope } from '../lib/experiments/storage.ts'
 import { redirectTarget } from '../lib/safeRedirect.ts'
 import { AUTH_LIMITS } from '../lib/authLimits.ts'
+import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -58,6 +59,8 @@ export default function LoginPage() {
     return owner !== 'anonymous' && storedOutboxItemCount(owner) > 0
   })
   useStudyLanguage(studyLanguage)
+  // "Forgot your password?" only where the server can email the link.
+  const { capabilities } = usePlatformCapabilities()
 
   const roleFromState = (location.state as { role?: unknown } | null)?.role
   const roleQuery = searchParams.get('role')
@@ -234,6 +237,17 @@ export default function LoginPage() {
               </button>
             </div>
             {fieldErrors.password && <div className="form-error">{fieldErrors.password}</div>}
+            {capabilities?.accountEmails && (
+              <div style={{ marginTop: 6, fontSize: 13 }}>
+                <Link
+                  to={withLanguageParam('/forgot-password', studyLanguage)}
+                  state={{ email: email.trim() }}
+                  style={{ color: 'var(--link)' }}
+                >
+                  {(t ?? participantStrings('en')).auth.forgotPassword}
+                </Link>
+              </div>
+            )}
           </div>
 
           <button

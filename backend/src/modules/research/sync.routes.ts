@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Prisma } from '@prisma/client';
-import { requireResearcher } from '../../lib/authz.js';
+import { requireConfirmedEmail, requireResearcher } from '../../lib/authz.js';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { studyPlatformVideosAvailable } from '../../lib/videos.js';
 import { isUniqueConstraintError, lockRowForUpdate, prisma } from '../../lib/prisma.js';
@@ -234,6 +234,8 @@ export default async function syncRoutes(app: FastifyInstance) {
       });
       // A foreign id is indistinguishable from a missing one (no existence oracle).
       if (existing && existing.ownerId !== ownerId) throw notFound('Experiment not found');
+      // Creating a study (a new one, or a copy of a shared dataset) needs a confirmed address.
+      if (!existing) requireConfirmedEmail(req);
       if (existing && body.experiment.syncVersion !== existing.syncVersion) {
         throw conflict('This experiment changed on the server. Refresh before saving again.');
       }
@@ -686,6 +688,8 @@ export default async function syncRoutes(app: FastifyInstance) {
     });
     if (!existing) throw notFound('Experiment not found');
     const resultingStatus = body.status ?? existing.status;
+    // Publishing needs a confirmed address; unpublishing, archiving and sharing choices do not.
+    if (resultingStatus === 'published' && existing.status !== 'published') requireConfirmedEmail(req);
     if (sharingAfterPatch(existing, body) && resultingStatus !== 'published') {
       throw badRequest('Only published experiments can share a public dataset');
     }

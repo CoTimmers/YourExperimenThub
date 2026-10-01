@@ -20,9 +20,13 @@ export async function buildTestApp(): Promise<FastifyInstance> {
   return app;
 }
 
-/** Inserts a user directly and mints a valid access token for it. */
+/**
+ * Inserts a user directly and mints a valid access token for it. Its email
+ * address is confirmed unless `emailVerified: false` (researchers need a
+ * confirmed address for research actions).
+ */
 export async function createTestUser(
-  options: { accountType?: TestAccountType; email?: string; handle?: string } = {},
+  options: { accountType?: TestAccountType; email?: string; handle?: string; emailVerified?: boolean } = {},
 ): Promise<TestUser> {
   const { prisma } = await import('../../src/lib/prisma.js');
   const { signAccessToken } = await import('../../src/plugins/auth.js');
@@ -39,6 +43,7 @@ export async function createTestUser(
       displayName: `Test ${handle}`,
       avatarColor: '#3C3C3B',
       accountType,
+      emailVerifiedAt: options.emailVerified === false ? null : new Date(),
     },
   });
   const accessToken = signAccessToken({

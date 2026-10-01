@@ -24,13 +24,17 @@
 //     none of the post-backup changes.
 //
 // The server must accept uploads (VIDEO_UPLOADS_ENABLED=true) and open
-// researcher sign-up (ALLOW_OPEN_RESEARCHER_SIGNUP=true). Exits non-zero on
-// the first failed check.
+// researcher sign-up (ALLOW_OPEN_RESEARCHER_SIGNUP=true). The researcher
+// confirms their email address with a link from the operator command in the
+// API image (scripts/e2e-account-links.mjs; the test's COMPOSE_* variables
+// select the stack); the confirmation is part of the backed-up state.
+// Exits non-zero on the first failed check.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { accountLink, linkToken } from './e2e-account-links.mjs';
 
 const [command, baseArg, stateFile] = process.argv.slice(2);
 if (!['seed', 'mutate', 'verify'].includes(command) || !baseArg || !stateFile) {
@@ -216,6 +220,10 @@ async function seed() {
   const capabilities = await expectJson('GET', '/api/v1/capabilities', 200);
   assert(capabilities.videoUploads === true, 'the server must accept uploads (VIDEO_UPLOADS_ENABLED=true)');
   const researcher = await register('researcher', 'res');
+  if (capabilities.emailVerificationRequired) {
+    const { res, json } = await authApi('/api/v1/auth/email/verify', { token: linkToken(await accountLink('verify-email', researcher.email)) });
+    assert(res.status === 200, `email confirmation: ${res.status} ${json?.error?.message ?? ''}`);
+  }
   const participant = await register('participant', 'part');
   const leaver = await register('participant', 'leave');
 

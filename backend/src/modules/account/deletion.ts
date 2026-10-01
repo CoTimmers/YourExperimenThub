@@ -169,6 +169,8 @@ export async function requestAccountDeletion(userId: string, choice: DeletionCho
       skipDuplicates: true,
     });
     await tx.refreshToken.deleteMany({ where: { userId } });
+    // Password reset and email confirmation links stop working with the account.
+    await tx.accountToken.deleteMany({ where: { userId } });
     return true;
   }, SHORT_TRANSACTION);
 }

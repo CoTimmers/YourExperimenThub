@@ -171,6 +171,7 @@ export async function* personalDataChunks(userId: string, now = new Date()): Asy
       avatarColor: user.avatarColor,
       accountType: user.accountType,
       createdAt: user.createdAt.toISOString(),
+      emailVerifiedAt: iso(user.emailVerifiedAt),
       subscriberCount: user.subscriberCount,
       storageUsedBytes: user.storageUsedBytes.toString(),
     },
@@ -192,6 +193,24 @@ export async function* personalDataChunks(userId: string, now = new Date()): Asy
       select: { id: true, createdAt: true, expiresAt: true, revokedAt: true },
     }),
     (token) => ({ createdAt: token.createdAt.toISOString(), expiresAt: token.expiresAt.toISOString(), replacedAt: iso(token.revokedAt) }),
+  ));
+
+  // Links emailed to the account (password reset, email confirmation): what
+  // each was for, when it was sent, expires or stopped working; never the token or its hash.
+  yield ',"emailLinks":';
+  yield* jsonArrayChunks(keysetBatches(
+    (after: { createdAt: Date; id: string } | null) => prisma.accountToken.findMany({
+      where: { userId, ...afterTimeAndId('createdAt', 'id', after) },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: EXPORT_ROWS,
+      select: { id: true, purpose: true, createdAt: true, expiresAt: true, consumedAt: true },
+    }),
+    (link) => ({
+      purpose: link.purpose,
+      sentAt: link.createdAt.toISOString(),
+      expiresAt: link.expiresAt.toISOString(),
+      usedOrReplacedAt: iso(link.consumedAt),
+    }),
   ));
 
   yield ',"videos":';

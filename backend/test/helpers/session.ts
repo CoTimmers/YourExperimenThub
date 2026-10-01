@@ -29,6 +29,8 @@ export interface RegisterBody {
   privacyNoticeAcknowledged?: boolean;
   /** Participants only: "may contact me again for future studies". */
   contactAgain?: boolean;
+  /** Participants only: the study link's language (the email confirmation's language). */
+  language?: string;
 }
 
 /** A valid registration: researchers get a handle and display name, participants credentials only. */

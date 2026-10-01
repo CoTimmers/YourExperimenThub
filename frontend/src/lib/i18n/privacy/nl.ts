@@ -20,6 +20,7 @@ export const nl: PrivacyNoticeText = {
         'Uw account: uw e-mailadres, uw wachtwoord (alleen als veilige, onomkeerbare hash), uw type account en, voor onderzoekers, de kanaalnaam en beschrijving die ze kozen. Deelnemersaccounts krijgen een gegenereerde naam, zodat geen enkele onderzoeks-ID een openbare naam wordt.',
         'Uw keuzes: of onderzoeksteams u opnieuw mogen contacteren voor toekomstige onderzoeken, dat u deze verklaring hebt gelezen, en wanneer u die keuzes maakte.',
         'Aanmeldsessies: wanneer elke aanmelding is gestart en wanneer ze verloopt (hoogstens 30 dagen). De sessiesleutel zelf wordt alleen als hash bewaard.',
+        'Links per e-mail: of en wanneer u uw e-mailadres hebt bevestigd en, voor elke link die het platform u stuurt om uw adres te bevestigen of een nieuw wachtwoord te kiezen, wanneer die werd verzonden, wanneer die verloopt (hoogstens 48 uur) en of die werd gebruikt. De link zelf wordt alleen als hash bewaard.',
         'Uw deelname aan onderzoeken: voor elk onderzoek waaraan u deelneemt, een onderzoeksspecifieke deelnemers-ID die het platform toekent, de rekruterings-ID die u invoert (bijvoorbeeld uw Prolific-ID), de onderzoeksgroep waarin u terechtkwam, wanneer u deelnam en akkoord ging met de onderzoeksinformatie, wat u in het onderzoek deed (getoonde en bekeken video’s, kijktijd, beoordelingen, keuzes, geschreven feedback) en uw antwoorden op de slotvragen.',
         'Uw activiteit buiten onderzoeken: reacties, likes, abonnementen, kijkgeschiedenis en, als u video’s uploadt, die video’s en hun gegevens. Onderzoeken die een van uw video’s gebruiken, tonen de titel, beschrijving, tags, miniatuur en uw kanaalnaam alleen zolang de video openbaar of niet-vermeld is: wordt hij privé gemaakt of verwijderd, dan verdwijnen ze uit alle onderzoeken.',
         'Uitnodigingen: als een onderzoeksteam u per e-mail uitnodigt, uw e-mailadres en of de uitnodiging werd verzonden en aanvaard.',
@@ -51,7 +52,7 @@ export const nl: PrivacyNoticeText = {
       heading: 'Andere diensten',
       items: [
         'Onderzoeken kunnen video’s, en hun voorbeeldafbeeldingen, tonen van YouTube of van andere websites die het onderzoeksteam kiest. Wanneer ze worden getoond, ontvangt die website uw IP-adres en technische informatie van uw browser. YouTube-video’s worden ingesloten in de privacyvriendelijke modus.',
-        'Als de beheerder het verzenden van e-mails heeft ingesteld, worden uitnodigingsmails via zijn e-maildienst verzonden.',
+        'Als de beheerder het verzenden van e-mails heeft ingesteld, worden de e-mails van het platform — uitnodigingen, links om uw e-mailadres te bevestigen en om uw wachtwoord opnieuw in te stellen — via zijn e-maildienst verzonden, die uw e-mailadres ontvangt.',
       ],
     },
     {
@@ -66,7 +67,7 @@ export const nl: PrivacyNoticeText = {
       items: [
         'Accountgegevens: tot u uw account verwijdert.',
         'Onderzoeksgegevens: zolang het onderzoeksteam zijn onderzoek bewaart. Wanneer u uw account verwijdert, kiest u of uw onderzoeksgegevens worden verwijderd of zonder koppeling met uw account bewaard; gepseudonimiseerde kopieën die andere onderzoekers al van een gedeelde dataset hebben gemaakt, zijn niet aan uw account gekoppeld en blijven bestaan.',
-        'Aanmeldsessies: hoogstens 30 dagen. Codes voor het tellen van weergaven: hoogstens 24 uur.',
+        'Aanmeldsessies: hoogstens 30 dagen. Links per e-mail: verwijderd hoogstens een dag nadat ze verlopen. Codes voor het tellen van weergaven: hoogstens 24 uur.',
         'Back-ups: kopieën van de database en van geüploade video’s, die alleen worden bewaard om het platform na een storing te herstellen, hoogstens {backupDays} dagen. Gegevens die u verwijdert, bijvoorbeeld door uw account te verwijderen, verdwijnen eruit wanneer ze verlopen.',
         'Serverlogboeken: hoogstens {logDays} dagen, daarna automatisch verwijderd.',
       ],

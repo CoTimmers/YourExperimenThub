@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { config } from '../../config.js';
+import { emailDeliveryConfigured, platformHost, sendEmail, type EmailMessage } from '../../lib/email.js';
 import { AppError } from '../../lib/errors.js';
 import { lockRowForUpdate, prisma } from '../../lib/prisma.js';
 import { participantIdDigest } from './identity-keys.js';
@@ -33,7 +34,6 @@ export interface InvitationSummary {
 type InvitationRow = Prisma.ResearchExperimentInvitationGetPayload<{}>;
 
 const DELIVERY_CONCURRENCY = 4;
-const DELIVERY_TIMEOUT_MS = 20_000;
 /**
  * A `queued` delivery older than this never reported back (process died) and
  * counts as failed. It must exceed the longest legitimate batch: 250 emails /
@@ -98,7 +98,7 @@ export function toInvitationSummary(row: InvitationRow, now = new Date()): Invit
 }
 
 export function invitationDeliveryConfigured(): boolean {
-  return Boolean(config.RESEND_API_KEY);
+  return emailDeliveryConfigured();
 }
 
 /**
@@ -123,15 +123,6 @@ export function parseParticipantEmails(stored: Prisma.JsonValue): string[] {
   ));
 }
 
-/** The host participants see in the email: operator configuration, never researcher input. */
-function platformHost(): string {
-  try {
-    return new URL(config.PUBLIC_APP_URL).host;
-  } catch {
-    return 'the study platform';
-  }
-}
-
 /**
  * The invitation email, in the study's participant language
  * (invitation-email.ts). Sender (EMAIL_FROM) and subject are the platform's —
@@ -139,33 +130,8 @@ function platformHost(): string {
  * researcher-controlled text is the study name, quoted in the body
  * (HTML-escaped), so the feature cannot be used to send arbitrary mail.
  */
-export function invitationEmail(input: { to: string; studyName: string; inviteUrl: string; language: ParticipantLanguage }) {
-  return {
-    from: config.EMAIL_FROM,
-    to: [input.to],
-    ...invitationEmailContent({ ...input, host: platformHost() }),
-  };
-}
-
-async function sendWithResend(input: {
-  to: string;
-  studyName: string;
-  inviteUrl: string;
-  language: ParticipantLanguage;
-}): Promise<void> {
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.RESEND_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(invitationEmail(input)),
-    signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300);
-    throw new Error(`Email provider returned ${response.status}: ${detail}`);
-  }
+export function invitationEmail(input: { to: string; studyName: string; inviteUrl: string; language: ParticipantLanguage }): EmailMessage {
+  return { to: input.to, ...invitationEmailContent({ ...input, host: platformHost() }) };
 }
 
 interface DeliveryJob {
@@ -194,12 +160,12 @@ async function deliverInvitations(
 ): Promise<void> {
   await mapWithConcurrency(jobs, DELIVERY_CONCURRENCY, async (job) => {
     try {
-      await sendWithResend({
+      await sendEmail(invitationEmail({
         to: job.email,
         studyName: study.studyName,
         inviteUrl: job.inviteUrl,
         language: study.language,
-      });
+      }));
       await recordDelivery(job, { deliveryStatus: 'sent', deliveryError: '', sentAt: new Date() });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Email delivery failed';

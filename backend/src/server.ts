@@ -5,6 +5,7 @@ import { storage } from './lib/storage.js';
 import { viewCounts } from './modules/videos/view-counts.js';
 import { startAccountDeletionSupervisor } from './modules/account/deletion.js';
 import { pruneDeletionJournal } from './modules/account/deletion-journal.js';
+import { waitForAccountEmails } from './modules/auth/account-emails.js';
 import { startResearchVideoEnrichmentWorker } from './modules/research/enrichment.js';
 import { startEnvironmentRefreshWorker } from './modules/research/environments.js';
 import { waitForInvitationDeliveries } from './modules/research/invitations.js';
@@ -27,7 +28,9 @@ const environmentRefresh = isTest ? null : startEnvironmentRefreshWorker(app.log
 const accountDeletions = isTest ? null : startAccountDeletionSupervisor(app.log);
 
 // Retention: view-dedup rows only matter within their 6 h bucket, expired
-// refresh-token rows no longer contribute to rotation/reuse detection, and a
+// refresh-token rows no longer contribute to rotation/reuse detection, an
+// expired email link (password reset, email confirmation) is useless — and
+// older than the hour its row counts toward the account's email cap — and a
 // deletion-journal row is useless once every backup that could hold its
 // account has expired. Run at startup and daily; idempotent deletes are safe
 // when N replicas execute it.
@@ -38,6 +41,7 @@ const runRetention = async () => {
       where: { createdAt: { lt: new Date(now.getTime() - 24 * 3600 * 1000) } },
     }),
     prisma.refreshToken.deleteMany({ where: { expiresAt: { lt: now } } }),
+    prisma.accountToken.deleteMany({ where: { expiresAt: { lt: now } } }),
   ]);
   await pruneDeletionJournal(now);
 };
@@ -94,6 +98,7 @@ const shutdown = async (signal: string) => {
     await abortActiveSyntheticRuns('Interrupted: server shutdown', app.log);
     await app.close();
     await waitForInvitationDeliveries();
+    await waitForAccountEmails();
     await prisma.$disconnect();
     process.exit(0);
   } catch (err) {

@@ -58,10 +58,17 @@ model User {
   // backoff after REAUTH_FREE_FAILURES failures; reset by a correct password).
   reauthFailures              Int             @default(0)
   reauthLockedUntil           DateTime?
+  // When the owner opened an email confirmation link (or a password reset
+  // link, which proves the same); null until then. Researchers need it before
+  // creating or publishing studies, sending invitations, uploading videos and
+  // building environments unless EMAIL_VERIFICATION_REQUIRED=false
+  // (API-CONTRACT.md "Auth").
+  emailVerifiedAt             DateTime?
 
   videos                  Video[]
   comments                Comment[]
   refreshTokens           RefreshToken[]
+  accountTokens           AccountToken[]
   videoReactions          VideoReaction[]
   commentLikes            CommentLike[]
   subscriptions           Subscription[]                  @relation("subscriber")
@@ -129,6 +136,28 @@ model RefreshToken {
   createdAt DateTime  @default(now())
 
   @@index([userId])
+  // Retention job deletes expired rows daily.
+  @@index([expiresAt])
+}
+
+// One-time links sent by email (modules/auth/account-tokens.ts): a password
+// reset (1 hour) or an email confirmation (48 hours). Only the SHA-256 of the
+// random token is stored. A token stops working once used, when a newer one of
+// the same purpose is issued, and — a reset — when the password changes
+// (`consumedAt`); the account's deletion deletes them. The rows of the last
+// hour also bound how many emails an account receives; the retention job
+// deletes expired rows.
+model AccountToken {
+  id         String              @id
+  userId     String
+  user       User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose    AccountTokenPurpose
+  tokenHash  String              @unique
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime            @default(now())
+
+  @@index([userId, purpose, createdAt])
   // Retention job deletes expired rows daily.
   @@index([expiresAt])
 }
@@ -718,6 +747,12 @@ enum AccountType {
 enum DeletionChoice {
   withdraw
   anonymize
+}
+
+// What a one-time email link (AccountToken) is for.
+enum AccountTokenPurpose {
+  password_reset
+  email_verification
 }
 
 enum VideoVisibility {

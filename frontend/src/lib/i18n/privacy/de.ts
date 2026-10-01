@@ -20,6 +20,7 @@ export const de: PrivacyNoticeText = {
         'Ihr Konto: Ihre E-Mail-Adresse, Ihr Passwort (nur als sicherer, nicht umkehrbarer Hash), Ihren Kontotyp und bei Forschenden den gewählten Kanalnamen und die Kanalbeschreibung. Teilnahmekonten erhalten einen generierten Namen, sodass keine Studienkennung zu einem öffentlichen Namen wird.',
         'Ihre Entscheidungen: ob Forschungsteams Sie für künftige Studien erneut kontaktieren dürfen, dass Sie diese Hinweise gelesen haben, und wann Sie diese Entscheidungen getroffen haben.',
         'Anmeldesitzungen: wann jede Anmeldung erstellt wurde und wann sie abläuft (höchstens 30 Tage). Der Sitzungsschlüssel selbst wird nur als Hash gespeichert.',
+        'Links per E-Mail: ob und wann Sie Ihre E-Mail-Adresse bestätigt haben und für jeden Link, den die Plattform Ihnen zur Bestätigung Ihrer Adresse oder zum Wählen eines neuen Passworts sendet, wann er versendet wurde, wann er abläuft (höchstens 48 Stunden) und ob er verwendet wurde. Der Link selbst wird nur als Hash gespeichert.',
         'Ihre Teilnahme an Studien: für jede Studie, an der Sie teilnehmen, eine von der Plattform vergebene studienspezifische Teilnehmer-ID, die Rekrutierungs-ID, die Sie eingeben (zum Beispiel Ihre Prolific-ID), die Studiengruppe, der Sie zugeteilt wurden, wann Sie beigetreten sind und den Studieninformationen zugestimmt haben, was Sie in der Studie getan haben (angezeigte und angesehene Videos, Wiedergabedauer, Bewertungen, Auswahlen, schriftliches Feedback) und Ihre Antworten auf die abschließenden Fragen.',
         'Ihre Aktivität außerhalb von Studien: Kommentare, „Mag ich“-Angaben, Abonnements, Wiedergabeverlauf und, falls Sie Videos hochladen, diese Videos und ihre Angaben. Studien, die eines Ihrer Videos verwenden, zeigen Titel, Beschreibung, Schlagwörter, Vorschaubild und Ihren Kanalnamen nur, solange es öffentlich oder nicht gelistet ist: Wird es privat geschaltet oder gelöscht, verschwinden diese Angaben aus allen Studien.',
         'Einladungen: wenn ein Forschungsteam Sie per E-Mail einlädt, Ihre E-Mail-Adresse und ob die Einladung versendet und angenommen wurde.',
@@ -51,7 +52,7 @@ export const de: PrivacyNoticeText = {
       heading: 'Andere Dienste',
       items: [
         'Studien können Videos und deren Vorschaubilder von YouTube oder von anderen Websites zeigen, die das Forschungsteam auswählt. Werden sie angezeigt, erhält diese Website Ihre IP-Adresse und technische Informationen Ihres Browsers. YouTube-Videos werden im erweiterten Datenschutzmodus eingebettet.',
-        'Hat der Betreiber den E-Mail-Versand eingerichtet, werden Einladungs-E-Mails über seinen E-Mail-Dienstleister versendet.',
+        'Hat der Betreiber den E-Mail-Versand eingerichtet, werden die E-Mails der Plattform – Einladungen, Links zur Bestätigung der E-Mail-Adresse und zum Zurücksetzen des Passworts – über seinen E-Mail-Dienstleister versendet, der Ihre E-Mail-Adresse erhält.',
       ],
     },
     {
@@ -66,7 +67,7 @@ export const de: PrivacyNoticeText = {
       items: [
         'Kontodaten: bis Sie Ihr Konto löschen.',
         'Studiendaten: solange das Forschungsteam seine Studie aufbewahrt. Wenn Sie Ihr Konto löschen, entscheiden Sie, ob Ihre Studiendaten gelöscht oder ohne Verbindung zu Ihrem Konto aufbewahrt werden; pseudonymisierte Kopien, die andere Forschende bereits aus einem geteilten Datensatz erstellt haben, sind nicht mit Ihrem Konto verknüpft und bleiben erhalten.',
-        'Anmeldesitzungen: höchstens 30 Tage. Codes zur Zählung von Aufrufen: höchstens 24 Stunden.',
+        'Anmeldesitzungen: höchstens 30 Tage. Links per E-Mail: spätestens einen Tag nach ihrem Ablauf gelöscht. Codes zur Zählung von Aufrufen: höchstens 24 Stunden.',
         'Sicherungen: Kopien der Datenbank und der hochgeladenen Videos, die nur aufbewahrt werden, um die Plattform nach einem Ausfall wiederherzustellen, höchstens {backupDays} Tage lang. Daten, die Sie löschen, zum Beispiel durch das Löschen Ihres Kontos, verschwinden daraus, wenn die Sicherungen ablaufen.',
         'Serverprotokolle: höchstens {logDays} Tage, danach automatisch gelöscht.',
       ],

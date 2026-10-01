@@ -47,8 +47,17 @@ at http://localhost:3001.
     backup and log retentions — `{backupDays}` and `{logDays}` in the
     texts, each with a fallback text while unknown — come from
     `GET /capabilities`) and `AccountSettingsPage.tsx`
-    (`/account`: contact consent, "Download my data", account deletion;
-    constants in `lib/accountContract.ts`, drift-tested).
+    (`/account`: email confirmation status and "Send a new confirmation
+    link", contact consent, "Download my data", account deletion;
+    constants in `lib/accountContract.ts`, drift-tested);
+  - `ForgotPasswordPage.tsx`, `ResetPasswordPage.tsx` and
+    `VerifyEmailPage.tsx` (`/forgot-password`, `/reset-password#<token>`,
+    `/verify-email#<token>`): the account links, in the participant languages
+    (`?lang=`); `lib/useAccountLinkToken.ts` reads the token from the URL
+    fragment and removes it from the address bar; error codes in
+    `lib/accountLinks.ts` (drift-tested). `components/EmailVerificationBanner.tsx`
+    (in the layout) tells a researcher with an unconfirmed address what is
+    blocked and sends a new link.
 - `src/components/` contains reusable interface elements, including the
   `DatabaseViewer` shared by the dashboard and public datasets.
 - `src/api/client.ts` owns authentication-aware HTTP behavior (in-memory access

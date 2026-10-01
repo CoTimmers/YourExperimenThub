@@ -27,7 +27,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 function account(id: string): User {
-  return { id, email: `${id}@example.com`, handle: id, displayName: id, description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
+  return { id, email: `${id}@example.com`, handle: id, displayName: id, description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
 }
 
 let root: Root | null = null

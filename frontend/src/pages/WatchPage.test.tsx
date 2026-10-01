@@ -34,7 +34,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const PARTICIPANT_ID = 'p-0123456789abcdef0123'
-const participant: User = { id: 'participant-1', email: 'p@example.com', handle: 'participant_x', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null }
+const participant: User = { id: 'participant-1', email: 'p@example.com', handle: 'participant_x', displayName: 'Participant', description: '', avatarColor: '#000', accountType: 'participant', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true }
 
 function auth(current: User | null): AuthContextValue {
   return {
