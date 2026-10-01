@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Callable, Iterator
 
-from .budget import ByteBudget, Reservation, budget_report
+from .budget import ByteBudget, Reservation, budget_report, sandbox_budget_exceeds_host
 from .builds import BuildManager, BuildQueueFull, DockerBuildDriver, StorageFull
 from .config import BASE_ID, SANDBOX_LABEL, Config
 from .dockercli import DockerCli, DockerError, SandboxSpec, sandbox_run_args
@@ -206,8 +206,9 @@ class ExecutorService:
         self.runtime_detail = "not checked yet"
         self.runtime_checked_at: float | None = None
         self.fatal_error: str | None = None
+        # Builds take their memory from the pool's sandbox memory budget.
         self.builds = BuildManager(config, build_driver or DockerBuildDriver(cli, config), config.base_image_tag,
-                                   self.base_packages, clock, log)
+                                   self.base_packages, clock, log, reserve_memory=self.pool.reserve_memory)
         # C-2: request bodies are admitted against this budget before they
         # are read (httpserver) and give it back as they are handed over.
         self.body_budget = ByteBudget(config.body_budget_bytes)
@@ -259,9 +260,15 @@ class ExecutorService:
                  registeredRuntimes=registered, orphanSandboxesRemoved=removed, baseImage=config.base_image_tag,
                  basePython=self.base_python, basePackages=len(self.base_packages))
         self._check_scratch_dir()
+        self.builds.env_bytes(fresh=True)  # /readyz reports the cached value
         fits, budget = budget_report(config, self.cgroup_root)
         if fits:
             self.log("resource_budget_ok", **budget)
+            if sandbox_budget_exceeds_host(config, self.cgroup_root):
+                self.log("sandbox_memory_budget_exceeds_host", level="warning", **budget, detail=(
+                    "The sandbox memory budget alone is larger than this machine's RAM: set SANDBOX_MEMORY_BUDGET_MB "
+                    "(or lower MAX_WARM_SANDBOXES, MAX_CONCURRENT_VALIDATIONS, SANDBOX_MEMORY_MB, BUILD_MEMORY_MB) to "
+                    "what the host can give the sandboxes beside the rest of the stack (OPERATIONS.md \"Sizing\")."))
         else:
             detail = (
                 "The container's mem_limit / pids_limit is below the executor's worst case: raise EXECUTOR_MEM_LIMIT "
@@ -451,7 +458,7 @@ class ExecutorService:
     # -- readiness ---------------------------------------------------------------------
 
     def readiness(self) -> tuple[int, dict[str, Any]]:
-        env_bytes = self.builds.env_bytes()
+        env_bytes = self.builds.env_bytes(cached=True)
         with self._active_lock:
             active = self._active
         ready = self.base_ready and self.runtime_ok and active < self.config.max_concurrent_executions
@@ -477,6 +484,8 @@ class ExecutorService:
             "maxPendingBuilds": self.config.max_pending_builds,
             "bodyBytesInFlight": self.body_budget.in_use,
             "bodyBudgetBytes": self.config.body_budget_bytes,
+            "sandboxMemoryInUseMb": self.pool.memory.in_use,
+            "sandboxMemoryBudgetMb": self.config.sandbox_memory_budget_mb,
             "dockerVersion": self.docker_version,
             "baseBuilding": self.base_building,
         }
@@ -630,7 +639,8 @@ class ExecutorService:
                         result = run_validation(self.config, self.pool, image=image, payload=payload,
                                                 rank_message=rank_message, candidate_ids=candidate_ids, limit=limit,
                                                 sort=sorted_ranking, generation=generation, clock=self.clock,
-                                                guard=lambda: self._require_generation(generation))
+                                                guard=lambda: self._require_generation(generation),
+                                                tenant_id=data["tenantId"])
                     except SandboxError as error:
                         raise self._map_sandbox_error(error, "load") from None
                 finally:

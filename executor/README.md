@@ -52,7 +52,9 @@ Tests:
 ```bash
 python3 -m unittest discover -s executor -p 'test_*.py' -v      # no Docker: fake docker CLI + real agent locally
                                                                # (test_hardening.py: output discipline, nonces,
-                                                               #  tenant caps, build queue, runtime canary)
+                                                               #  tenant caps, build queue, runtime canary;
+                                                               #  test_memory_budget.py: the shared sandbox memory
+                                                               #  budget and the documented small-host profiles)
 EXECUTOR_INTEGRATION=1 SANDBOX_RUNTIME=runc EXECUTOR_ALLOW_INSECURE_RUNTIME=true \
   python3 -m unittest executor.test_integration -v              # real daemon (drop the two runc vars where gVisor is installed)
 ```
@@ -81,7 +83,7 @@ bodies are admitted first come, first served against the body budget.
 | Method | Path | Body → Response |
 |---|---|---|
 | GET | `/healthz` | `{ok: true}` (no auth; liveness) |
-| GET | `/readyz` | `200`/`503` `{ready, runtime, insecureRuntime, runtimeVerified, runtimeIsolation, runtimeDetail, bases: [{id, ready}], envBytes, envLimitBytes, warmSandboxes, maxWarmSandboxes, activeExecutions, maxConcurrentExecutions, maxExecutionsPerTenant, maxWarmSandboxesPerTenant, pendingBuilds, maxPendingBuilds, bodyBytesInFlight, bodyBudgetBytes, dockerVersion, baseBuilding, baseError?}` — `insecureRuntime` is `true` unless the runtime canary proved kernel isolation (see Security model); `ready` requires the base image and a verified (or explicitly accepted insecure) runtime |
+| GET | `/readyz` | `200`/`503` `{ready, runtime, insecureRuntime, runtimeVerified, runtimeIsolation, runtimeDetail, bases: [{id, ready}], envBytes, envLimitBytes, warmSandboxes, maxWarmSandboxes, activeExecutions, maxConcurrentExecutions, maxExecutionsPerTenant, maxWarmSandboxesPerTenant, pendingBuilds, maxPendingBuilds, bodyBytesInFlight, bodyBudgetBytes, sandboxMemoryInUseMb, sandboxMemoryBudgetMb, dockerVersion, baseBuilding, baseError?}` — `insecureRuntime` is `true` unless the runtime canary proved kernel isolation (see Security model); `ready` requires the base image and a verified (or explicitly accepted insecure) runtime. It never waits on Docker: `envBytes` is the value the executor keeps up to date itself (at startup and after every build or deletion), so the API's 2 s readiness timeout holds even when `docker images` is slow |
 | GET | `/bases` | `{items: [{id: "scientific-cpu-1", python, packages: [{name, version}]}]}` (from the bundled lock file) |
 | POST | `/environments` | `{tenantId, baseId, requirements}` → `202 {buildId, imageTag, status: "building"}` (started or already running), `200 {buildId, imageTag, status: "ready", sizeBytes, packages}` when the content-addressed image exists; `400 VALIDATION` (message names the line), `507 ENV_STORAGE_FULL`, `503 EXECUTOR_BUSY` + `Retry-After: 30` when `MAX_PENDING_BUILDS` builds are queued or running, or `MAX_BUILDS_PER_TENANT` for this tenant (joining a build of the same requirements that is already running is never refused) |
 | GET | `/environments/builds/:buildId` | `{buildId, imageTag, status: building\|ready\|failed, log (≤ 64 KB, tail), sizeBytes?, packages?, error?, durationMs?, cpuMs?}`; `404 BUILD_NOT_FOUND` after a restart |
@@ -93,7 +95,8 @@ bodies are admitted first come, first served against the body budget.
 
 Notes for the API client:
 
-- `tenantId` (required on `/rank`, `/projects/validate` and `/environments`) is the researcher the work runs for — the experiment owner for `/rank`; same format as the other opaque ids. It is used for fairness only (never as a Docker option or label): at most `MAX_EXECUTIONS_PER_TENANT` rank/validate calls in flight per tenant (a tenant over it waits `EXECUTION_QUEUE_TIMEOUT_SECONDS` without holding a global slot, then `503 EXECUTOR_BUSY`), `MAX_WARM_SANDBOXES_PER_TENANT` warm sandboxes (a tenant at its cap replaces its own least recently used idle sandbox; only a tenant below its cap may evict another tenant's — the global LRU idle one — when the pool is full), and `MAX_BUILDS_PER_TENANT` pending builds.
+- `tenantId` (required on `/rank`, `/projects/validate` and `/environments`) is the researcher the work runs for — the experiment owner for `/rank`; same format as the other opaque ids. It is used for fairness only (never as a Docker option or label): at most `MAX_EXECUTIONS_PER_TENANT` rank/validate calls in flight per tenant (a tenant over it waits `EXECUTION_QUEUE_TIMEOUT_SECONDS` without holding a global slot, then `503 EXECUTOR_BUSY`), `MAX_WARM_SANDBOXES_PER_TENANT` warm sandboxes (a tenant at its cap replaces its own least recently used idle sandbox; only a tenant below its cap may evict another tenant's — the global LRU idle one — when the pool is full), and `MAX_BUILDS_PER_TENANT` pending builds. The sandbox memory budget (below) evicts the tenant's own idle sandboxes before other tenants' ones.
+- **Sandbox memory budget** (`SANDBOX_MEMORY_BUDGET_MB`): every sandbox container — a warm sandbox being created, a validation run, a build — reserves its `--memory` (`SANDBOX_MEMORY_MB`, or `BUILD_MEMORY_MB` for a build) from one shared budget before `docker run`, and gives it back once the container is gone, on every path (success, project error, timeout, crash, start failure, revocation, cancellation). When a new one does not fit, idle warm sandboxes are evicted to make room — dead ones first, then the requesting researcher's own, then everyone's, least recently used first; never a checked-out one, and none at all when the idle ones together would not free enough. Still not enough: the request waits up to `EXECUTION_QUEUE_TIMEOUT_SECONDS` (FIFO: an earlier waiter, e.g. a build, is served first) and then gets `503 EXECUTOR_BUSY` + `Retry-After: 2` (the API falls back for that impression, or asks the researcher to retry a validation). A build waits in its background thread instead (the `POST /environments` already answered `202`), at most `BUILD_TIMEOUT_SECONDS`, and fails then with "No sandbox memory became free…"; the wait is not part of its `durationMs`/`cpuMs`, and deleting the environment meanwhile cancels it. A warm sandbox reuse (`warm: true`) reserves nothing more. The default (unset) is the sum of the per-kind caps, `(MAX_WARM_SANDBOXES + MAX_CONCURRENT_VALIDATIONS) × SANDBOX_MEMORY_MB + MAX_CONCURRENT_BUILDS × BUILD_MEMORY_MB` (10 240 MB with the defaults), which never binds — so a large host behaves as before; a small host sets it lower and lets the kinds share it (OPERATIONS.md "Sizing": 1 536 MB = one build and one warm sandbox, or two warm sandboxes, on a 4 GB VPS). The runtime canary (one fixed script, a second at most, every 30 min) is not counted.
 - The warm-sandbox key is `(tenantId, experimentId, projectHash, imageTag or "base", datasetVersion)`; `projectHash` and `datasetVersion` are opaque strings (`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$`). A new key for the same experiment replaces its sandbox.
 - A `422` at stage `rank`/`output` leaves the sandbox warm (the next request is served by it); errors at `load`/`init`/`fit`, timeouts, crashes and protocol violations discard it.
 - A warm sandbox is **checked out** by the request that found it, atomically under the pool lock: another tenant's eviction, the idle reaper or a replacement never takes it before that request's call has ended (a replaced sandbox of the same experiment is closed by its last user). A warm sandbox found dead before its call started (the container died for an infrastructure reason: daemon restart, OOM kill from outside, …) is dropped and the request is retried once on a fresh sandbox — with the request's `files`/`dataset` when it carries them, otherwise `409 SANDBOX_COLD` asks the API to resend them — never reported as the researcher's `422 PROJECT_ERROR`.
@@ -122,7 +125,7 @@ Consequences and mitigations:
   `--network none`, `--read-only`, tmpfs `/tmp` (64 MB, `mode=1777`) and
   `/work` (256 MB, owned by the sandbox uid, `mode=0700` — explicit because
   Docker otherwise copies the image mountpoint's root-owned mode),
-  `--memory 1024m --memory-swap 1024m` (no swap), `--cpus 1`, `--pids-limit 64`,
+  `--memory 1024m --memory-swap 1024m` (no swap; `SANDBOX_MEMORY_MB`), `--cpus 1`, `--pids-limit 64`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, `--user 10001:10001`,
   `--init`, `--ulimit core=0`, `--log-driver none`, no mounts, no Docker socket,
   minimal environment (thread caps = 1). Docker is always invoked with
@@ -255,6 +258,7 @@ Consequences and mitigations:
 | `EXECUTOR_SANDBOX_DIR` | `/app/sandbox` | Bundled base-image build context |
 | `EXECUTOR_SCRATCH_DIR` | `/scratch` | Spool for overlay tars during builds (disk) |
 | `SANDBOX_MEMORY_MB` | `1024` | Memory = swap of an execution sandbox (Compose: set `EXECUTOR_SANDBOX_MEMORY_MB` in `.env`; the recommender's children have their own `RECOMMENDER_SANDBOX_MEMORY_MB`) |
+| `SANDBOX_MEMORY_BUDGET_MB` | sum of the caps (`10240`) | One memory budget for every sandbox container (warm, validation, build), reserved before `docker run`; idle warm sandboxes are evicted to make room, then `503 EXECUTOR_BUSY` (see the API notes). Must be ≥ max(`SANDBOX_MEMORY_MB`, `BUILD_MEMORY_MB`) |
 | `SANDBOX_CPUS` | `1` | CPUs of an execution sandbox (also the `cpuMs` multiplier) |
 | `SANDBOX_PIDS_LIMIT` | `64` | Processes per sandbox |
 | `SANDBOX_TMP_MB`, `SANDBOX_WORK_MB` | `64`, `256` | tmpfs sizes (`/work` holds the project files) |
@@ -282,10 +286,19 @@ Consequences and mitigations:
 | `MAX_BUILDS_PER_TENANT` | `1` | Queued + running builds per researcher |
 | `BUILD_LOG_MAX_BYTES` | `65536` | Kept tail of pip's output |
 
-Host sizing: `MAX_WARM_SANDBOXES × SANDBOX_MEMORY_MB + MAX_CONCURRENT_VALIDATIONS ×
-SANDBOX_MEMORY_MB + MAX_CONCURRENT_BUILDS × BUILD_MEMORY_MB` (defaults: 6 + 2 + 2 GB)
-must fit in RAM beside the rest of the stack; sandboxes are separate
-containers, not children of the executor's cgroup.
+Host sizing: the sandboxes are separate containers, not children of the
+executor's cgroup; together they never hold more than
+`SANDBOX_MEMORY_BUDGET_MB` of `--memory` (default: the sum of the caps,
+`MAX_WARM_SANDBOXES × SANDBOX_MEMORY_MB + MAX_CONCURRENT_VALIDATIONS ×
+SANDBOX_MEMORY_MB + MAX_CONCURRENT_BUILDS × BUILD_MEMORY_MB` = 6 + 2 + 2 GB),
+which must fit in RAM beside the rest of the stack. A build's two tmpfs
+mounts (charged to its memory) hold up to 2 × `ENV_MAX_MB` next to pip's
+~150 MB: keep `BUILD_MEMORY_MB` ≥ 2 × `ENV_MAX_MB` + 150 (measured: a
+275 MB environment — polars, statsmodels, lightgbm, xgboost-cpu — peaked
+at 442 MiB under runc). Under gVisor a sandbox also holds the pages of the
+libraries it imports in the sentry's memory (they are not shared host page
+cache): a probe of a pandas + scikit-learn project reported 327 MiB inside
+gVisor against 144 MiB natively (OPERATIONS.md "Sizing").
 
 ## Process and memory budget
 
@@ -333,7 +346,13 @@ cgroup limits it found, or `resource_budget_exceeds_limits` (an error) and
 **refuses to start** when `mem_limit`/`pids_limit` are below them: raise `EXECUTOR_MEM_LIMIT` (and
 `pids_limit`) or lower `EXECUTOR_BODY_BUDGET_MB`, `MAX_WARM_SANDBOXES`,
 `MAX_CONCURRENT_VALIDATIONS`, `MAX_CONCURRENT_BUILDS` or
-`MAX_CONNECTION_THREADS`.
+`MAX_CONNECTION_THREADS`. The same lines carry the sandbox memory budget
+(`sandboxMemoryBudgetMb`, `sandboxMemoryBudgetAuto`) and the machine's RAM
+(`hostMemoryMb`, from `/proc/meminfo`): a budget below the largest sandbox
+(max(`SANDBOX_MEMORY_MB`, `BUILD_MEMORY_MB`)) is a configuration error (exit
+1), and a budget larger than the RAM logs `sandbox_memory_budget_exceeds_host`
+(a warning — e.g. the defaults' 10 GB on a 4 GB VPS: set
+`SANDBOX_MEMORY_BUDGET_MB`).
 
 ## Disk model
 
@@ -381,7 +400,8 @@ cgroup limits it found, or `resource_budget_exceeds_limits` (an error) and
   shutdown (`SIGTERM` kills every container it runs: warm, being created,
   validations). `docker ps --filter label=yeh.sandbox=1` shows what is running.
 - **Logs**: JSON lines on stderr (`startup`, `resource_budget_ok` /
-  `resource_budget_exceeds_limits`, `insecure_runtime`,
+  `resource_budget_exceeds_limits`, `sandbox_memory_budget_exceeds_host`,
+  `sandboxes_evicted_for_memory`, `insecure_runtime`,
   `runtime_verified`, `runtime_verification_failed`/`_lost`,
   `startup_refused`, `base_image_build_started/ready/failed`, `http_request`,
   `build_finished`, `sandbox_protocol_violation`, `warm_sandbox_lost`,

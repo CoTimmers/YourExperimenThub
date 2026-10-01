@@ -316,6 +316,10 @@ services:
       # own key with each synthetic run or enrichment request (never stored).
       # Concurrent recommender (Python) calls per experiment, per API replica.
       RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT: ${RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT:-2}
+      # Study saves over 4 MiB parsed at once per replica: a maximum-size
+      # save (~27 MiB) peaks at ~0.86 GB of this container's memory, two at
+      # once at ~1.6 GB (OPERATIONS.md "Sizing"). 1 on a small host.
+      RESEARCH_MAX_CONCURRENT_LARGE_SAVES: ${RESEARCH_MAX_CONCURRENT_LARGE_SAVES:-2}
       # Python-project executor (docker-compose.executor.yml sets both when
       # enabled). Empty EXECUTOR_URL = feature disabled.
       EXECUTOR_URL: ${EXECUTOR_URL:-}
@@ -376,7 +380,10 @@ services:
     # ffmpeg/ffprobe parse attacker-supplied files (at most 2 at a time, see
     # backend/src/lib/ffmpeg.ts): cap the blast radius. 2g = Node (~400 MB with
     # a 500 MB upload streaming through) + 2 x ffmpeg on a 4K source (<= 500 MB
-    # each) + tmpfs. 256 pids = Node's thread pool + 2 x ffmpeg auto-threading.
+    # each) + tmpfs. Uploads off, 2g still covers two maximum-size study saves
+    # at once (~1.6 GB measured; RESEARCH_MAX_CONCURRENT_LARGE_SAVES above);
+    # small hosts: OPERATIONS.md "Sizing". 256 pids = Node's thread pool + 2 x
+    # ffmpeg auto-threading.
     mem_limit: ${API_MEM_LIMIT:-2g}
     pids_limit: 256
     # The API drains in-flight requests on SIGTERM and force-exits after ~25 s;

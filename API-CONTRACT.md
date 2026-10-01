@@ -659,7 +659,8 @@ both objects strict (an unknown field anywhere is `400 VALIDATION`
   they arrive and stops at the limit (`413 PAYLOAD_TOO_LARGE`) before
   parsing; bodies over 256 KiB also wait (≤ 30 s) for a per-replica slot
   before they are read — bodies over 4 MiB (or without a length) for one of
-  2, bodies of 256 KiB–4 MiB for one of 8 — else `503 SAVE_BUSY` with
+  2 (`RESEARCH_MAX_CONCURRENT_LARGE_SAVES`; 1 on a small host), bodies of
+  256 KiB–4 MiB for one of 8 — else `503 SAVE_BUSY` with
   `retry-after: 5` (retry the same body). A client that disconnects while
   queued gives its turn up; once a slot is granted the body must arrive in
   full within 60 s, else the connection is closed (a trickled body cannot
@@ -1202,7 +1203,11 @@ warm sandbox that died before its call is retried on a fresh one (`409
 SANDBOX_COLD` when the request carries no `files`), never a `PROJECT_ERROR`.
 Request bodies are admitted against the executor's body budget before they
 are read: beyond it, and when all connection threads are busy, the answer is
-`503 EXECUTOR_BUSY` + `Retry-After: 1`.
+`503 EXECUTOR_BUSY` + `Retry-After: 1`. Every sandbox (warm, validation,
+build) takes its memory from one shared budget (`SANDBOX_MEMORY_BUDGET_MB`)
+before it starts: idle warm sandboxes are evicted to make room, else a new
+warm sandbox or a validation gets `503 EXECUTOR_BUSY` + `Retry-After: 2`
+and a build waits in the background (executor/README.md).
 
 Researcher contract (`sandbox/README.md`): `recommender.py` defines
 `class Recommender` with `__init__()`, optional `fit(dataset)` (called once per
@@ -1214,7 +1219,7 @@ platform's built-in filters.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | /healthz, /readyz | `/healthz`: liveness, no token, `{ ok: true }`. `/readyz` (bearer token like every other route): readiness (`200`/`503` with the same body) reports the runtime, `insecureRuntime` (true unless the canary proved kernel isolation), `runtimeVerified`, bases, environment storage, warm sandboxes, pending builds |
+| GET | /healthz, /readyz | `/healthz`: liveness, no token, `{ ok: true }`. `/readyz` (bearer token like every other route): readiness (`200`/`503` with the same body) reports the runtime, `insecureRuntime` (true unless the canary proved kernel isolation), `runtimeVerified`, bases, environment storage, warm sandboxes, pending builds, the sandbox memory budget and its use |
 | GET | /bases | base environments and their packages |
 | POST | /environments | `{ tenantId, baseId, requirements }` → `202 { buildId, imageTag, status: "building" }` or `200 … "ready"` for an existing content-addressed image; `507 ENV_STORAGE_FULL`; `503 EXECUTOR_BUSY` + `Retry-After` when 8 builds are pending in total or 1 for this researcher |
 | GET | /environments/builds/:buildId | `{ status, imageTag, sizeBytes?, packages?, log, error?, durationMs?, cpuMs? }`; unknown build → `404` |

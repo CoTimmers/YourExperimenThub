@@ -311,6 +311,26 @@ class MemoryBudgetSelfCheckTests(unittest.TestCase):
         self.assertLessEqual(main.pids_budget(concurrency, connections), pids)
         self.assertIsNone(main.check_pids_budget(concurrency, connections, pids))
 
+    def test_documented_small_host_profiles_fit(self):
+        # OPERATIONS.md "Sizing": the 2 GB and 4 GB profiles keep their one
+        # research slot under the startup self-check (values not set there
+        # are the Compose defaults: 512 MB tasks, 160 MB workers, 256 MB).
+        path = os.path.join(os.path.dirname(__file__), "..", "OPERATIONS.md")
+        with open(path, encoding="utf-8") as handle:
+            operations = handle.read()
+        for heading in ("### 4 GB with Python projects", "### 2 GB (no Python projects)"):
+            block = re.search(r"```bash\n(.*?)```", operations[operations.index(heading):], re.S)
+            self.assertIsNotNone(block, heading)
+            lines = dict(line.split("=", 1) for line in block.group(1).splitlines() if line and not line.startswith("#"))
+            slots = int(lines["RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS"])
+            budget = {"sandbox_mb": int(lines.get("RECOMMENDER_SANDBOX_MEMORY_MB", 512)),
+                      "worker_mb": int(lines.get("RECOMMENDER_SANDBOX_WORKER_MAX_RSS_MB", 160)),
+                      "dataset_cache_mb": int(lines.get("RECOMMENDER_DATASET_CACHE_MB", 128)),
+                      "headroom_mb": int(lines.get("RECOMMENDER_PARENT_MEMORY_HEADROOM_MB", 256))}
+            limit = lines["RECOMMENDER_MEM_LIMIT"]
+            limit_mb = int(limit[:-1]) * (1024 if limit.endswith("g") else 1)
+            self.assertEqual(main.plan_concurrency(slots, limit_mb * self.MiB, **budget)[0], slots, heading)
+
     def _write(self, root, relative, content):
         path = os.path.join(root, relative.lstrip("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)

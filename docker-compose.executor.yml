@@ -73,6 +73,15 @@ services:
       MAX_WARM_SANDBOXES: ${MAX_WARM_SANDBOXES:-6}
       MAX_CONCURRENT_EXECUTIONS: ${MAX_CONCURRENT_EXECUTIONS:-4}
       MAX_CONCURRENT_VALIDATIONS: ${MAX_CONCURRENT_VALIDATIONS:-2}
+      # One memory budget (MB) for every sandbox container: warm/executing
+      # (SANDBOX_MEMORY_MB each), validations (same) and builds
+      # (BUILD_MEMORY_MB). Each reserves its --memory before it starts; idle
+      # warm sandboxes are evicted to make room, otherwise the request waits
+      # EXECUTION_QUEUE_TIMEOUT_SECONDS (builds: in the background) and gets
+      # 503 EXECUTOR_BUSY. Empty = the sum of the caps above, 6 x 1024 +
+      # 2 x 1024 + 1 x 2048 = 10240 MB with the defaults (never binding).
+      # Small hosts: OPERATIONS.md "Sizing".
+      SANDBOX_MEMORY_BUDGET_MB: ${SANDBOX_MEMORY_BUDGET_MB:-}
       # How long a request waits for a slot, a busy sandbox or body budget.
       EXECUTION_QUEUE_TIMEOUT_SECONDS: ${EXECUTION_QUEUE_TIMEOUT_SECONDS:-0.5}
       # Request bodies (up to 32 MiB each) are admitted against this many MiB
@@ -194,6 +203,8 @@ services:
       # The API (production) refuses Python projects while the executor
       # reports insecureRuntime; true only for a deliberately insecure staging.
       ALLOW_INSECURE_EXECUTOR: ${ALLOW_INSECURE_EXECUTOR:-false}
+      # The per-environment size cap researchers are shown: the executor's.
+      RESEARCH_MAX_ENVIRONMENT_MB: ${ENV_MAX_MB:-500}
     networks:
       - executor_internal
 

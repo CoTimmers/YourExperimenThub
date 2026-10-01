@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any, Callable, Protocol
 
+from .budget import ByteBudget, Reservation
 from .config import Config
 from .dockercli import DockerCli, SandboxSpec, sandbox_run_args
 from .protocol import MAX_LINE_BYTES, AgentResponse, ProtocolViolation, new_nonce, parse_response
@@ -136,6 +137,9 @@ class SandboxProcess:
         self.process = process
         self.name = name
         self.driver = driver
+        # Its share of the sandbox memory budget, given back by
+        # SandboxPool.forget once the container is gone.
+        self.memory: Reservation | None = None
         self.killed = False
         # Set once kill() or close() ran: disposing twice is a no-op.
         self.closed = False
@@ -273,6 +277,14 @@ class SandboxProcess:
     @property
     def alive(self) -> bool:
         return self.violation is None and self.process.poll() is None
+
+    @property
+    def memory_mb(self) -> int:
+        return self.memory.nbytes if self.memory is not None else 0
+
+    def release_memory(self) -> None:
+        if self.memory is not None:
+            self.memory.release()
 
     def stderr_tail(self) -> str:
         with self._stderr_lock:
@@ -510,7 +522,14 @@ class SandboxPool:
     ``generation`` is bumped when the runtime loses its verification
     (``close_all(revoke=True)``): every process started through the pool is
     killed, and a sandbox created or acquired under an older generation is
-    rejected (P-2)."""
+    rejected (P-2).
+
+    ``memory`` is the sandbox memory budget (SANDBOX_MEMORY_BUDGET_MB, in
+    MB) shared by every container started through the pool and by the
+    builds: ``start_process`` reserves the container's --memory before
+    `docker run` (``reserve_memory``: idle warm sandboxes are evicted to make
+    room, then it waits) and ``forget`` gives it back once the container is
+    gone."""
 
     def __init__(self, config: Config, driver: SandboxDriver, clock: Callable[[], float] = time.monotonic,
                  log: Callable[..., None] | None = None):
@@ -527,6 +546,7 @@ class SandboxPool:
         self._live: set[SandboxProcess] = set()
         self._lock = threading.Lock()
         self.generation = 0
+        self.memory = ByteBudget(config.sandbox_memory_budget_mb)
 
     # -- queries ----------------------------------------------------------------
 
@@ -602,21 +622,73 @@ class SandboxPool:
         if generation != self.generation:
             raise SandboxRevoked()
 
-    def start_process(self, spec: SandboxSpec, *, generation: int) -> SandboxProcess:
+    def reserve_memory(self, memory_mb: int, tenant_id: str | None, timeout: float, *,
+                       abort: threading.Event | None = None) -> Reservation | None:
+        """``memory_mb`` of the sandbox memory budget, or None when it could
+        not be had within ``timeout`` (or ``abort`` was set). Idle warm
+        sandboxes are evicted to make room (``evict_for_memory``)."""
+        return self.memory.acquire(memory_mb, timeout, abort=abort,
+                                   make_room=lambda shortfall: self.evict_for_memory(shortfall, tenant_id))
+
+    def evict_for_memory(self, shortfall_mb: int, tenant_id: str | None) -> bool:
+        """Evicts idle warm sandboxes until ``shortfall_mb`` of the memory
+        budget is free: dead ones first, then the requesting tenant's own,
+        then everyone's, least recently used first. Never a checked-out (or
+        locked) sandbox. All or nothing: when the idle sandboxes together
+        cannot free enough, none is evicted — no warm sandbox is lost for a
+        request that waits or is refused anyway. Victims are closed before
+        this returns (outside the pool lock), so their memory is free then."""
+        with self._lock:
+            idle = [s for s in self._items.values() if s.checkouts == 0 and not s.lock.locked()]
+            ordered = ([s for s in idle if not s.process.alive]
+                       + [s for s in idle if s.process.alive and s.tenant_id == tenant_id]
+                       + [s for s in idle if s.process.alive and s.tenant_id != tenant_id])
+            victims: list[Sandbox] = []
+            freed = 0
+            for sandbox in ordered:
+                if freed >= shortfall_mb:
+                    break
+                victims.append(sandbox)
+                freed += sandbox.process.memory_mb
+            if freed < shortfall_mb:
+                return False
+            for victim in victims:
+                del self._items[victim.key]
+                victim.retired = True
+        if not victims:
+            return False
+        for victim in victims:
+            self._dispose(victim.process, graceful=True)
+        self.log("sandboxes_evicted_for_memory", count=len(victims), freedMb=freed, shortfallMb=shortfall_mb)
+        return True
+
+    def start_process(self, spec: SandboxSpec, *, generation: int, tenant_id: str | None = None) -> SandboxProcess:
         """Starts a container under ``generation`` and tracks it until it is
-        closed (``forget``). The container is killed when anything fails
-        before its reader threads run (e.g. no thread can be started)."""
+        closed (``forget``). Its --memory is reserved from the sandbox memory
+        budget first (PoolBusy when that takes longer than the execution
+        queue timeout). The container is killed and the reservation given
+        back when anything fails before its reader threads run (e.g. no
+        thread can be started)."""
         self.check_generation(generation)
-        raw = self.driver.start(spec)
+        reservation = self.reserve_memory(self.config.sandbox_memory_mb, tenant_id,
+                                          self.config.execution_queue_timeout_seconds)
+        if reservation is None:
+            raise PoolBusy("The executor's sandbox memory is in use; retry shortly.")
         try:
-            process = self.process_for(raw, spec.name)
-        except BaseException:
-            self.driver.kill(spec.name)
+            raw = self.driver.start(spec)
             try:
-                raw.kill()
-            except OSError:
-                pass
+                process = self.process_for(raw, spec.name)
+            except BaseException:
+                self.driver.kill(spec.name)
+                try:
+                    raw.kill()
+                except OSError:
+                    pass
+                raise
+        except BaseException:
+            reservation.release()
             raise
+        process.memory = reservation
         with self._lock:
             self._live.add(process)
             revoked = generation != self.generation
@@ -626,8 +698,11 @@ class SandboxPool:
         return process
 
     def forget(self, process: SandboxProcess) -> None:
+        """The container is closed: stop tracking it and give its memory
+        back (idempotent)."""
         with self._lock:
             self._live.discard(process)
+        process.release_memory()
 
     def _dispose(self, process: SandboxProcess, *, graceful: bool) -> None:
         if process.closed:
@@ -673,7 +748,7 @@ class SandboxPool:
         try:
             self._make_room(key)
             spec = SandboxSpec(name=unique_name("yeh-sandbox"), image=image, experiment_label=experiment_id, kind="rank")
-            process = self.start_process(spec, generation=generation)
+            process = self.start_process(spec, generation=generation, tenant_id=tenant_id)
             try:
                 fit_ms = self._load_and_fit(process, payload, deadline, generation)
             except BaseException as error:
@@ -859,15 +934,17 @@ def _join_output(parts: list[str], limit: int = 16 * 1024 + 256) -> str:
 def run_validation(config: Config, pool: SandboxPool, *, image: str, payload: ColdPayload, rank_message: bytes,
                    candidate_ids: list[str], limit: int, sort: Callable[..., list[dict[str, Any]]], generation: int,
                    clock: Callable[[], float] = time.monotonic,
-                   guard: Callable[[], None] | None = None) -> ValidationResult:
+                   guard: Callable[[], None] | None = None, tenant_id: str | None = None) -> ValidationResult:
     """load -> fit -> rank in an ephemeral sandbox started through ``pool``
-    (so a runtime revocation kills it). ``guard`` runs right before every
-    call and after a failure; it raises to abort (the runtime was revoked)."""
+    (so a runtime revocation kills it, and its memory comes from the shared
+    budget: PoolBusy when none is free in time). ``guard`` runs right before
+    every call and after a failure; it raises to abort (the runtime was
+    revoked)."""
     check = guard or (lambda: None)
     started = clock()
     deadline = started + config.validation_timeout_seconds
     spec = SandboxSpec(name=unique_name("yeh-validate"), image=image, experiment_label="validation", kind="validate")
-    process = pool.start_process(spec, generation=generation)
+    process = pool.start_process(spec, generation=generation, tenant_id=tenant_id)
     outputs: list[str] = []
     stage = "load"
     booted_at = started

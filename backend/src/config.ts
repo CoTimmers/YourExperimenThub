@@ -183,6 +183,11 @@ const EnvSchema = z.object({
   RESEARCH_MAX_INVITATION_EMAILS_PER_DAY: z.coerce.number().int().min(0).max(1_000_000).default(500),
   // Concurrent Python ranking calls per experiment per API replica.
   RESEARCH_PYTHON_MAX_CONCURRENCY_PER_EXPERIMENT: z.coerce.number().int().min(1).max(64).default(2),
+  // Study saves over 4 MiB parsed at once per replica (sync-body-gate.ts):
+  // a maximum-size save (~27 MiB) peaks at ~0.86 GB of API memory, two at
+  // once at ~1.6 GB. 1 on a small host (OPERATIONS.md "Sizing"); a second
+  // large save then waits for the first (<= 30 s) instead of doubling the peak.
+  RESEARCH_MAX_CONCURRENT_LARGE_SAVES: z.coerce.number().int().min(1).max(16).default(2),
   // Sandbox executor for full Python projects (contract P4/P5). An empty URL
   // disables the feature cleanly: capabilities report pythonProjects=false and
   // the project/environment routes answer 400 VALIDATION.

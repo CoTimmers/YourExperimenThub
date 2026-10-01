@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { config } from '../../config.js';
 import { AppError } from '../../lib/errors.js';
 import { LARGE_SYNC_BODY_BYTES, MEDIUM_SYNC_BODY_BYTES, RESEARCH_ERROR_CODES } from './schemas.js';
 
@@ -21,7 +22,9 @@ import { LARGE_SYNC_BODY_BYTES, MEDIUM_SYNC_BODY_BYTES, RESEARCH_ERROR_CODES } f
 // client that disconnects while queued leaves the queue, and a slot granted
 // to a request whose connection is already gone is returned at once.
 
-export const MAX_CONCURRENT_LARGE_SYNCS = 2;
+// RESEARCH_MAX_CONCURRENT_LARGE_SAVES (default 2): a maximum-size body peaks
+// at ~0.86 GB of API memory while it is parsed and written (measured).
+export const MAX_CONCURRENT_LARGE_SYNCS = config.RESEARCH_MAX_CONCURRENT_LARGE_SAVES;
 export const MAX_CONCURRENT_MEDIUM_SYNCS = 8;
 export const LARGE_SYNC_WAIT_MS = 30_000;
 export const SYNC_BODY_DEADLINE_MS = 60_000;

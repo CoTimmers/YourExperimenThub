@@ -426,40 +426,235 @@ To look for yourself:
 The container limits are ceilings, not reservations: the host needs RAM for
 what runs at the same time, plus ~0.5 GB for the system and Docker. The
 worst case is the sum of the limits plus those 0.5 GB; keep it at or below
-the RAM (swap is a buffer, not capacity). Limits and budgets come from the Compose files and
-the services' own startup checks (recommender and executor refuse to start
-when their budget does not fit their limit).
+the RAM (swap is a buffer, not capacity) — or, where a profile below
+overcommits, know which ceilings can really be reached together (it says).
+Limits and budgets come from the Compose files and the services' own
+startup checks (recommender and executor refuse to start when their budget
+does not fit their limit).
 
 **Memory, per service (defaults):**
 
 | Service | Limit | What it covers | Knobs |
 |---|---|---|---|
 | postgres | 2 GB | `shared_buffers` 512 MB + `/dev/shm` 256 MB + autovacuum 3 × 256 MB + working memory | `POSTGRES_MEM_LIMIT`, `POSTGRES_SHARED_BUFFERS`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_WORK_MEM`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_SHM_SIZE` |
-| api (each replica) | 2 GB | Node (~400 MB with a 500 MB upload streaming) + 2 ffmpeg on a 4K upload + tmpfs | `API_MEM_LIMIT`, `MAX_UPLOAD_MB` (uploads off: 1 GB is plenty) |
-| recommender | 3 GB | research slots × (512 + 160 MB) + 128 MB dataset cache + 256 MB = 2 400 MB | `RECOMMENDER_MEM_LIMIT`, `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS` (1 slot: 1 056 MB, 2: 1 728 MB) |
+| api (each replica) | 2 GB | Node with **study saves**: a maximum-size save (25 000 imported rows + 25 000 described videos, ~27 MiB) peaks at ~0.86 GB, two at once (`RESEARCH_MAX_CONCURRENT_LARGE_SAVES`, 2) at ~1.6 GB (measured, uploads off); with uploads, 2 ffmpeg on a 4K upload + tmpfs | `API_MEM_LIMIT`, `RESEARCH_MAX_CONCURRENT_LARGE_SAVES`, `MAX_UPLOAD_MB` |
+| recommender | 3 GB | research slots × (512 + 160 MB) + 128 MB dataset cache + 256 MB = 2 400 MB | `RECOMMENDER_MEM_LIMIT`, `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS` (1 slot: 1 056 MB, 2: 1 728 MB), `RECOMMENDER_DATASET_CACHE_MB` |
 | frontend | 256 MB | nginx, rate-limit zones, spooled request bodies | `FRONTEND_MEM_LIMIT` |
 | caddy (TLS overlay) | 256 MB | TLS, HTTP/3 | `CADDY_MEM_LIMIT` |
 | migrate | 512 MB | a few seconds at each start, before the api replicas start: never adds to their peak | — |
 | backup verification (weekly, full mode) | 512 MB | the throwaway PostgreSQL of `backup-verify.sh` (its tar helpers need little) | `BACKUP_VERIFY_MEMORY` |
 | system and Docker | ~0.5 GB | always | — |
-| executor (overlay) | 640 MB | the executor process and its docker clients (590 MB budget) | `EXECUTOR_MEM_LIMIT`, `EXECUTOR_BODY_BUDGET_MB` |
-| executor sandboxes | 6 × 1 GB warm + 2 × 1 GB validations + 1 × 2 GB build = **10 GB** | researcher projects, environment builds | `MAX_WARM_SANDBOXES`, `EXECUTOR_SANDBOX_MEMORY_MB`, `MAX_CONCURRENT_VALIDATIONS`, `MAX_CONCURRENT_BUILDS`, `BUILD_MEMORY_MB` |
+| executor (overlay) | 640 MB | the executor process and its docker clients (590 MB budget); during a build the overlay spooled to `/scratch` adds page cache (reclaimable) | `EXECUTOR_MEM_LIMIT`, `EXECUTOR_BODY_BUDGET_MB` |
+| executor sandboxes | `SANDBOX_MEMORY_BUDGET_MB`: by default the sum of the caps, 6 × 1 GB warm + 2 × 1 GB validations + 1 × 2 GB build = **10 GB** | researcher projects, environment builds | `SANDBOX_MEMORY_BUDGET_MB`, `EXECUTOR_SANDBOX_MEMORY_MB`, `BUILD_MEMORY_MB`, `MAX_WARM_SANDBOXES`, `MAX_CONCURRENT_VALIDATIONS`, `MAX_CONCURRENT_BUILDS` |
 | egress-proxy (overlay) | 128 MB | builds' PyPI traffic | — |
 
-**Profiles** (values for `.env`; the sums are the worst case, in GB as Docker counts them: 1g = 1024m):
+**The sandboxes share one memory budget.** Every sandbox container — a
+warm project sandbox, a validation run, an environment build — reserves its
+`--memory` (`EXECUTOR_SANDBOX_MEMORY_MB`, or `BUILD_MEMORY_MB` for a build)
+from `SANDBOX_MEMORY_BUDGET_MB` before it starts and gives it back when it
+is gone. A sandbox that does not fit first evicts idle warm sandboxes (the
+researcher's own before other researchers', least recently used first;
+never one in use), then waits a moment and is refused (`503
+EXECUTOR_BUSY`: participants get the study's fallback order for that
+impression, a researcher's validation asks to retry; a build waits in the
+background instead). So a small budget holds *either* a build and a warm
+sandbox, *or* several warm sandboxes — whatever is needed at the moment —
+and the sandboxes together never exceed it (a project that allocates more
+than its sandbox is killed alone: "The sandbox was killed, most likely for
+exceeding its memory limit"). Unset, the budget is the sum of the caps and
+never binds; the executor warns at startup (`sandbox_memory_budget_exceeds_host`)
+when it is larger than the machine's RAM. Details:
+[executor/README.md](executor/README.md) ("Sandbox memory budget").
 
-| | Small | Medium | Large |
-|---|---|---|---|
-| Host | 4 GB RAM, 2 vCPU, 2 GB swap | 8 GB RAM, 4 vCPU, 2 GB swap | 32 GB RAM, 8 vCPU |
-| Python projects (executor) | no | yes, reduced | yes, defaults |
-| Backup verification on the server | `BACKUP_VERIFY_MODE=integrity` (the full restore test in the monthly drill, on your workstation) | same as small | full (default) |
-| postgres | `POSTGRES_MEM_LIMIT=1g`, `POSTGRES_SHARED_BUFFERS=256MB`, `POSTGRES_EFFECTIVE_CACHE_SIZE=1GB`, `POSTGRES_MAINTENANCE_WORK_MEM=128MB`, `POSTGRES_SHM_SIZE=128m`, `POSTGRES_MAX_CONNECTIONS=50` | same as small | defaults (2 GB) |
-| api | `API_MEM_LIMIT=1g` (uploads off, or `MAX_UPLOAD_MB=200`) | `API_MEM_LIMIT=1g` | defaults, `--scale api=2` (4 GB) |
-| recommender | `RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS=1`, `RECOMMENDER_MEM_LIMIT=1152m` (budget 1 056 MB) | same as small | defaults (3 GB) |
-| caddy (TLS overlay) | `CADDY_MEM_LIMIT=128m` | same as small | default (256 MB) |
-| executor | — | `MAX_WARM_SANDBOXES=2`, `EXECUTOR_SANDBOX_MEMORY_MB=768`, `MAX_CONCURRENT_VALIDATIONS=1`, `MAX_CONCURRENT_EXECUTIONS=2`, `BUILD_MEMORY_MB=1024` (sandboxes ≤ 3.25 GB) + 640 MB + 128 MB | defaults (10 GB + 0.8 GB) |
-| Sum of limits + system | 1 + 1 + 1.125 + 0.25 + 0.125 + 0.5 = **4.0 GB** | 3.5 + 0.75 + 3.25 + 0.5 = **8.0 GB** | 2 + 4 + 3 + 0.5 + 10.8 + 0.5 + 0.5 (verification) = **21.3 GB** |
-| Disk | 40 GB (uploads off) | 100 GB, or a second volume for backups | 500 GB+, backups on their own volume |
+**Profiles** (the `.env` lines are below the table; GB as Docker counts
+them: 1g = 1024m):
+
+| | 2 GB | 4 GB with Python projects | 8 GB | Large |
+|---|---|---|---|---|
+| Host | 2 GB RAM, 1–2 vCPU, 2 GB swap | 4 GB RAM, 2–4 vCPU, 2 GB swap, no `/dev/kvm` (gVisor systrap) | 8 GB RAM, 4 vCPU, 2 GB swap | 32 GB RAM, 8 vCPU |
+| Python projects (executor) | no | yes, one build *or* a second warm sandbox at a time | yes | yes, defaults |
+| Sum of limits + system | 2.6 GB (over RAM: see below) | 5.1 GB (over RAM: see below) | 7.75 GB | 2 + 4 + 3 + 0.5 + 10.8 + 0.5 + 0.5 (verification) = **21.3 GB** |
+| Backup verification on the server | `BACKUP_VERIFY_MODE=integrity` (the full restore test in the monthly drill, on your workstation) | same | same | full (default) |
+| Disk | 40 GB (uploads off) | 40 GB (uploads off; `ENV_TOTAL_MAX_GB=5`) | 100 GB, or a second volume for backups | 500 GB+, backups on their own volume |
+
+The figures under "Measured" come from the full production stack (base +
+executor overlay + TLS overlay with Caddy, uploads off) on Docker 29 with
+runc (no gVisor on the measuring machine; see "gVisor" below), sampling
+`docker stats` (working set) every 1–2 s and reading each container's
+cgroup `memory.peak` (high-water mark including page cache) afterwards,
+during: idle; the three end-to-end journeys (`scripts/e2e-smoke.mjs`,
+`e2e-research-algorithm.mjs`, `e2e-python-project.mjs`); a load test of 20
+participants ranking every 10 s for 2 minutes (10 on a Python-project arm,
+10 on a quick-function arm, each with a 300-video, 3 000-interaction
+study, plus a rating event per ranking) with an environment build (polars,
+statsmodels, lightgbm, xgboost-cpu: a 275 MB layer) and two validations in
+parallel; and two maximum-size study saves.
+
+### 4 GB with Python projects
+
+```bash
+# PostgreSQL
+POSTGRES_MEM_LIMIT=512m
+POSTGRES_SHARED_BUFFERS=128MB
+POSTGRES_EFFECTIVE_CACHE_SIZE=512MB
+POSTGRES_WORK_MEM=8MB
+POSTGRES_MAINTENANCE_WORK_MEM=64MB
+POSTGRES_SHM_SIZE=128m
+POSTGRES_MAX_CONNECTIONS=40
+# API (uploads off): one maximum-size study save at a time
+API_MEM_LIMIT=768m
+RESEARCH_MAX_CONCURRENT_LARGE_SAVES=1
+# Recommender: one research slot, 1 x (512 + 160) + 64 + 256 = 992 MB
+RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS=1
+RECOMMENDER_DATASET_CACHE_MB=64
+RECOMMENDER_MEM_LIMIT=1g
+FRONTEND_MEM_LIMIT=128m
+CADDY_MEM_LIMIT=128m
+# Executor process: 64 + 6 x 32 + 24 + 10 x (2 + 1 + 1 + 2 + 4) + 64 = 444 MB
+EXECUTOR_MEM_LIMIT=448m
+EXECUTOR_BODY_BUDGET_MB=32
+EXECUTOR_MAX_CONNECTION_THREADS=16
+# Sandboxes: 1 536 MB shared = a build + a warm sandbox, or 2 warm sandboxes
+SANDBOX_MEMORY_BUDGET_MB=1536
+EXECUTOR_SANDBOX_MEMORY_MB=768
+BUILD_MEMORY_MB=768
+ENV_MAX_MB=300
+ENV_TOTAL_MAX_GB=5
+MAX_WARM_SANDBOXES=2
+MAX_CONCURRENT_EXECUTIONS=2
+MAX_CONCURRENT_VALIDATIONS=1
+```
+
+Every startup check accepts it (executor `resource_budget_ok` 444 ≤ 448 MB
+with `sandboxMemoryBudgetMb` 1 536; recommender `memory_budget_ok` 992 ≤
+1 024 MB), and the three end-to-end journeys pass with it. Without Python
+projects, leave the executor lines out (the limits then sum to 3.0 GB with
+the system).
+
+**Measured** (MiB; working set = `docker stats`, peak = cgroup `memory.peak`):
+
+| Container | Limit | Idle | Peak, e2e journeys | Peak, load test | Peak, 2 max-size saves | `memory.peak` |
+|---|---|---|---|---|---|---|
+| postgres | 512 | 53 | 68 | 97 | 300 | 512 (page cache, reclaimed; no OOM) |
+| api | 768 | 40 | 109 | 129 | 768 (+178 swap) | 768 |
+| recommender | 1 024 | 61 | 75 | 77 | 68 | 93 |
+| frontend | 128 | 7 | 10 | 15 | 15 | 20 |
+| caddy | 128 | 14 | 17 | 21 | 22 | 26 |
+| egress-proxy | 128 | 9 | 10 | 13 | 10 | 24 |
+| executor | 448 | 23 | 42 | 64 | 53 | 354 (incl. the build's spooled layer in page cache) |
+| warm project sandbox | 768 each | — | 100 | 106 | — | — |
+| validation sandbox | 768 | — | 68 | 107–135 | — | — |
+| build sandbox (275 MB environment) | 768 | — | 25 (tabulate) | 433–442 | — | — |
+| **whole stack** | | **210** | **242–323** | **747–837** | **1 237** | |
+
+- **The limits overcommit the RAM by ~1 GB** (4.56 GB of limits + 0.5 GB
+  system on 4 GB), on purpose: most ceilings are worst cases that cannot
+  coincide. What researchers can drive to a hard ceiling — all sandboxes
+  at the budget (1.5 GB, their `--memory` has no swap) and a quick
+  function at the recommender's full budget (1 GB) — plus every other
+  service at its measured peak and the system comes to ~3.4 GB; only if a
+  maximum-size study import runs at that very moment (the API at its
+  768 MB) does it reach ~4.1 GB, the excess going to swap. The whole stack
+  under the load test used under 0.9 GB.
+- **A maximum-size study save** (25 000 rows + 25 000 described videos)
+  takes ~9 s and pushes the API to its limit with ~0.2 GB of swap; a
+  second one waits for the first (`RESEARCH_MAX_CONCURRENT_LARGE_SAVES=1`,
+  then `503 SAVE_BUSY` after 30 s). With `API_MEM_LIMIT=1g` it would fit
+  in RAM (alone, without a limit, one peaks at ~0.86 GB); with 512m it
+  takes ~0.35 GB of swap, and with 512m and two at once the API was
+  OOM-killed (restart, 502) — keep the knob at 1 on small hosts.
+
+**What researchers get, compared with the defaults:**
+
+- **Concurrency:** 2 warm project sandboxes (6), 2 sandbox calls at once
+  (4), 1 validation at a time (2), 1 quick-function slot (3). With 20
+  participants ranking at once: project arm p50 0.6–1.1 s / p95
+  1.1–1.8 s, quick-function arm p50 0.8–1.5 s / p95 1.5–2.3 s (requests
+  queue on the one sandbox / slot; an idle server answers a warm ranking
+  in ~0.1 s).
+- **Warm starts:** a validation or build that needs the memory evicts an
+  idle warm sandbox; that study's next ranking is a cold start (load + fit,
+  ~5–10 s; the API serves the fallback order meanwhile) and a request that
+  finds the budget full while a build and a validation run is refused
+  (fallback). In the load test 18–28 of 120 project-arm rankings fell back,
+  including the very first cold start.
+- **Memory per project sandbox:** 768 MB (1 024). Under gVisor, importing
+  numpy/pandas/scikit-learn takes ~330–400 MB of it (below), leaving
+  ~350 MB for the researcher's data and model.
+- **Environment size:** 300 MB per environment (500), 5 GB in total (20).
+  polars + statsmodels + lightgbm + xgboost-cpu (275 MB; the last two
+  install but do not import: the base image has no `libgomp`) fit and built in
+  75–155 s, peaking at 442 MiB (1.6 × the layer) in their 768 MB build
+  sandbox. A build's two tmpfs mounts hold up to 2 × `ENV_MAX_MB`
+  (downloaded wheels and the installed tree) next to pip's ~150 MB: keep
+  `BUILD_MEMORY_MB` ≥ 2 × `ENV_MAX_MB` + 150 (a build over its memory fails
+  alone).
+
+**gVisor.** The measurements ran under runc (Docker Desktop cannot run
+gVisor). Under gVisor a sandbox keeps the pages of the libraries it
+imports in the sentry's own memory instead of the shared host page cache:
+a `runsc --rootless do` probe of the load test's project reported 327 MiB
+inside gVisor against 144 MiB natively. Hence 768 MB sandboxes rather than
+512 MB on this profile; check `docker stats` of a warm `yeh-sandbox-*` on
+your VPS and raise `EXECUTOR_SANDBOX_MEMORY_MB` (with
+`SANDBOX_MEMORY_BUDGET_MB`) if your researchers' projects need more.
+
+### 2 GB (no Python projects)
+
+```bash
+POSTGRES_MEM_LIMIT=384m
+POSTGRES_SHARED_BUFFERS=96MB
+POSTGRES_EFFECTIVE_CACHE_SIZE=384MB
+POSTGRES_WORK_MEM=4MB
+POSTGRES_MAINTENANCE_WORK_MEM=32MB
+POSTGRES_SHM_SIZE=64m
+POSTGRES_MAX_CONNECTIONS=30
+API_MEM_LIMIT=512m
+RESEARCH_MAX_CONCURRENT_LARGE_SAVES=1
+RECOMMENDER_MAX_CONCURRENT_RESEARCH_REQUESTS=1
+RECOMMENDER_DATASET_CACHE_MB=64
+RECOMMENDER_MEM_LIMIT=1g
+FRONTEND_MEM_LIMIT=128m
+CADDY_MEM_LIMIT=128m
+```
+
+Measured (base + TLS overlays): idle 155–170 MiB for the whole stack, the
+smoke and research journeys pass (peak 236 MiB), 20 participants on a
+quick-function arm peak at 240 MiB (p50 0.7 s, p95 1.2 s). The limits (2.1
+GB + 0.5 GB system) overcommit 2 GB; a quick function at the
+recommender's full budget plus the measured rest stays under ~1.8 GB, and
+a maximum-size study import puts ~0.35 GB of the API into swap (measured
+at 512m; it completes in ~10 s). **The executor does not fit:** its
+smallest useful setting — one 768 MB sandbox *or* one build at a time —
+plus a quick function at the recommender's budget plus the system already
+come to 2.3 GB, before PostgreSQL, the API, the executor process and the
+proxy.
+
+### 8 GB and larger
+
+8 GB: the 4 GB profile's recommender, frontend and Caddy lines, and the
+executor with its default process limit and a 3.25 GB budget that four
+warm sandboxes, a validation and a build share:
+
+```bash
+POSTGRES_MEM_LIMIT=1g
+POSTGRES_SHARED_BUFFERS=256MB
+POSTGRES_EFFECTIVE_CACHE_SIZE=1GB
+POSTGRES_MAINTENANCE_WORK_MEM=128MB
+POSTGRES_SHM_SIZE=128m
+POSTGRES_MAX_CONNECTIONS=50
+API_MEM_LIMIT=1g
+RESEARCH_MAX_CONCURRENT_LARGE_SAVES=1
+SANDBOX_MEMORY_BUDGET_MB=3328
+EXECUTOR_SANDBOX_MEMORY_MB=768
+BUILD_MEMORY_MB=1280
+MAX_WARM_SANDBOXES=4
+MAX_CONCURRENT_EXECUTIONS=2
+MAX_CONCURRENT_VALIDATIONS=1
+```
+
+(1 + 1 + 1 + 0.125 + 0.125 + 0.625 + 0.125 + 3.25 + 0.5 = 7.75 GB.)
+Large: the defaults, `--scale api=2`.
 
 CPU: nothing is CPU-capped but the sandboxes (`SANDBOX_CPUS`, `BUILD_CPUS`,
 1 each). A recommender research slot keeps one core busy while it ranks, so
@@ -479,10 +674,10 @@ core per active query (`POSTGRES_MAX_PARALLEL_WORKERS_PER_GATHER`, 1).
 | Logs | `local`: ≤ 100 MB per container (5 × 20 MB, compressed when rotated), ~1 GB for the whole stack; `journald`: `SystemMaxUse` |
 | Caddy's certificates | < 10 MB |
 
-A small VPS: set the small profile's variables, keep uploads off (or a low
-`MEDIA_TOTAL_MAX_GB`), leave the executor out, verify backups in integrity
-mode on the server (and fully in the monthly drill), and move backups to a
-second volume or reduce local retention as above.
+A small VPS: set its profile's variables, keep uploads off (or a low
+`MEDIA_TOTAL_MAX_GB`), verify backups in integrity mode on the server (and
+fully in the monthly drill), and move backups to a second volume or reduce
+local retention as above.
 
 ## Logs
 

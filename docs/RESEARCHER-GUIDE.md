@@ -373,7 +373,7 @@ class Recommender:
 **Files and limits.** Up to 20 files (`.py`, `.json`, `.txt`, `.csv`,
 `.md`, up to 4 directory levels), 200 000 characters each, 500 000 in
 total. Import + construction 30 s, `fit` 120 s, `rank` 5 s, 1 CPU, 1 GB of
-memory, no network, a read-only file system (`/tmp` is writable and
+memory (a small server may give less, e.g. 768 MB), no network, a read-only file system (`/tmp` is writable and
 discarded). `print()` output is shown during validation. Keep `rank` cheap
 and do the heavy work in `fit`: a sandbox stays warm about 10 minutes and
 may be recreated at any time, so do not rely on state kept between calls.
@@ -598,8 +598,8 @@ humans — to pilot a design or generate simulated data.
 | Invitations | 250 addresses per study; 500 invitation emails per researcher per day (operator setting) |
 | Synthetic runs | 50 personas, 100 runs per persona, 500 runs, about 10 000 model calls per run |
 | Quick functions | 50 000 characters, 3 s per stage, 8 s per ranking, 512 MB |
-| Python projects | 20 files, 500 000 characters; rank 5 s, fit 120 s; 1 CPU, 1 GB, no network |
-| Environments | 3 per researcher, 500 MB each, 1 GB in total; 7 200 CPU-seconds per day |
+| Python projects | 20 files, 500 000 characters; rank 5 s, fit 120 s; 1 CPU, 1 GB (operator setting), no network |
+| Environments | 3 per researcher, 500 MB each (operator setting; the dashboard shows the server's), 1 GB in total; 7 200 CPU-seconds per day |
 | Video uploads (when enabled) | 500 MB per file, 2 GB per account, 10 uploads per hour (operator settings) |
 | Participants' rankings | one at a time and at most 30 per minute per participant |
 

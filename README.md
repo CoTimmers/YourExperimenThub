@@ -511,8 +511,10 @@ Operational notes:
   `journald` by age); the API masks passwords, tokens, keys, cookies and
   email addresses in every line; nginx logs paths without query strings
   ([OPERATIONS.md](OPERATIONS.md#logs)).
-- **Sizing** — the memory limits and the values for a 4 GB (without Python
-  projects) or 8 GB (with) VPS: [OPERATIONS.md](OPERATIONS.md#sizing).
+- **Sizing** — the memory limits, measured, and the values for a 2 GB
+  (without Python projects), 4 GB (with them: the executor's sandboxes and
+  builds share one memory budget, `SANDBOX_MEMORY_BUDGET_MB`) or 8 GB VPS:
+  [OPERATIONS.md](OPERATIONS.md#sizing).
 - **Scaling (single host)** — `docker compose up -d --scale api=3`. The api
   service publishes no host ports; nginx re-resolves the `api` DNS name every
   10 s, so new replicas are picked up without a reload. All replicas mount

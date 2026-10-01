@@ -15,6 +15,7 @@ import time
 import uuid
 from typing import IO, Any, Callable, Protocol
 
+from .budget import Reservation
 from .config import BASE_ID, Config
 from .dockercli import EGRESS_PROXY_LABEL, DockerCli, DockerError, build_run_args, proxy_hostname
 from .tarclean import OverlayInfo, TarCleanError, clean_overlay_tar
@@ -148,9 +149,16 @@ class _LogTail:
 
 
 class BuildManager:
+    """``reserve_memory(mb, tenant_id, timeout, abort=...)`` takes a build's
+    BUILD_MEMORY_MB from the shared sandbox memory budget (the pool's, which
+    evicts idle warm sandboxes to make room) once the build holds its slot;
+    it is given back after the build container is gone."""
+
     def __init__(self, config: Config, driver: BuildDriver, base_image: str, base_packages: dict[str, str],
-                 clock: Callable[[], float] = time.monotonic, log: Callable[..., None] | None = None):
+                 clock: Callable[[], float] = time.monotonic, log: Callable[..., None] | None = None,
+                 reserve_memory: Callable[..., Reservation | None] | None = None):
         self.config = config
+        self.reserve_memory = reserve_memory
         self.driver = driver
         self.base_image = base_image
         self.base_packages = base_packages
@@ -164,9 +172,14 @@ class BuildManager:
 
     # -- bookkeeping ------------------------------------------------------------------
 
-    def env_bytes(self, *, fresh: bool = False) -> int:
+    def env_bytes(self, *, fresh: bool = False, cached: bool = False) -> int:
+        """The size of every environment image. ``cached``: the last value,
+        never a docker call — for /readyz, which must answer within the
+        API's 2 s readiness timeout while `docker images` alone can take
+        seconds on a busy daemon. The executor refreshes the value itself
+        whenever it adds or removes an image (and at startup)."""
         cached_at, value = self._env_bytes_cache
-        if not fresh and self.clock() - cached_at < 10.0:
+        if cached or (not fresh and self.clock() - cached_at < 10.0):
             return value
         total = 0
         try:
@@ -209,7 +222,7 @@ class BuildManager:
                 self.driver.kill(record.container_name)
             self.log("build_cancelled", buildId=record.build_id, imageTag=tag)
         removed = self.driver.remove_image(tag)
-        self._env_bytes_cache = (0.0, 0)
+        self.env_bytes(fresh=True)
         return removed
 
     def status(self, build_id: str) -> dict[str, Any] | None:
@@ -303,6 +316,13 @@ class BuildManager:
     def _finish(self, record: BuildRecord, *, status: str, error: str | None = None, log: str = "",
                 size_bytes: int | None = None, packages: list[dict[str, str]] | None = None,
                 started: float | None = None) -> None:
+        finished = self.clock()
+        if status == "ready":
+            # Before the status flips: once a client sees "ready", /readyz
+            # (which reports the cached total) counts the new image. Only a
+            # ready build adds one; the build container is killed right after
+            # this returns, so this must stay the only slow step here.
+            self.env_bytes(fresh=True)
         with record.lock:
             record.status = status
             record.error = error
@@ -311,21 +331,37 @@ class BuildManager:
             record.packages = packages
             record.updated_at = self.clock()
             if started is not None:
-                record.duration_ms = round((self.clock() - started) * 1000, 3)
+                record.duration_ms = round((finished - started) * 1000, 3)
                 record.cpu_ms = round(record.duration_ms * self.config.build_cpus, 3)
-        self._env_bytes_cache = (0.0, 0)
         self.log("build_finished", buildId=record.build_id, imageTag=record.image_tag, status=status,
                  error=error, sizeBytes=size_bytes, durationMs=record.duration_ms)
 
     def _worker(self, record: BuildRecord) -> None:
         self._slots.acquire()
         started = self.clock()
+        reservation: Reservation | None = None
         try:
+            if self.reserve_memory is not None:
+                # Waits (in this background thread; the request got its 202)
+                # until enough warm sandboxes are idle to be evicted or other
+                # sandboxes end; the wait is not charged to the researcher.
+                reservation = self.reserve_memory(self.config.build_memory_mb, record.tenant_id,
+                                                  self.config.build_timeout_seconds, abort=record.cancelled)
+                started = self.clock()
+                if reservation is None:
+                    self._finish(record, status="failed", started=started, error=(
+                        "The build was cancelled (environment deleted)." if record.cancelled.is_set() else
+                        f"No sandbox memory became free for the build within {self.config.build_timeout_seconds:g} "
+                        "seconds (the executor is busy); retry later."))
+                    return
             self._build(record, started)
         except Exception as error:  # noqa: BLE001 - never let a build thread die silently
             self._finish(record, status="failed", error=f"Build failed: {str(error)[:500]}", started=started,
                          log=record.log)
         finally:
+            # After _build: its container is gone by now (killed in its finally).
+            if reservation is not None:
+                reservation.release()
             self._slots.release()
 
     def _build(self, record: BuildRecord, started: float) -> None:

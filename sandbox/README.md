@@ -100,7 +100,8 @@ reuse the platform's built-ins.
 `print()` and Python-level stderr output are captured (16 KB per call) and
 shown to you during validation only. Sandboxes have no network, a read-only
 filesystem (only `/tmp` and `/work` are writable, both tmpfs, discarded when the
-sandbox stops), 1 GB of memory, 1 CPU and hard time limits (import + init
+sandbox stops), 1 GB of memory by default (the operator may set less, e.g.
+768 MB on a 4 GB server), 1 CPU and hard time limits (import + init
 30 s, fit 120 s, rank 5 s). A call that overruns is killed and the sandbox is
 recreated on the next request — keep expensive work in `fit` or in module-level
 code, and `rank` cheap. Output of background threads between calls goes to

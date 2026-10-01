@@ -221,6 +221,9 @@ if scenario == "nospace":
 if scenario == "hang":
     time.sleep(60)
     sys.exit(0)
+if scenario == "slow":  # holds its memory for a moment, then succeeds
+    time.sleep(1.0)
+    scenario = "ok"
 if scenario == "unlistable":
     sys.stderr.write("[yeh-build] cannot list the installed files: [Errno 22] Invalid argument\n")
     sys.exit(3)

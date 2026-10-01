@@ -121,6 +121,15 @@ class Config:
     build_log_max_bytes: int = 64 * 1024
     max_env_files: int = 200_000
     build_history_size: int = 200
+    # One memory budget (MB) shared by every sandbox container — warm or
+    # executing, validation, build: each reserves its --memory from it before
+    # `docker run` (idle warm sandboxes are evicted to make room). 0 = auto:
+    # the sum of the per-kind caps, (MAX_WARM_SANDBOXES +
+    # MAX_CONCURRENT_VALIDATIONS) x SANDBOX_MEMORY_MB + MAX_CONCURRENT_BUILDS
+    # x BUILD_MEMORY_MB, which never binds (the behaviour before the budget).
+    # Resolved in __post_init__; sandbox_memory_budget_auto tells which.
+    sandbox_memory_budget_mb: int = 0
+    sandbox_memory_budget_auto: bool = field(default=False, init=False)
     extra: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -129,6 +138,21 @@ class Config:
                 f"EXECUTOR_BODY_BUDGET_MB ({self.body_budget_bytes // (1024 * 1024)} MB) must be at least the "
                 f"{self.max_body_bytes // (1024 * 1024)} MB request body limit"
             )
+        if self.sandbox_memory_budget_mb <= 0:
+            object.__setattr__(self, "sandbox_memory_budget_mb", self.sandbox_memory_caps_mb)
+            object.__setattr__(self, "sandbox_memory_budget_auto", True)
+        largest = max(self.sandbox_memory_mb, self.build_memory_mb)
+        if self.sandbox_memory_budget_mb < largest:
+            raise ConfigError(
+                f"SANDBOX_MEMORY_BUDGET_MB ({self.sandbox_memory_budget_mb} MB) must hold the largest sandbox: "
+                f"max(SANDBOX_MEMORY_MB, BUILD_MEMORY_MB) = {largest} MB"
+            )
+
+    @property
+    def sandbox_memory_caps_mb(self) -> int:
+        """Every sandbox the per-kind caps allow at once (the auto budget)."""
+        return ((self.max_warm_sandboxes + self.max_concurrent_validations) * self.sandbox_memory_mb
+                + self.max_concurrent_builds * self.build_memory_mb)
 
     @property
     def base_image_tag(self) -> str:
@@ -204,4 +228,5 @@ class Config:
             max_pending_builds=_int(env, "MAX_PENDING_BUILDS", 8, 1, 256),
             max_builds_per_tenant=_int(env, "MAX_BUILDS_PER_TENANT", 1, 1, 64),
             build_log_max_bytes=_int(env, "BUILD_LOG_MAX_BYTES", 64 * 1024, 4096, 1024 * 1024),
+            sandbox_memory_budget_mb=_int(env, "SANDBOX_MEMORY_BUDGET_MB", 0, 0, 1024 * 1024),
         )

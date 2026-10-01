@@ -1,15 +1,22 @@
-"""Byte-weighted admission of request bodies (REVIEW-2 C-2).
+"""Weighted admission budgets, and the executor's own resource budget.
 
-A request body is only read and parsed once its ``Content-Length`` has been
-reserved from the executor's body budget (``EXECUTOR_BODY_BUDGET_MB``): the
-bodies being read, parsed and held at any moment add up to at most the
-budget, whatever the number of connections. Parsing costs a multiple of the
-raw size (see executor/README.md "Memory budget"), so the budget is what
-keeps the executor inside its container's ``mem_limit``.
+``ByteBudget`` is a counting semaphore weighted in units, used twice:
 
-A reservation is released when its request ends, and shrinks earlier as the
-request hands its bulk to a sandbox (the project files and the dataset are
-written to the sandbox and dropped once a cold start has sent them)."""
+- request bodies (REVIEW-2 C-2), in bytes: a request body is only read and
+  parsed once its ``Content-Length`` has been reserved from the executor's
+  body budget (``EXECUTOR_BODY_BUDGET_MB``): the bodies being read, parsed
+  and held at any moment add up to at most the budget, whatever the number
+  of connections. Parsing costs a multiple of the raw size (see
+  executor/README.md "Memory budget"), so the budget is what keeps the
+  executor inside its container's ``mem_limit``. A reservation is released
+  when its request ends, and shrinks earlier as the request hands its bulk
+  to a sandbox (the project files and the dataset are written to the
+  sandbox and dropped once a cold start has sent them);
+- sandbox memory, in MB (``SANDBOX_MEMORY_BUDGET_MB``): every sandbox
+  container — warm/executing, validation, build — reserves its ``--memory``
+  before ``docker run`` and gives it back once the container is gone
+  (``SandboxPool.reserve_memory``). A request that does not fit first makes
+  room (the pool evicts idle warm sandboxes), then waits."""
 
 from __future__ import annotations
 
@@ -17,7 +24,7 @@ import collections
 import os
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:  # pragma: no cover
     from .config import Config
@@ -44,9 +51,13 @@ class Reservation:
 
 
 class ByteBudget:
-    """A counting semaphore weighted in bytes. A request larger than the
-    whole capacity is admitted alone (the configuration guarantees the
-    capacity is at least the largest accepted body)."""
+    """A counting semaphore weighted in bytes (or any unit). A request larger
+    than the whole capacity is admitted alone (the configuration guarantees
+    the capacity is at least the largest request)."""
+
+    # How often the head waiter retries ``make_room`` (what it waits for —
+    # a warm sandbox becoming idle — does not notify this budget).
+    MAKE_ROOM_POLL_SECONDS = 0.2
 
     def __init__(self, capacity: int):
         self.capacity = max(1, int(capacity))
@@ -62,9 +73,15 @@ class ByteBudget:
         with self._cond:
             return self._in_use
 
-    def acquire(self, nbytes: int, timeout: float) -> Reservation | None:
+    def acquire(self, nbytes: int, timeout: float, *, make_room: Callable[[int], bool] | None = None,
+                abort: threading.Event | None = None) -> Reservation | None:
         """A reservation of ``nbytes``, or None when it could not be granted
-        within ``timeout`` seconds."""
+        within ``timeout`` seconds (or ``abort`` was set meanwhile).
+
+        ``make_room(shortfall)`` is called, without the budget's lock, while
+        this request is the oldest waiter and does not fit; it returns True
+        when it released something (synchronously, through ``Reservation``),
+        and is retried every ``MAKE_ROOM_POLL_SECONDS`` otherwise."""
         wanted = max(0, min(int(nbytes), self.capacity))
         deadline = time.monotonic() + max(0.0, timeout)
         with self._cond:
@@ -72,11 +89,25 @@ class ByteBudget:
             ticket = self._tickets
             self._queue.append(ticket)
             try:
-                while self._queue[0] != ticket or self._in_use + wanted > self.capacity:
+                while True:
+                    head = self._queue[0] == ticket
+                    if head and self._in_use + wanted <= self.capacity:
+                        break
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                    if remaining <= 0 or (abort is not None and abort.is_set()):
                         return None
-                    self._cond.wait(remaining)
+                    if head and make_room is not None:
+                        shortfall = self._in_use + wanted - self.capacity
+                        self._cond.release()
+                        try:
+                            freed = make_room(shortfall)
+                        finally:
+                            self._cond.acquire()
+                        if freed:
+                            continue  # checked again before the deadline: the room is ours
+                        self._cond.wait(min(remaining, self.MAKE_ROOM_POLL_SECONDS))
+                    else:
+                        self._cond.wait(remaining if abort is None else min(remaining, self.MAKE_ROOM_POLL_SECONDS))
                 self._in_use += wanted
             finally:
                 self._queue.remove(ticket)
@@ -159,8 +190,24 @@ def cgroup_pids_limit(root: str = "/") -> int | None:
     return _cgroup_value(("/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max"), root)
 
 
+def host_memory_mb(root: str = "/") -> int | None:
+    """The machine's RAM (``MemTotal``; /proc/meminfo is not namespaced, so a
+    container sees the host's, or the VM's under Docker Desktop)."""
+    try:
+        with open(os.path.join(root, "proc/meminfo"), encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def budget_report(config: "Config", root: str = "/") -> tuple[bool, dict[str, object]]:
-    """(fits, log fields) of the budgets against this container's limits."""
+    """(fits, log fields) of the budgets against this container's limits.
+    The sandbox memory budget is reported beside them: the sandboxes are
+    containers of their own (not in this cgroup), so it is checked against
+    the host's RAM instead (``sandbox_budget_exceeds_host``)."""
     memory_limit = cgroup_memory_limit_mb(root)
     pids_limit = cgroup_pids_limit(root)
     memory = memory_budget_mb(config)
@@ -168,4 +215,15 @@ def budget_report(config: "Config", root: str = "/") -> tuple[bool, dict[str, ob
     fits = (memory_limit is None or memory <= memory_limit) and (pids_limit is None or pids <= pids_limit)
     return fits, {"memoryBudgetMb": memory, "cgroupMemoryLimitMb": memory_limit, "pidsBudget": pids,
                   "cgroupPidsLimit": pids_limit, "bodyBudgetMb": config.body_budget_bytes // MIB,
-                  "maxConnectionThreads": config.max_connection_threads}
+                  "maxConnectionThreads": config.max_connection_threads,
+                  "sandboxMemoryBudgetMb": config.sandbox_memory_budget_mb,
+                  "sandboxMemoryBudgetAuto": config.sandbox_memory_budget_auto,
+                  "hostMemoryMb": host_memory_mb(root)}
+
+
+def sandbox_budget_exceeds_host(config: "Config", root: str = "/") -> bool:
+    """The sandbox memory budget alone is larger than the machine's RAM: the
+    sandboxes could take the host down (a warning, not a refusal — the rest
+    of the stack shares the host and only the operator knows its share)."""
+    host = host_memory_mb(root)
+    return host is not None and config.sandbox_memory_budget_mb > host

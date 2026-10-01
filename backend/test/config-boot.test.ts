@@ -56,6 +56,14 @@ describe('environment validation at boot', () => {
     expect(run.stderr).toContain('RESEARCHER_SIGNUP_CODE');
   });
 
+  it('bounds the large study saves parsed at once (default 2; 1 on a small host)', () => {
+    expect(bootedConfig(bootConfig({})).RESEARCH_MAX_CONCURRENT_LARGE_SAVES).toBe(2);
+    expect(bootedConfig(bootConfig({ RESEARCH_MAX_CONCURRENT_LARGE_SAVES: '1' })).RESEARCH_MAX_CONCURRENT_LARGE_SAVES).toBe(1);
+    const run = bootConfig({ RESEARCH_MAX_CONCURRENT_LARGE_SAVES: '0' });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('RESEARCH_MAX_CONCURRENT_LARGE_SAVES');
+  });
+
   it('rejects a non-PostgreSQL DATABASE_URL such as a file URL', () => {
     const run = bootConfig({ DATABASE_URL: 'file:./dev.db' });
     expect(run.status).toBe(1);
