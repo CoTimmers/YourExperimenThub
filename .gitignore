@@ -224,8 +224,4 @@ node_modules/
 .env.*
 !.env.example
 backend/uploads/
-backend/*.db
-backend/*.db-journal
-backend/prisma/*.db
-backend/prisma/*.db-journal
 frontend/dist/

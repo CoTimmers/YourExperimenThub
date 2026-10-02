@@ -52,21 +52,22 @@ const RankedItemSchema = z.object({
   reason: z.string().max(200).optional(),
 });
 
+// Recommender contract: at most this many candidates per request (the
+// service answers 400 above it). Callers curate far fewer; the cap is a
+// guarantee, not a target.
+export const MAX_RECOMMENDER_CANDIDATES = 2000;
+
 const RankedResponseSchema = z.object({
   items: z.array(RankedItemSchema).max(500),
   nextCursor: z.string().nullable().optional(),
 });
-
-function splitTags(tags: string): string[] {
-  return tags ? tags.split(',').filter((tag) => tag.length > 0) : [];
-}
 
 export function toRecommendationCandidate(video: RecommendationVideo): RecommendationCandidate {
   return {
     id: video.id,
     title: video.title,
     description: video.description,
-    tags: splitTags(video.tags),
+    tags: video.tags,
     channelId: video.ownerId,
     publishedAt: video.publishedAt.toISOString(),
     viewCount: video.viewCount,
@@ -103,6 +104,8 @@ export async function loadRecommendationProfile(userId: string | undefined): Pro
     }),
     prisma.subscription.findMany({
       where: { subscriberId: userId },
+      // The 200 most recent: without an order PostgreSQL may return any 200.
+      orderBy: [{ createdAt: 'desc' }, { channelId: 'desc' }],
       select: { channelId: true },
       take: 200,
     }),
@@ -117,13 +120,13 @@ export async function loadRecommendationProfile(userId: string | undefined): Pro
     if (row.type === 'like') likedVideoIds.push(row.videoId);
     else if (row.type === 'dislike') dislikedVideoIds.push(row.videoId);
     const weight = row.type === 'like' ? 3 : row.type === 'dislike' ? -2 : 0;
-    for (const tag of splitTags(row.video.tags)) {
+    for (const tag of row.video.tags) {
       tagWeights.set(tag, (tagWeights.get(tag) ?? 0) + weight);
     }
   }
 
   for (const row of history) {
-    for (const tag of splitTags(row.video.tags)) {
+    for (const tag of row.video.tags) {
       tagWeights.set(tag, (tagWeights.get(tag) ?? 0) + 1);
     }
   }
@@ -228,13 +231,19 @@ export function orderCandidatesByRank<T extends { id: string }>(
   return ordered;
 }
 
+function boundedCandidates<T extends { candidates: RecommendationCandidate[] }>(input: T): T {
+  return input.candidates.length > MAX_RECOMMENDER_CANDIDATES
+    ? { ...input, candidates: input.candidates.slice(0, MAX_RECOMMENDER_CANDIDATES) }
+    : input;
+}
+
 export function rankHomeWithRecommender(input: {
   profile: RecommendationProfile;
   candidates: RecommendationCandidate[];
   limit: number;
   offset: number;
 }): Promise<RankedRecommendation[] | null> {
-  return postToRecommender('/recommendations/home', input);
+  return postToRecommender('/recommendations/home', boundedCandidates(input));
 }
 
 export function rankRelatedWithRecommender(input: {
@@ -243,5 +252,5 @@ export function rankRelatedWithRecommender(input: {
   candidates: RecommendationCandidate[];
   limit: number;
 }): Promise<RankedRecommendation[] | null> {
-  return postToRecommender('/recommendations/related', input);
+  return postToRecommender('/recommendations/related', boundedCandidates(input));
 }

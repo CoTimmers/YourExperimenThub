@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import { deleteVideo, getMine, getVideo, updateVideo } from '../api/endpoints.ts'
@@ -6,12 +6,16 @@ import type { VideoFull, VideoStudio, Visibility } from '../api/types.ts'
 import EmptyState from '../components/EmptyState.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { formatDuration, formatViews } from '../lib/format.ts'
+import { useModalFocus } from '../lib/modalFocus.ts'
+import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 
 const PAGE_SIZE = 30
 const MAX_TITLE_LEN = 100
 const MAX_DESCRIPTION_LEN = 5000
 const MAX_TAGS = 10
 const MAX_TAG_LEN = 30
+/** The server's `tags` field: one comma-separated string of at most 1 000 characters. */
+const MAX_TAGS_INPUT_LEN = 1000
 
 function errMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : 'Something went wrong. Please try again.'
@@ -145,6 +149,22 @@ function SkeletonRow() {
   )
 }
 
+/**
+ * Dialog focus handling shared with the research pages: focus moves inside on
+ * open, Tab stays inside, Escape closes (unless `busy`) and focus returns to
+ * the opener on close. The closer is kept stable so the trap is installed once.
+ */
+function useDialogFocus(onClose: () => void, busy: boolean) {
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  const close = useCallback(() => {
+    if (!busyRef.current) onClose()
+  }, [onClose])
+  useModalFocus(dialogRef, { open: true, onClose: close })
+  return dialogRef
+}
+
 /* ---------- edit dialog ---------- */
 
 interface EditDialogProps {
@@ -167,14 +187,16 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
 
   const tags = parseTags(tagsInput)
   const tagError = tagsProblem(tags)
+  const dialogRef = useDialogFocus(onClose, saving)
 
   // Studio rows don't carry description/tags — fetch the full shape to seed the form.
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     setLoadState('loading')
-    getVideo(video.id)
+    getVideo(video.id, { signal })
       .then((full) => {
-        if (cancelled) return
+        if (signal.aborted) return
         setTitle(full.title)
         setDescription(full.description)
         setTagsInput(full.tags.join(', '))
@@ -182,22 +204,12 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
         setLoadState('ready')
       })
       .catch((err: unknown) => {
-        if (cancelled) return
+        if (signal.aborted) return
         setLoadError(errMessage(err))
         setLoadState('error')
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [video.id, attempt])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, saving])
 
   async function handleSave(e: { preventDefault: () => void }) {
     e.preventDefault()
@@ -230,11 +242,14 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
   return (
     <div
       className="studio-overlay"
+      role="presentation"
       onClick={() => {
         if (!saving) onClose()
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="studio-modal"
         role="dialog"
         aria-modal="true"
@@ -309,6 +324,7 @@ function EditDialog({ video, onClose, onSaved }: EditDialogProps) {
                 id="studio-edit-tags"
                 className="input"
                 value={tagsInput}
+                maxLength={MAX_TAGS_INPUT_LEN}
                 disabled={saving}
                 placeholder="gaming, tutorial, music"
                 onChange={(e) => setTagsInput(e.currentTarget.value)}
@@ -375,14 +391,7 @@ interface DeleteDialogProps {
 function DeleteDialog({ video, onClose, onDeleted }: DeleteDialogProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, busy])
+  const dialogRef = useDialogFocus(onClose, busy)
 
   async function handleDelete() {
     if (busy) return
@@ -400,11 +409,14 @@ function DeleteDialog({ video, onClose, onDeleted }: DeleteDialogProps) {
   return (
     <div
       className="studio-overlay"
+      role="presentation"
       onClick={() => {
         if (!busy) onClose()
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="studio-modal studio-modal--small"
         role="alertdialog"
         aria-modal="true"
@@ -449,7 +461,17 @@ function DeleteDialog({ video, onClose, onDeleted }: DeleteDialogProps) {
 
 /* ---------- page ---------- */
 
+/**
+ * "Your videos": the researcher's uploads, to edit (title, description, tags,
+ * visibility) or delete. It stays open where the operator turned uploads off
+ * (VIDEO_UPLOADS_ENABLED=false): videos already stored can still be made
+ * private or deleted; only the Upload entry points are hidden.
+ */
 export default function StudioPage() {
+  // While the switch loads the Upload entry points wait; if it cannot be read
+  // they show and the server decides (403 UPLOADS_DISABLED).
+  const { capabilities, failed } = usePlatformCapabilities()
+  const uploadsEnabled = capabilities ? capabilities.videoUploads : failed
   const [videos, setVideos] = useState<VideoStudio[] | null>(null)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -457,6 +479,8 @@ export default function StudioPage() {
   const [moreError, setMoreError] = useState<string | null>(null)
   const [editTarget, setEditTarget] = useState<VideoStudio | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<VideoStudio | null>(null)
+  const closeEditDialog = useCallback(() => setEditTarget(null), [])
+  const closeDeleteDialog = useCallback(() => setDeleteTarget(null), [])
 
   const loadFirst = useCallback(async () => {
     setError(null)
@@ -496,9 +520,16 @@ export default function StudioPage() {
       <style>{STUDIO_CSS}</style>
       <div className="studio-head">
         <h1 className="studio-title">Channel content</h1>
-        <Link to="/researcher/experiments/new" className="btn btn-primary">
-          Create experiment
-        </Link>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {uploadsEnabled && (
+            <Link to="/upload" className="btn btn-primary">
+              Upload video
+            </Link>
+          )}
+          <Link to="/researcher/experiments/new" className="btn">
+            Create experiment
+          </Link>
+        </div>
       </div>
 
       {error !== null && videos === null ? (
@@ -512,15 +543,22 @@ export default function StudioPage() {
           }
         />
       ) : videos !== null && videos.length === 0 ? (
-        <EmptyState
-          title="No videos yet"
-          message="Videos from configured datasets will show up here after they are connected to experiments."
-          action={
-            <Link to="/researcher/experiments/new" className="btn btn-primary">
-              Create experiment
-            </Link>
-          }
-        />
+        capabilities && !capabilities.videoUploads ? (
+          <EmptyState
+            title="No videos"
+            message="You have no videos on this platform. This server does not accept new uploads (operators enable them with VIDEO_UPLOADS_ENABLED=true)."
+          />
+        ) : (
+          <EmptyState
+            title="No videos yet"
+            message="Videos you upload appear here. Public and unlisted uploads can be used in your studies (Create experiment → Videos on this platform)."
+            action={uploadsEnabled ? (
+              <Link to="/upload" className="btn btn-primary">
+                Upload video
+              </Link>
+            ) : undefined}
+          />
+        )
       ) : (
         <>
           <div className="studio-table-wrap">
@@ -620,7 +658,7 @@ export default function StudioPage() {
       {editTarget && (
         <EditDialog
           video={editTarget}
-          onClose={() => setEditTarget(null)}
+          onClose={closeEditDialog}
           onSaved={(updated) => {
             setVideos((prev) => (prev ? prev.map((v) => (v.id === updated.id ? updated : v)) : prev))
             setEditTarget(null)
@@ -631,7 +669,7 @@ export default function StudioPage() {
       {deleteTarget && (
         <DeleteDialog
           video={deleteTarget}
-          onClose={() => setDeleteTarget(null)}
+          onClose={closeDeleteDialog}
           onDeleted={(id) => {
             setVideos((prev) => (prev ? prev.filter((v) => v.id !== id) : prev))
             setDeleteTarget(null)

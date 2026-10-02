@@ -1,6 +1,17 @@
-// Data model for YourExperimenThub.
-// Dev: SQLite. Prod: switch provider to "postgresql" (see infra/README notes);
-// enums/arrays are modeled as validated strings to stay portable between both.
+// Data model for YourExperimenThub — PostgreSQL in every environment (dev,
+// tests, CI, production; see ARCHITECTURE.md "Database: PostgreSQL
+// everywhere"). Closed value sets are native enums, structured values are
+// jsonb, video tags are text[]; columns whose values come from researcher
+// imports or free-form client input stay text (ARCHITECTURE.md lists them).
+// Invariants Prisma cannot model (CHECK constraints, the pg_trgm extension,
+// the tag-search expression index, the Video fillfactor, Video.tags NOT NULL)
+// live in the migration SQL (prisma/migrations/*_init/migration.sql, section 3).
+//
+// Changing this file? Run `npm run db:migrate -- --name <change>` and commit
+// the generated prisma/migrations/<timestamp>_<change>/ directory with it
+// (`npm run db:check` fails when a schema change has no migration). Adding an
+// enum value is an `ALTER TYPE … ADD VALUE` migration; removing one needs a
+// data migration first (CONTRIBUTING.md "Database migrations").
 
 generator client {
   provider      = "prisma-client-js"
@@ -8,38 +19,87 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
 model User {
-  id               String   @id
-  email            String   @unique
-  passwordHash     String
-  handle           String   @unique
-  displayName      String
-  description      String   @default("")
-  avatarColor      String
-  // Legacy accounts predate explicit roles and already had researcher access.
-  // Registration always supplies this field; the default only keeps existing
-  // installations usable when the column is added.
-  accountType      String   @default("researcher") // researcher | participant
-  authVersion      Int      @default(0)
-  storageUsedBytes BigInt   @default(0)
-  subscriberCount  Int      @default(0)
-  createdAt        DateTime @default(now())
+  id                          String          @id
+  email                       String          @unique
+  passwordHash                String
+  handle                      String          @unique
+  displayName                 String
+  description                 String          @default("")
+  avatarColor                 String
+  // Chosen at registration; no default.
+  accountType                 AccountType
+  authVersion                 Int             @default(0)
+  storageUsedBytes            BigInt          @default(0)
+  subscriberCount             Int             @default(0)
+  createdAt                   DateTime        @default(now())
+  // "May contact me again for future studies" (participants; false for
+  // researchers): chosen at registration, changed in the account settings.
+  // A study snapshots it when the participant joins; a withdrawal (false)
+  // propagates to every study the account joined (API-CONTRACT.md "Account").
+  contactAgain                Boolean         @default(false)
+  // When `contactAgain` was last chosen (registration or settings).
+  contactAgainUpdatedAt       DateTime?
+  // When the registration form's "I have read the privacy notice" box was ticked.
+  privacyNoticeAcknowledgedAt DateTime?
+  // Self-service account deletion (modules/account/deletion.ts): set when the
+  // owner confirmed it; the account can no longer sign in and is purged step
+  // by step (idempotent, resumed by a supervisor after a crash). The row goes
+  // last. `deletionChoice` is the participant's choice for their study data.
+  deletionRequestedAt         DateTime?
+  deletionChoice              DeletionChoice?
+  // Password re-authentication of a signed-in account (DELETE /account,
+  // PATCH /auth/password): consecutive wrong passwords, and the time before
+  // which the next attempt is refused without checking it (exponential
+  // backoff after REAUTH_FREE_FAILURES failures; reset by a correct password).
+  reauthFailures              Int             @default(0)
+  reauthLockedUntil           DateTime?
+  // When the owner opened an email confirmation link (or a password reset
+  // link, which proves the same); null until then. Researchers need it before
+  // creating or publishing studies, sending invitations, uploading videos and
+  // building environments unless EMAIL_VERIFICATION_REQUIRED=false
+  // (API-CONTRACT.md "Auth").
+  emailVerifiedAt             DateTime?
+  // Platform administrator (modules/admin): granted and revoked only by the
+  // operator with `node dist/cli/admin.js grant|revoke <email>`, never through
+  // the web. An administrator keeps their account type.
+  isAdmin                     Boolean         @default(false)
+  // Suspended by an administrator: the account cannot sign in, refresh or use
+  // a token (every session was revoked through authVersion); its videos and
+  // studies stay as they are (API-CONTRACT.md "Administration").
+  suspendedAt                 DateTime?
+  // The Terms of Use the owner accepted (modules/account/terms.ts
+  // TERMS_VERSION, "" = none) and when. A signed-in account whose version is
+  // not the current one must accept the new terms before any state-changing
+  // request (403 TERMS_NOT_ACCEPTED; API-CONTRACT.md "Terms of Use").
+  termsVersion                String          @default("")
+  termsAcceptedAt             DateTime?
 
-  videos              Video[]
-  comments            Comment[]
-  refreshTokens       RefreshToken[]
-  videoReactions      VideoReaction[]
-  commentLikes        CommentLike[]
-  subscriptions       Subscription[]                  @relation("subscriber")
-  subscribers         Subscription[]                  @relation("channel")
-  watchHistory        WatchHistory[]
-  researchExperiments ResearchExperiment[]            @relation("ResearchExperimentOwner")
-  publishedAlgorithms PublishedRecommenderAlgorithm[]
-  researchAssignments ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
+  videos                  Video[]
+  comments                Comment[]
+  refreshTokens           RefreshToken[]
+  accountTokens           AccountToken[]
+  videoReactions          VideoReaction[]
+  commentLikes            CommentLike[]
+  subscriptions           Subscription[]                  @relation("subscriber")
+  subscribers             Subscription[]                  @relation("channel")
+  watchHistory            WatchHistory[]
+  researchExperiments     ResearchExperiment[]            @relation("ResearchExperimentOwner")
+  publishedAlgorithms     PublishedRecommenderAlgorithm[]
+  researchAssignments     ResearchExperimentUser[]        @relation("ResearchParticipantAccount")
+  researchEnvironments    ResearchEnvironment[]           @relation("ResearchEnvironmentOwner")
+  researchComputeUsage    ResearchComputeUsage[]          @relation("ResearchComputeUsageOwner")
+  researchInvitationUsage ResearchInvitationUsage[]       @relation("ResearchInvitationUsageOwner")
+
+  // The deletion supervisor looks for interrupted deletions.
+  @@index([deletionRequestedAt])
+  // Search matches channel names (ILIKE '%…%').
+  @@index([displayName(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_displayName_trgm_idx")
+  @@index([handle(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_handle_trgm_idx")
 }
 
 // A public catalog entry is a stable family. Every POSTed update creates a new
@@ -58,7 +118,9 @@ model PublishedRecommenderAlgorithm {
   updatedAt       DateTime                               @updatedAt
   versions        PublishedRecommenderAlgorithmVersion[]
 
-  @@index([published, updatedAt(sort: Desc), id])
+  // The catalog pages on the immutable (createdAt, id): an update never
+  // moves a publication between pages a client is walking.
+  @@index([published, createdAt(sort: Desc), id])
   @@index([ownerId, updatedAt(sort: Desc)])
 }
 
@@ -88,27 +150,52 @@ model RefreshToken {
   createdAt DateTime  @default(now())
 
   @@index([userId])
+  // Retention job deletes expired rows daily.
+  @@index([expiresAt])
+}
+
+// One-time links sent by email (modules/auth/account-tokens.ts): a password
+// reset (1 hour) or an email confirmation (48 hours). Only the SHA-256 of the
+// random token is stored. A token stops working once used, when a newer one of
+// the same purpose is issued, and — a reset — when the password changes
+// (`consumedAt`); the account's deletion deletes them. The rows of the last
+// hour also bound how many emails an account receives; the retention job
+// deletes expired rows.
+model AccountToken {
+  id         String              @id
+  userId     String
+  user       User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose    AccountTokenPurpose
+  tokenHash  String              @unique
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime            @default(now())
+
+  @@index([userId, purpose, createdAt])
+  // Retention job deletes expired rows daily.
+  @@index([expiresAt])
 }
 
 model Video {
-  id           String   @id
+  id           String          @id
   ownerId      String
-  owner        User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner        User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   title        String
-  description  String   @default("")
-  tags         String   @default("") // comma-separated, normalized lowercase
-  visibility   String   @default("public") // public | unlisted | private
+  description  String          @default("")
+  // Normalized (trimmed, lowercase, unique, non-empty) tags.
+  tags         String[]        @default([])
+  visibility   VideoVisibility @default(public)
   filePath     String
   thumbPath    String?
   mimeType     String
   fileSize     Int
-  durationSec  Float    @default(0)
-  viewCount    Int      @default(0)
-  likeCount    Int      @default(0)
-  dislikeCount Int      @default(0)
-  commentCount Int      @default(0)
-  publishedAt  DateTime @default(now())
-  createdAt    DateTime @default(now())
+  durationSec  Float           @default(0)
+  viewCount    Int             @default(0)
+  likeCount    Int             @default(0)
+  dislikeCount Int             @default(0)
+  commentCount Int             @default(0)
+  publishedAt  DateTime        @default(now())
+  createdAt    DateTime        @default(now())
 
   comments  Comment[]
   reactions VideoReaction[]
@@ -118,15 +205,21 @@ model Video {
   @@index([visibility, publishedAt(sort: Desc), id])
   @@index([visibility, viewCount(sort: Desc), id])
   @@index([ownerId, publishedAt(sort: Desc)])
+  // Related-by-tag overlap (`tags && …`).
+  @@index([tags], type: Gin)
+  // Search (ILIKE '%…%'); the tag predicate uses the expression index
+  // "Video_tags_text_trgm_idx" on video_tags_text(tags), created in SQL.
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "Video_title_trgm_idx")
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "Video_description_trgm_idx")
 }
 
 model VideoReaction {
   userId    String
   videoId   String
-  type      String // like | dislike
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  type      VideoReactionType
+  createdAt DateTime          @default(now())
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  video     Video             @relation(fields: [videoId], references: [id], onDelete: Cascade)
 
   @@id([userId, videoId])
   @@index([videoId])
@@ -136,12 +229,14 @@ model VideoReaction {
 // One row per (video, viewer, 6h bucket) — deduplicates view counting.
 model VideoView {
   videoId   String
-  viewerKey String // "u:<userId>" or "s:<anonSessionId>"
-  bucket    Int // floor(epochSeconds / 21600)
+  viewerKey String // "u:<userId>" or "a:<sha256(ip|user-agent) prefix>" for anonymous viewers
+  bucket    Int // floor(epochMillis / 21600000)
   createdAt DateTime @default(now())
   video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
 
   @@id([videoId, viewerKey, bucket])
+  // Retention job deletes rows older than 24 h daily.
+  @@index([createdAt])
 }
 
 model Comment {
@@ -164,6 +259,8 @@ model Comment {
   @@index([videoId, parentId, createdAt(sort: Desc)])
   @@index([videoId, parentId, likeCount(sort: Desc)])
   @@index([parentId, createdAt])
+  // An account's comments: its data export and deletion (and the FK cascade).
+  @@index([authorId, createdAt])
 }
 
 model CommentLike {
@@ -201,67 +298,113 @@ model WatchHistory {
 }
 
 model ResearchExperiment {
-  id                           String   @id
+  id                           String                  @id
   ownerId                      String
-  owner                        User     @relation("ResearchExperimentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  code                         String   @unique
+  owner                        User                    @relation("ResearchExperimentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  code                         String                  @unique
   name                         String
-  status                       String
-  experimentPurpose            String   @default("recommender")
-  trainingVideoSelection       String   @default("random")
-  trainingVideoIds             String   @default("")
-  participantInstructions      String   @default("")
-  datasetMode                  String
+  status                       ExperimentStatus
+  experimentPurpose            ExperimentPurpose       @default(recommender)
+  trainingVideoSelection       TrainingVideoSelection  @default(random)
+  trainingVideoIds             String                  @default("")
+  participantInstructions      String                  @default("")
+  // Informed-consent text written by the researcher (plain text; "" = no
+  // consent step). Participants agree to it before they join; locked once data
+  // collection started (a changed text would invalidate the consents given).
+  consentText                  String                  @default("")
+  // Where a participant who finished the study is sent (a recruitment
+  // platform's completion link, e.g. Prolific's), `https://` only, with the
+  // optional placeholders {externalId} and {participantId}; "" = none
+  // (research/completion-url.ts). Not locked: researchers fix typos in codes.
+  completionUrl                String                  @default("")
+  // datasetMode (where the videos come from) and videoFormat (below) are
+  // closed sets: the web app opens no other value (frontend DATASET_MODES /
+  // VIDEO_FORMATS, drift-tested).
+  datasetMode                  DatasetMode
   datasetName                  String
-  videoIds                     String   @default("")
-  importedInteractions         String   @default("")
-  metadata                     String   @default("")
-  videoFormat                  String
-  userIds                      String   @default("")
-  participantMode              String   @default("openCode")
-  participantEmails            String   @default("[]")
-  syntheticUsers               Boolean  @default(false)
-  openRouterModel              String   @default("")
-  syntheticPersonas            String   @default("[]")
-  syntheticSystemPrompt        String   @default("")
-  syntheticChoicePrompt        String   @default("")
-  syntheticDecisionPrompt      String   @default("")
-  syntheticQuestionnairePrompt String   @default("")
-  syntheticPromptVersion       Int      @default(1)
-  syntheticRunStatus           String   @default("idle")
-  syntheticRunCompleted        Int      @default(0)
-  syntheticRunTotal            Int      @default(0)
-  syntheticRunError            String   @default("")
-  algorithms                   String   @default("[]")
-  // Immutable, server-resolved catalog snapshots. Source stays executable even
-  // when a catalog family later publishes a new version or is unpublished.
-  publishedAlgorithms          String   @default("[]")
-  algorithmAssignmentMode      String   @default("roundRobin")
-  nextAssignmentIndex          Int      @default(0)
-  customAlgorithmName          String   @default("")
-  customAlgorithmCode          String   @default("")
-  preFilterMethods             String   @default("[]")
-  postFilterMethods            String   @default("[]")
-  customPreFilterName          String   @default("")
-  customPreFilterCode          String   @default("")
-  customPostFilterName         String   @default("")
-  customPostFilterCode         String   @default("")
-  shareAlgorithm               Boolean  @default(false)
-  trainBeforeStart             Boolean  @default(false)
-  warmupInteractions           Int      @default(0)
-  warmupVideoIds               String   @default("")
-  warmupMinWatchSeconds        Int      @default(5)
-  feedbackTypes                String   @default("[]")
-  interactionDepth             Int      @default(20)
-  recommendationLimit          Int      @default(20)
-  endFormEnabled               Boolean  @default(false)
-  questions                    String   @default("[]")
-  shareData                    Boolean  @default(false)
-  participantCount             Int      @default(0)
-  syncVersion                  Int      @default(0)
+  // videoIds, importedInteractions, metadata and userIds are raw researcher
+  // imports (CSV/free text) echoed verbatim.
+  videoIds                     String                  @default("")
+  importedInteractions         String                  @default("")
+  metadata                     String                  @default("")
+  videoFormat                  VideoFormat
+  userIds                      String                  @default("")
+  participantMode              ParticipantMode         @default(openCode)
+  // jsonb array of lowercase emails.
+  participantEmails            Json                    @default("[]")
+  openRouterModel              String                  @default("")
+  // jsonb array of { id, name, description, runCount }.
+  syntheticPersonas            Json                    @default("[]")
+  // Prompt templates ({{variable}} placeholders, validated on save); "" uses
+  // the built-in default template.
+  syntheticSystemPrompt        String                  @default("")
+  syntheticChoicePrompt        String                  @default("")
+  syntheticDecisionPrompt      String                  @default("")
+  syntheticQuestionnairePrompt String                  @default("")
+  syntheticRunStatus           SyntheticRunStatus      @default(idle)
+  syntheticRunCompleted        Int                     @default(0)
+  syntheticRunTotal            Int                     @default(0)
+  syntheticRunError            String                  @default("")
+  // Lease held by the process executing the queued/running synthetic run. The
+  // heartbeat is bumped on every LLM attempt and persisted step; a stale
+  // heartbeat is the only signal that lets another process reclaim the run.
+  syntheticRunLeaseId          String                  @default("")
+  syntheticRunHeartbeatAt      DateTime?
+  // jsonb array of built-in algorithm ids.
+  algorithms                   Json                    @default("[]")
+  // Immutable, server-resolved catalog snapshots (jsonb array). Source stays
+  // executable even when a catalog family later publishes a new version or is
+  // unpublished.
+  publishedAlgorithms          Json                    @default("[]")
+  algorithmAssignmentMode      AlgorithmAssignmentMode @default(roundRobin)
+  nextAssignmentIndex          Int                     @default(0)
+  customAlgorithmName          String                  @default("")
+  customAlgorithmCode          String                  @default("")
+  // How the researcher-defined arm is implemented. In project mode the arm
+  // runs `customProjectFiles` (jsonb object path -> text, contract P1 limits)
+  // in a gVisor sandbox using the researcher environment
+  // `customProjectEnvironmentId` ('' = shared base image); customAlgorithmCode
+  // is ignored. Owner-only: never part of participant or public payloads.
+  customAlgorithmMode          CustomAlgorithmMode     @default(function)
+  customProjectFiles           Json                    @default("{}")
+  customProjectEnvironmentId   String                  @default("")
+  // Language of the participant-facing interface for this study.
+  participantLanguage          ParticipantLanguage     @default(en)
+  // jsonb arrays of filter method ids.
+  preFilterMethods             Json                    @default("[]")
+  postFilterMethods            Json                    @default("[]")
+  customPreFilterName          String                  @default("")
+  customPreFilterCode          String                  @default("")
+  customPostFilterName         String                  @default("")
+  customPostFilterCode         String                  @default("")
+  shareAlgorithm               Boolean                 @default(false)
+  trainBeforeStart             Boolean                 @default(false)
+  warmupInteractions           Int                     @default(0)
+  warmupVideoIds               String                  @default("")
+  warmupMinWatchSeconds        Int                     @default(5)
+  feedbackTypes                Json                    @default("[]")
+  interactionDepth             Int                     @default(20)
+  recommendationLimit          Int                     @default(20)
+  endFormEnabled               Boolean                 @default(false)
+  // jsonb array of { id, text, type }.
+  questions                    Json                    @default("[]")
+  shareData                    Boolean                 @default(false)
+  // The researcher's "Share data" choice, saved with the draft (a draft
+  // cannot share yet): applied to `shareData` when the study is published.
+  shareDataOnPublish           Boolean                 @default(false)
+  participantCount             Int                     @default(0)
+  syncVersion                  Int                     @default(0)
+  // Incarnation token, generated by the database whenever an experiment row
+  // is created and never taken from a client. Experiment ids are chosen by
+  // the client and syncVersion restarts at 1 when a deleted id is created
+  // again, so every cache keyed by an experiment version (the API replicas'
+  // caches, the recommender's datasetKey, the executor's datasetVersion)
+  // keys by (id, dataEpoch, syncVersion): the new incarnation never matches
+  // an entry of the previous one.
+  dataEpoch                    String                  @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   createdAt                    DateTime
   updatedAt                    DateTime
-  syncedAt                     DateTime @updatedAt
+  syncedAt                     DateTime                @updatedAt
 
   videos                 ResearchExperimentVideo[]
   users                  ResearchExperimentUser[]
@@ -271,75 +414,113 @@ model ResearchExperiment {
   questionnaireResponses ResearchExperimentQuestionnaireResponse[]
   syntheticLlmCalls      ResearchExperimentSyntheticLlmCall[]
   invitations            ResearchExperimentInvitation[]
+  rankingEvents          ResearchExperimentRankingEvent[]
 
   @@index([ownerId, updatedAt(sort: Desc)])
   @@index([shareData, updatedAt(sort: Desc)])
 }
 
 model ResearchExperimentInvitation {
-  id               String             @id
+  id               String                   @id
   experimentId     String
   email            String
   participantId    String
-  tokenHash        String             @unique
+  tokenHash        String                   @unique
+  // (Re)issue time and link expiry of the current token.
+  issuedAt         DateTime
+  expiresAt        DateTime
+  deliveryStatus   InvitationDeliveryStatus
+  deliveryError    String                   @default("")
   sentAt           DateTime?
   acceptedAt       DateTime?
   acceptedByUserId String?
-  createdAt        DateTime           @default(now())
-  experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  createdAt        DateTime                 @default(now())
+  experiment       ResearchExperiment       @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@unique([experimentId, email])
   @@index([experimentId, sentAt])
   @@index([acceptedByUserId])
+  // Invitations addressed to an account's email: its data export and deletion.
+  @@index([email])
 }
 
 model ResearchExperimentVideo {
-  experimentId     String
-  videoId          String
-  source           String
-  sourceId         String
-  title            String
-  url              String
-  providerUrl      String             @default("")
-  thumbnailUrl     String
-  description      String             @default("")
-  channelTitle     String             @default("")
-  publishedAt      String             @default("")
-  durationSeconds  Int                @default(0)
-  viewCount        String             @default("")
-  likeCount        String             @default("")
-  commentCount     String             @default("")
-  tags             String             @default("")
-  metadataJson     String             @default("")
-  enrichmentStatus String             @default("pending")
-  enrichedAt       String             @default("")
-  enrichmentError  String             @default("")
-  datasetName      String
-  position         Int
-  playable         Boolean
-  experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  experimentId        String
+  videoId             String
+  source              String
+  sourceId            String
+  title               String
+  url                 String
+  providerUrl         String             @default("")
+  thumbnailUrl        String
+  description         String             @default("")
+  channelTitle        String             @default("")
+  publishedAt         String             @default("")
+  durationSeconds     Int                @default(0)
+  viewCount           String             @default("")
+  likeCount           String             @default("")
+  commentCount        String             @default("")
+  // Imported dataset field ("a|b" or "a,b", echoed verbatim), so text.
+  tags                String             @default("")
+  // jsonb provider metadata; NULL is "" on the wire.
+  metadataJson        Json?
+  // The sync contract accepts any string here (<= 80 characters), so text.
+  enrichmentStatus    String             @default("pending")
+  enrichedAt          String             @default("")
+  enrichmentError     String             @default("")
+  // Claim token/time of the worker or request currently enriching this row
+  // ("enriching" status). Stale claims are recovered after a fixed delay.
+  enrichmentClaimId   String             @default("")
+  enrichmentClaimedAt DateTime?
+  datasetName         String
+  position            Int
+  playable            Boolean
+  // False for a video that is in the study only because the warm-up or
+  // training list names it (it leaves when the list stops naming it); true
+  // for the dataset's own videos.
+  inDataset           Boolean            @default(true)
+  experiment          ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@id([experimentId, videoId])
   @@index([experimentId, position])
   @@index([experimentId, enrichmentStatus])
+  @@index([enrichmentStatus, enrichmentClaimedAt])
+  // Platform video copies are refreshed by video id across studies when the
+  // catalog changes (platform-video-copies.ts).
+  @@index([videoId])
 }
 
 model ResearchExperimentUser {
   experimentId     String
   participantId    String
+  // Identifier from a recruitment platform (e.g. a Prolific PID) supplied by
+  // the participant at join time; the key stays the server-derived
+  // participantId. Not unique: duplicates are for the researcher to resolve.
+  externalId       String             @default("")
   accountId        String?
+  // Open strings in the sync contract ("imported", "open", …), so text.
   source           String
   profile          String
+  // The account's contact consent when it joined (a later withdrawal sets it
+  // false in every study; a later grant does not change past studies).
   contactAgain     Boolean
   algorithmId      String
   assignmentSource String
   joinedAt         String
+  // When the participant agreed to the study's consent text, and the SHA-256
+  // (hex) of that text; null / "" for a study without consent text, imported
+  // rows nobody claimed, synthetic participants and the owner's rows.
+  consentedAt      DateTime?
+  consentTextHash  String             @default("")
   experiment       ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
   account          User?              @relation("ResearchParticipantAccount", fields: [accountId], references: [id], onDelete: SetNull)
 
   @@id([experimentId, participantId])
   @@unique([experimentId, accountId])
   @@index([experimentId, algorithmId])
+  // Every study an account joined: contact-consent withdrawal, data export,
+  // account deletion (and the FK's SET NULL).
+  @@index([accountId])
 }
 
 model ResearchExperimentInteraction {
@@ -347,6 +528,8 @@ model ResearchExperimentInteraction {
   interactionId           String
   participantId           String
   videoId                 String
+  // eventType, source and metadata stay text: researcher imports carry any
+  // event type and source, and metadata is free-form client text.
   eventType               String
   rating                  String
   liked                   String
@@ -363,7 +546,9 @@ model ResearchExperimentInteraction {
   experiment              ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@id([experimentId, interactionId])
-  @@index([experimentId, participantId])
+  // Ranking reads the newest imported rows and a participant's own history.
+  @@index([experimentId, source, createdAt(sort: Desc), interactionId(sort: Desc)])
+  @@index([experimentId, participantId, createdAt(sort: Desc), interactionId(sort: Desc)])
   @@index([experimentId, videoId])
   @@index([experimentId, eventType])
   @@index([experimentId, algorithmId])
@@ -386,6 +571,7 @@ model ResearchExperimentFeedbackQuestion {
   experimentId String
   questionId   String
   text         String
+  // Open string in the sync contract (<= 80 characters), so text.
   type         String
   position     Int
   experiment   ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
@@ -419,26 +605,302 @@ model ResearchExperimentSyntheticLlmCall {
   personaId           String
   personaName         String
   personaRun          Int
-  callType            String
-  phase               String
+  callType            SyntheticLlmCallType
+  phase               SyntheticLlmCallPhase
   sequence            Int
-  attempt             Int                @default(1)
+  attempt             Int                          @default(1)
   videoId             String
   recommendationSetId String
   model               String
   systemPrompt        String
   userPrompt          String
+  // Model output exactly as received (may be invalid JSON).
   rawAnswer           String
-  parsedAnswer        String
-  status              String
+  // jsonb validated answer; NULL is "" on the wire (no validated answer).
+  parsedAnswer        Json?
+  status              SyntheticLlmCallStatus
   error               String
   latencyMs           Int
-  createdAt           DateTime           @default(now())
-  experiment          ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  // Whether the persona run this call belongs to was written to the result
+  // tables. Audit rows outlive discarded results.
+  resultStatus        SyntheticLlmCallResultStatus @default(pending)
+  createdAt           DateTime                     @default(now())
+  experiment          ResearchExperiment           @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@id([experimentId, callId])
   @@index([experimentId, participantId])
   @@index([experimentId, callType])
   @@index([experimentId, status])
   @@index([experimentId, createdAt])
+}
+
+// One row per Python ranking attempt (participant rank route or synthetic
+// runner), including attempts that ended in a fallback. Owner-only.
+model ResearchExperimentRankingEvent {
+  id             String             @id
+  experimentId   String
+  participantId  String
+  algorithmId    String
+  // "fallback" from the synthetic runner means the run was stopped: synthetic
+  // runs never use a fallback order.
+  outcome        RankingOutcome
+  reason         RankingReason      @default(none)
+  // jsonb string array, <= 20 entries of <= 500 characters; a JSON-encoded
+  // string on the wire.
+  warnings       Json               @default("[]")
+  candidateCount Int
+  returnedCount  Int
+  latencyMs      Int
+  source         RankingEventSource
+  // Returned to the client and recorded as the impressions'
+  // recommendationSetId, so events and impressions can be joined.
+  slateId        String             @default("")
+  createdAt      DateTime           @default(now())
+  experiment     ResearchExperiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@index([experimentId, createdAt(sort: Desc)])
+  @@index([experimentId, participantId])
+}
+
+// Researcher Python environments (contract P3/P5): the shared read-only base
+// image plus one layer of pinned extra packages, built by the sandbox executor.
+// Rows with the same requirementsHash (base id + normalized requirements)
+// share one executor image; the image is deleted only when the last row
+// referencing it goes away.
+model ResearchEnvironment {
+  id               String            @id
+  ownerId          String
+  owner            User              @relation("ResearchEnvironmentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  name             String
+  baseId           String
+  // Requirements as entered by the researcher (<= 40 lines, <= 4000 chars).
+  requirements     String
+  requirementsHash String
+  // Executor identifiers; '' until the executor answered.
+  imageTag         String            @default("")
+  buildId          String            @default("")
+  status           EnvironmentStatus @default(building)
+  sizeBytes        BigInt            @default(0)
+  // jsonb array of { name, version } reported by the executor once ready.
+  packages         Json              @default("[]")
+  error            String            @default("")
+  // Executor build log, bounded (<= 64 KB).
+  log              String            @default("")
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  lastUsedAt       DateTime?
+  // Last time a `building` status was refreshed from the executor (throttle).
+  refreshedAt      DateTime?
+
+  @@index([ownerId, createdAt(sort: Desc)])
+  @@index([imageTag])
+  @@index([status, updatedAt])
+}
+
+// Daily CPU budget per researcher (contract P3): validations, fits, builds and
+// synthetic project ranking are charged here; participant ranking is not.
+// One row per researcher and UTC day; atomic increments keep it replica-safe.
+model ResearchComputeUsage {
+  ownerId   String
+  // UTC day, YYYY-MM-DD.
+  day       String
+  cpuMs     Int      @default(0)
+  updatedAt DateTime @updatedAt
+  owner     User     @relation("ResearchComputeUsageOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, day])
+}
+
+// Invitation emails handed to the email provider per researcher and UTC day
+// (contract C16: RESEARCH_MAX_INVITATION_EMAILS_PER_DAY). Incremented with a
+// conditional update so concurrent sends from several replicas cannot exceed
+// the cap.
+model ResearchInvitationUsage {
+  ownerId    String
+  // UTC day, YYYY-MM-DD.
+  day        String
+  emailCount Int      @default(0)
+  updatedAt  DateTime @updatedAt
+  owner      User     @relation("ResearchInvitationUsageOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, day])
+}
+
+// Deletion journal (modules/account/deletion-journal.ts, OPERATIONS.md "The
+// deletion journal"): one row per account deletion, written with the flag
+// that locks the account out. It holds nothing about the person — the random
+// account id, the account type, the participant's choice and the time — and
+// outlives the account on purpose: a copy of it kept outside the database
+// (scripts/deletion-journal.sh) lets scripts/restore.sh delete the accounts
+// again that a restored backup brings back. No foreign key: the account row
+// is deleted last. Rows are pruned once no backup can still hold the account
+// (PRIVACY_BACKUP_RETENTION_DAYS + 1 day after the request).
+model AccountDeletionJournal {
+  accountId   String          @id
+  accountType AccountType
+  choice      DeletionChoice?
+  requestedAt DateTime
+
+  @@index([requestedAt])
+}
+
+// ---------------------------------------------------------------------------
+// Enumerations. The API emits the same strings; RankingReason.none (@map(""))
+// is "" on the wire and in the database.
+// ---------------------------------------------------------------------------
+
+enum ParticipantLanguage {
+  en
+  fr
+  nl
+  de
+}
+
+enum AccountType {
+  researcher
+  participant
+}
+
+// What a deleted participant account's study data becomes: `withdraw` deletes
+// it, `anonymize` keeps it unlinked under fresh random identifiers.
+enum DeletionChoice {
+  withdraw
+  anonymize
+}
+
+// What a one-time email link (AccountToken) is for.
+enum AccountTokenPurpose {
+  password_reset
+  email_verification
+}
+
+enum VideoVisibility {
+  public
+  unlisted
+  private
+}
+
+enum VideoReactionType {
+  like
+  dislike
+}
+
+enum ExperimentStatus {
+  draft
+  published
+  archived
+}
+
+enum ExperimentPurpose {
+  recommender
+  training
+}
+
+enum TrainingVideoSelection {
+  random
+  predefined
+}
+
+// `existing`: a copy of a shared dataset (its rows are the study's imports);
+// `videoIds`: imported video ids or URLs; `interactions`: an imported
+// interaction log; `platform`: videos hosted on this platform, listed by id in
+// the draft's `videoIds`.
+enum DatasetMode {
+  existing
+  videoIds
+  interactions
+  platform
+}
+
+enum VideoFormat {
+  long
+  short
+}
+
+enum ParticipantMode {
+  openCode
+  emailInvites
+  synthetic
+}
+
+enum SyntheticRunStatus {
+  idle
+  queued
+  running
+  completed
+  failed
+}
+
+enum AlgorithmAssignmentMode {
+  roundRobin
+  manual
+}
+
+enum CustomAlgorithmMode {
+  function
+  project
+}
+
+// Delivery outcome of the current invitation token.
+enum InvitationDeliveryStatus {
+  queued
+  not_configured
+  sent
+  failed
+}
+
+enum SyntheticLlmCallType {
+  video_feedback
+  recommendation_choice
+  questionnaire
+}
+
+enum SyntheticLlmCallPhase {
+  training
+  warmup
+  recommendation
+  questionnaire
+}
+
+enum SyntheticLlmCallStatus {
+  running
+  completed
+  repaired
+  invalid
+  failed
+}
+
+enum SyntheticLlmCallResultStatus {
+  pending
+  persisted
+  discarded
+}
+
+enum RankingOutcome {
+  python
+  fallback
+}
+
+// `none` ("") is the reason of a clean `python` outcome.
+enum RankingReason {
+  none            @map("")
+  unavailable
+  unusable_result
+  capacity
+  stage_errors
+  project_error
+  // No eligible candidate remained (everything completed or ineligible); the
+  // participant received an empty slate.
+  no_candidates
+}
+
+enum RankingEventSource {
+  participant
+  synthetic
+}
+
+enum EnvironmentStatus {
+  building
+  ready
+  failed
 }

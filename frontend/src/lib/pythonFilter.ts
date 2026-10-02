@@ -26,7 +26,3 @@ export function validatePythonMethodStructure(stage: CustomPythonStage, source: 
   if (!/^\s+return\b/m.test(source)) return 'The Python function needs to return a value.'
   return null
 }
-
-export function validatePythonFilterStructure(stage: CustomFilterStage, source: string): string | null {
-  return validatePythonMethodStructure(stage, source)
-}

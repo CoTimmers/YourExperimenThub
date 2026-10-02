@@ -7,10 +7,9 @@ const baseDraft = {
   code: 'STUDY1',
   name: 'Study',
   status: 'draft',
-  datasetMode: 'platform',
+  datasetMode: 'existing',
   videoFormat: 'long',
-  createdAt: '2026-01-01T00:00:00.000Z',
-  updatedAt: '2026-01-01T00:00:00.000Z',
+  syncVersion: 0,
 };
 
 function issuePaths(overrides: Record<string, unknown>): string[] {

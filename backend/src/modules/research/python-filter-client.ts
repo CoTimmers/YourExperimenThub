@@ -132,7 +132,13 @@ export const PythonExperimentInteractionSchema = z.object({
   metadata: z.string().max(10_000),
 }).strict();
 
+/**
+ * Everything a ranking request carries except its interaction history, which
+ * travels through the dataset protocol (see `rankExperimentWithPython`).
+ */
 export const PythonExperimentRankingRequestSchema = z.object({
+  /** The experiment owner: the recommender scopes its dataset cache by it (REVIEW-2 C-3). */
+  tenantId: z.string().min(1).max(200),
   experimentId: z.string().min(1).max(120),
   participantId: z.string().min(1).max(500),
   algorithmId: z.string().min(1).max(160),
@@ -144,7 +150,6 @@ export const PythonExperimentRankingRequestSchema = z.object({
   customPreFilter: PythonCustomComponentSchema.nullable(),
   customPostFilter: PythonCustomComponentSchema.nullable(),
   candidates: z.array(PythonExperimentCandidateSchema).min(1).max(MAX_EXPERIMENT_RANK_CANDIDATES),
-  interactions: z.array(PythonExperimentInteractionSchema).max(MAX_EXPERIMENT_RANK_INTERACTIONS),
 }).strict();
 
 export const PythonRankedItemSchema = z.object({
@@ -168,13 +173,20 @@ export type PythonRankedItem = z.infer<typeof PythonRankedItemSchema>;
 
 export class PythonRecommenderClientError extends Error {
   constructor(
-    public readonly kind: 'not-configured' | 'unavailable' | 'invalid-request' | 'invalid-response',
+    public readonly kind: 'not-configured' | 'unavailable' | 'busy' | 'dataset-cold' | 'invalid-request' | 'invalid-response',
     message: string,
     public readonly requestId?: string,
+    /** Suggested wait before retrying (from Retry-After), only for `busy`. */
+    public readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'PythonRecommenderClientError';
   }
+}
+
+/** The recommender refused the call because its global concurrency slots were taken (503 RECOMMENDER_BUSY). */
+export function isRecommenderBusyError(error: unknown): error is PythonRecommenderClientError {
+  return error instanceof PythonRecommenderClientError && error.kind === 'busy';
 }
 
 export interface PythonClientOptions {
@@ -243,7 +255,8 @@ async function readBoundedResponseText(response: Response, requestId: string): P
 
 async function postToPython<TRequest, TResponse>(input: {
   path: string;
-  payload: TRequest;
+  /** The request object, or its already-serialized JSON body. */
+  payload: TRequest | { serializedBody: string };
   responseSchema: z.ZodType<TResponse>;
   options?: PythonClientOptions;
 }): Promise<TResponse> {
@@ -251,7 +264,8 @@ async function postToPython<TRequest, TResponse>(input: {
   const timeoutMs = input.options?.timeoutMs ?? config.RESEARCH_PYTHON_TIMEOUT_MS;
   const fetchImpl = input.options?.fetchImpl ?? fetch;
   const url = recommenderEndpoint(input.path, baseUrl);
-  const body = JSON.stringify(input.payload);
+  const serialized = input.payload as { serializedBody?: unknown };
+  const body = typeof serialized.serializedBody === 'string' ? serialized.serializedBody : JSON.stringify(input.payload);
   if (Buffer.byteLength(body, 'utf8') > MAX_PYTHON_REQUEST_BODY_BYTES) {
     throw new PythonRecommenderClientError(
       'invalid-request',
@@ -273,10 +287,30 @@ async function postToPython<TRequest, TResponse>(input: {
     const responseText = await readBoundedResponseText(response, responseRequestId);
     if (!response.ok) {
       let detail = '';
+      let code = '';
       try {
-        const raw = JSON.parse(responseText) as { error?: { message?: unknown } };
+        const raw = JSON.parse(responseText) as { error?: { message?: unknown; code?: unknown } };
         if (typeof raw.error?.message === 'string') detail = `: ${raw.error.message.slice(0, 500)}`;
+        if (typeof raw.error?.code === 'string') code = raw.error.code;
       } catch { /* preserve the status-only diagnostic */ }
+      if (response.status === 409 && code === 'DATASET_COLD') {
+        throw new PythonRecommenderClientError(
+          'dataset-cold',
+          `The Python recommender does not hold this dataset (request ${responseRequestId})`,
+          responseRequestId,
+        );
+      }
+      if (response.status === 503 && code === 'RECOMMENDER_BUSY') {
+        const retryAfterSeconds = Number(response.headers.get('retry-after'));
+        throw new PythonRecommenderClientError(
+          'busy',
+          `The Python recommender is busy${detail} (request ${responseRequestId})`,
+          responseRequestId,
+          Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+            ? Math.min(60_000, Math.ceil(retryAfterSeconds * 1_000))
+            : undefined,
+        );
+      }
       throw new PythonRecommenderClientError(
         'unavailable',
         `The Python recommender returned HTTP ${response.status}${detail} (request ${responseRequestId})`,
@@ -327,15 +361,161 @@ export async function validatePythonFilter(
   });
 }
 
+/** Interactions already serialized as JSON array elements (comma-joined, no brackets). */
+export interface SerializedInteractions {
+  json: string;
+  count: number;
+  /** Start offset of each element in `json` (lets the newest rows be sliced without re-parsing). */
+  offsets: number[];
+}
+
+/** Serializes interaction rows (every field is already bounded) as `SerializedInteractions`. */
+export function serializeInteractions(rows: readonly PythonExperimentInteraction[]): SerializedInteractions {
+  const parts: string[] = new Array(rows.length);
+  const offsets: number[] = new Array(rows.length);
+  let offset = 0;
+  for (let index = 0; index < rows.length; index += 1) {
+    const part = JSON.stringify(rows[index]);
+    parts[index] = part;
+    offsets[index] = offset;
+    offset += part.length + 1;
+  }
+  return { json: parts.join(','), count: rows.length, offsets };
+}
+
+/** The newest `count` elements (all when `count` >= the total). */
+export function newestSerialized(rows: SerializedInteractions, count: number): SerializedInteractions {
+  const take = Math.max(0, Math.min(count, rows.count));
+  if (take === rows.count) return rows;
+  if (take === 0) return { json: '', count: 0, offsets: [] };
+  const start = rows.offsets[rows.count - take]!;
+  return { json: rows.json.slice(start), count: take, offsets: rows.offsets.slice(rows.count - take).map((value) => value - start) };
+}
+
+/**
+ * The newest elements (at most `maxCount`) whose comma-joined JSON takes at
+ * most `maxBytes` UTF-8 bytes — the size limits are in bytes, and a row's
+ * metadata can make it several KB (or 3 bytes per character). Walks from the
+ * newest row and stops at the first that does not fit, so the result is a
+ * contiguous newest window.
+ */
+export function newestSerializedWithin(rows: SerializedInteractions, maxCount: number, maxBytes: number): SerializedInteractions {
+  const limit = Math.max(0, Math.min(maxCount, rows.count));
+  let take = 0;
+  let bytes = 0;
+  for (let index = rows.count - 1; index >= rows.count - limit; index -= 1) {
+    const start = rows.offsets[index]!;
+    const end = index + 1 < rows.count ? rows.offsets[index + 1]! - 1 : rows.json.length;
+    const size = Buffer.byteLength(rows.json.slice(start, end), 'utf8') + (take > 0 ? 1 : 0);
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    take += 1;
+  }
+  return newestSerialized(rows, take);
+}
+
+/**
+ * The interaction history of one ranking, split for the recommender's
+ * dataset protocol: the researcher-imported history is large (up to
+ * MAX_EXPERIMENT_RANK_INTERACTIONS rows, several MB) and identical for every
+ * participant of an experiment version, so it travels once per recommender
+ * process under `datasetKey` and is loaded here only when the recommender
+ * answers `409 DATASET_COLD`. Every ranking carries the participant's own
+ * rows. The recommender uses the newest imported rows that fit beside them
+ * (MAX_EXPERIMENT_RANK_INTERACTIONS in total), oldest first.
+ */
+export interface RankingHistory {
+  /**
+   * Stable for identical content and unique per experiment incarnation (the
+   * API uses `importedDatasetKey`: `<experimentId>:<dataEpoch>:<syncVersion>`);
+   * the recommender scopes it by tenantId and experimentId.
+   */
+  datasetKey: string;
+  own: SerializedInteractions;
+  loadDataset: () => Promise<SerializedInteractions>;
+}
+
+function rankingBody(headJson: string, fields: Array<[string, string]>): string {
+  const extra = fields.map(([key, value]) => `${JSON.stringify(key)}:${value}`).join(',');
+  return `${headJson.slice(0, -1)}${headJson.length > 2 ? ',' : ''}${extra}}`;
+}
+
+/**
+ * `POST /recommendations/experiment`. The first attempt sends only the
+ * dataset key and the participant's own rows; on `409 DATASET_COLD` the
+ * imported history is loaded and the request is resent once with it
+ * (`datasetInteractions`), which the recommender caches for the next
+ * rankings. Should that body exceed the payload limit, only the newest
+ * imported rows that fit — in rows beside the participant's own and in BYTES
+ * beside the rest of the body — are sent, flagged `datasetPartial` (used
+ * once, not cached), so the resend always fits the recommender's limit.
+ */
 export async function rankExperimentWithPython(
   request: PythonExperimentRankingRequest,
+  history: RankingHistory,
   options?: PythonClientOptions,
 ): Promise<PythonExperimentRankingResponse> {
-  const payload = PythonExperimentRankingRequestSchema.parse(request);
-  return postToPython({
+  const head = PythonExperimentRankingRequestSchema.parse(request);
+  if (!history.datasetKey || history.datasetKey.length > 200) {
+    throw new PythonRecommenderClientError('invalid-request', 'Invalid ranking dataset key');
+  }
+  if (history.own.count > MAX_EXPERIMENT_RANK_INTERACTIONS) {
+    throw new PythonRecommenderClientError('invalid-request', 'Too many ranking interactions');
+  }
+  const headJson = JSON.stringify(head);
+  const keyJson = JSON.stringify(history.datasetKey);
+  // The participant's own rows never make the request oversized: when the
+  // head leaves less room than they take, only the newest rows that fit go.
+  const ownRoom = MAX_PYTHON_REQUEST_BODY_BYTES - Buffer.byteLength(
+    rankingBody(headJson, [['datasetKey', keyJson], ['ownInteractions', '[]']]),
+    'utf8',
+  );
+  if (ownRoom < 0) {
+    throw new PythonRecommenderClientError('invalid-request', 'The ranking request exceeds the payload limit even without any interaction history');
+  }
+  const own = Buffer.byteLength(history.own.json, 'utf8') <= ownRoom
+    ? history.own
+    : newestSerializedWithin(history.own, MAX_EXPERIMENT_RANK_INTERACTIONS, ownRoom);
+  const ownJson = `[${own.json}]`;
+  const post = (serializedBody: string) => postToPython({
     path: '/recommendations/experiment',
-    payload,
+    payload: { serializedBody },
     responseSchema: PythonExperimentRankingResponseSchema,
     options,
   });
+  try {
+    return await post(rankingBody(headJson, [['datasetKey', keyJson], ['ownInteractions', ownJson]]));
+  } catch (error) {
+    if (!(error instanceof PythonRecommenderClientError) || error.kind !== 'dataset-cold') throw error;
+  }
+  const dataset = await history.loadDataset();
+  if (dataset.count > MAX_EXPERIMENT_RANK_INTERACTIONS) {
+    throw new PythonRecommenderClientError('invalid-request', 'Too many imported ranking interactions');
+  }
+  let body = rankingBody(headJson, [
+    ['datasetKey', keyJson],
+    ['datasetInteractions', `[${dataset.json}]`],
+    ['ownInteractions', ownJson],
+  ]);
+  if (Buffer.byteLength(body, 'utf8') > MAX_PYTHON_REQUEST_BODY_BYTES) {
+    const partialBody = (rows: string) => rankingBody(headJson, [
+      ['datasetKey', keyJson],
+      ['datasetInteractions', `[${rows}]`],
+      ['datasetPartial', 'true'],
+      ['ownInteractions', ownJson],
+    ]);
+    const room = MAX_PYTHON_REQUEST_BODY_BYTES - Buffer.byteLength(partialBody(''), 'utf8');
+    if (room < 0) {
+      throw new PythonRecommenderClientError('invalid-request', 'The ranking request exceeds the payload limit even without the imported history');
+    }
+    body = partialBody(newestSerializedWithin(dataset, MAX_EXPERIMENT_RANK_INTERACTIONS - own.count, room).json);
+  }
+  try {
+    return await post(body);
+  } catch (error) {
+    if (error instanceof PythonRecommenderClientError && error.kind === 'dataset-cold') {
+      throw new PythonRecommenderClientError('unavailable', error.message, error.requestId);
+    }
+    throw error;
+  }
 }

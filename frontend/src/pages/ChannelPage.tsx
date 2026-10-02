@@ -67,17 +67,17 @@ export default function ChannelPage() {
 
   const seqRef = useRef(0)
 
-  const loadChannel = useCallback(async () => {
+  const loadChannel = useCallback(async (signal?: AbortSignal) => {
     const seq = seqRef.current
     setChannelLoading(true)
     setChannelError(null)
     setNotFound(false)
     try {
-      const data = await getChannel(handle)
+      const data = await getChannel(handle, { signal })
       if (seq !== seqRef.current) return
       setChannel(data)
     } catch (err) {
-      if (seq !== seqRef.current) return
+      if (signal?.aborted || seq !== seqRef.current) return
       if (err instanceof ApiError && err.status === 404) {
         setNotFound(true)
       } else {
@@ -89,17 +89,17 @@ export default function ChannelPage() {
   }, [handle])
 
   const loadVideos = useCallback(
-    async (cursor: string | null) => {
+    async (cursor: string | null, signal?: AbortSignal) => {
       const seq = seqRef.current
       setVideosLoading(true)
       setVideosError(null)
       try {
-        const page = await getChannelVideos(handle, { cursor: cursor ?? undefined })
+        const page = await getChannelVideos(handle, { cursor: cursor ?? undefined }, { signal })
         if (seq !== seqRef.current) return
         setVideos((prev) => (cursor ? prev.concat(page.items) : page.items))
         setNextCursor(page.nextCursor)
       } catch (err) {
-        if (seq !== seqRef.current) return
+        if (signal?.aborted || seq !== seqRef.current) return
         setVideosError(err instanceof ApiError ? err.message : 'Could not load videos.')
       } finally {
         if (seq === seqRef.current) setVideosLoading(false)
@@ -109,12 +109,14 @@ export default function ChannelPage() {
   )
 
   useEffect(() => {
+    const controller = new AbortController()
     seqRef.current++ // new identity: invalidate any in-flight loads
     setChannel(null)
     setVideos([])
     setNextCursor(null)
-    void loadChannel()
-    void loadVideos(null)
+    void loadChannel(controller.signal)
+    void loadVideos(null, controller.signal)
+    return () => controller.abort() // fast navigation between channels: drop the stale requests
   }, [loadChannel, loadVideos])
 
   if (notFound) {

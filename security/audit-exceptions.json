@@ -1,0 +1,11 @@
+{
+  "about": [
+    "Reviewed exceptions of scripts/audit-deps.py (npm audit, pip-audit) — CONTRIBUTING.md 'Scanner findings'.",
+    "Only for a finding with no fix yet, or whose vulnerable code this project provably never reaches.",
+    "One entry per advisory and package: ecosystem (npm|pip), id (GHSA-…, PYSEC-…, CVE-… or an alias), package,",
+    "project (npm only: backend|frontend), reason (why it is acceptable, and what would change that),",
+    "expires (YYYY-MM-DD, at most 90 days ahead: an expired entry fails CI until it is fixed or re-reviewed).",
+    "Example: {\"ecosystem\": \"npm\", \"id\": \"GHSA-xxxx-xxxx-xxxx\", \"package\": \"some-lib\", \"project\": \"backend\", \"reason\": \"…\", \"expires\": \"2026-12-31\"}"
+  ],
+  "exceptions": []
+}

@@ -1,0 +1,40 @@
+# YourExperimenThub — trusted-upstream (realip) configuration.
+#
+# Rendered at container start by the official nginx image entrypoint:
+#   /etc/nginx/templates/10-real-ip.conf.template  --envsubst-->  /tmp/nginx/conf.d/10-real-ip.conf
+# (NGINX_ENVSUBST_OUTPUT_DIR; included by infra/nginx-main.conf). The
+# NGINX_REAL_IP_DIRECTIVES and NGINX_TRUSTED_PROXY_GEO variables are computed
+# by /docker-entrypoint.d/15-yeh-edge.envsh from NGINX_TRUSTED_PROXIES
+# (comma-separated IPs/CIDRs of the TLS terminator or load balancer in front
+# of this container: the Caddy ingress network of docker-compose.tls.yml, or
+# a host nginx). This file sits in the http{} context, so the directives apply
+# to the server in default.conf.
+#
+# NGINX_TRUSTED_PROXIES unset (the default): the realip module stays inert,
+# $remote_addr is the TCP peer, every limit_req zone keys on it, and
+# X-Forwarded-For / X-Forwarded-Proto sent to the API describe that peer and
+# this connection.
+#
+# NGINX_TRUSTED_PROXIES set: $remote_addr — and therefore the rate-limit key
+# of every limit_req zone and the X-Forwarded-For header nginx sends to the
+# API — becomes the right-most address in the incoming X-Forwarded-For that is
+# NOT a trusted proxy (real_ip_recursive on), but only when the TCP peer
+# itself is a trusted proxy; likewise X-Forwarded-Proto is passed on only from
+# a trusted peer. Requests from anywhere else are still identified by their
+# peer address, so a client cannot spoof its identity by sending the headers.
+
+# 1 when the TCP peer (before realip) is a trusted proxy.
+geo $realip_remote_addr $yeh_from_trusted_proxy {
+    default 0;
+${NGINX_TRUSTED_PROXY_GEO}
+}
+
+# The scheme the browser used: the trusted proxy's word (it terminated TLS),
+# else this connection's.
+map "$yeh_from_trusted_proxy:$http_x_forwarded_proto" $yeh_forwarded_proto {
+    default $scheme;
+    "1:https" https;
+    "1:http" http;
+}
+
+${NGINX_REAL_IP_DIRECTIVES}

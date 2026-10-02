@@ -19,6 +19,7 @@ import { config } from '../src/config.js';
 import { prisma } from '../src/lib/prisma.js';
 import { newId } from '../src/lib/ids.js';
 import { avatarColorFor } from '../src/lib/serialize.js';
+import { TERMS_VERSION } from '../src/modules/account/terms.js';
 import { ffmpegAvailable, generateThumbnail, probeDurationSec } from '../src/lib/ffmpeg.js';
 
 const execFileAsync = promisify(execFile);
@@ -119,7 +120,7 @@ interface VideoSpec {
   ownerIdx: number;
   title: string;
   description: string;
-  tags: string; // comma-separated, lowercase (schema convention)
+  tags: string; // comma-separated, as typed into the upload form
   visibility: 'public' | 'unlisted' | 'private';
 }
 const VIDEOS: VideoSpec[] = [
@@ -465,9 +466,15 @@ async function main(): Promise<void> {
     displayName: u.displayName,
     description: u.description,
     avatarColor: avatarColorFor(u.handle),
-    accountType: 'researcher',
+    accountType: 'researcher' as const,
     subscriberCount: 0, // set below from actual subscription rows
     createdAt: new Date(now - (560 + randInt(0, 90)) * DAY),
+  })).map((user) => ({
+    ...user,
+    emailVerifiedAt: user.createdAt, // demo addresses count as confirmed
+    // Demo accounts accepted the Terms of Use in force.
+    termsVersion: TERMS_VERSION,
+    termsAcceptedAt: user.createdAt,
   }));
 
   // ---- Subscriptions (each user follows 2–5 others) ------------------------
@@ -510,7 +517,8 @@ async function main(): Promise<void> {
       ownerId: users[spec.ownerIdx]!.id,
       title: spec.title,
       description: spec.description,
-      tags: spec.tags.toLowerCase(),
+      // Normalized like the upload route: trimmed, lowercase, unique.
+      tags: Array.from(new Set(spec.tags.split(',').map((tag) => tag.trim().toLowerCase()).filter(Boolean))),
       visibility: spec.visibility,
       filePath: r.fileKey,
       thumbPath: r.thumbKey,
@@ -601,12 +609,12 @@ async function main(): Promise<void> {
   }
 
   // ---- Video reactions (like/dislikeCount = row counts) --------------------
-  const reactions: { userId: string; videoId: string; type: string; createdAt: Date }[] = [];
+  const reactions: { userId: string; videoId: string; type: 'like' | 'dislike'; createdAt: Date }[] = [];
   for (const video of videos) {
     if (video.visibility === 'private') continue;
     for (const user of users) {
       if (rand() >= 0.55) continue;
-      const type = rand() < 0.85 ? 'like' : 'dislike';
+      const type = rand() < 0.85 ? 'like' as const : 'dislike' as const;
       reactions.push({
         userId: user.id,
         videoId: video.id,
@@ -619,7 +627,15 @@ async function main(): Promise<void> {
   }
 
   // ---- Insert (parents before children) ------------------------------------
-  await prisma.user.createMany({ data: users });
+  // storageUsedBytes = the bytes of each owner's videos, as an upload would
+  // have accounted them (the platform-wide media cap sums this column).
+  const storageByOwner = new Map<string, bigint>();
+  for (const video of videos) {
+    storageByOwner.set(video.ownerId, (storageByOwner.get(video.ownerId) ?? 0n) + BigInt(video.fileSize));
+  }
+  await prisma.user.createMany({
+    data: users.map((user) => ({ ...user, storageUsedBytes: storageByOwner.get(user.id) ?? 0n })),
+  });
   await prisma.video.createMany({ data: videos });
   await prisma.comment.createMany({ data: topLevel });
   await prisma.comment.createMany({ data: replies });

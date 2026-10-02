@@ -105,18 +105,18 @@ export default function HistoryPage() {
   const [clearing, setClearing] = useState(false)
   const seq = useRef(0)
 
-  const loadPage = useCallback(async (fromCursor: string | null) => {
+  const loadPage = useCallback(async (fromCursor: string | null, signal?: AbortSignal) => {
     const id = ++seq.current
     setLoading(true)
     setError(null)
     try {
-      const page = await getHistory({ cursor: fromCursor })
+      const page = await getHistory({ cursor: fromCursor }, { signal })
       if (seq.current !== id) return
       setItems((prev) => (fromCursor ? prev.concat(page.items) : page.items))
       setCursor(page.nextCursor)
       setInitialized(true)
     } catch (err) {
-      if (seq.current !== id) return
+      if (signal?.aborted || seq.current !== id) return
       setError(err instanceof Error ? err.message : 'Failed to load watch history.')
     } finally {
       if (seq.current === id) setLoading(false)
@@ -124,7 +124,9 @@ export default function HistoryPage() {
   }, [])
 
   useEffect(() => {
-    void loadPage(null)
+    const controller = new AbortController()
+    void loadPage(null, controller.signal)
+    return () => controller.abort()
   }, [loadPage])
 
   // Infinite scroll sentinel (same pattern as VideoGrid, but for the row list).

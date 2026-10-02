@@ -1,0 +1,34 @@
+# gitleaks configuration — `scripts/security-scan.sh secrets` scans the whole
+# git history with gitleaks' default rules plus these reviewed exceptions.
+#
+# Before adding one, make sure the value is not a credential. A REAL secret
+# that reached the history is never allowlisted: revoke/rotate it first, then
+# rewrite the history or accept it as burnt (SECURITY.md). Scope every entry
+# to a file AND the exact value (condition = "AND"), never a whole file or a
+# whole rule, and match the value against the finding itself
+# (regexTarget = "match"), not its whole line: another secret on the same
+# line is still reported.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixture, not a credential: a marker the Python-project tests search for to prove participants never receive the project's files"
+condition = "AND"
+paths = ['''^backend/test/research-projects\.test\.ts$''']
+regexTarget = "match"
+regexes = ['''SECRET_MARKER = "proj-secret-91af"''']
+
+[[allowlists]]
+description = "Test fixture, not a credential: a trace value the account-deletion test plants, then proves is gone from the database dump"
+condition = "AND"
+paths = ['''^backend/test/account-deletion\.test\.ts$''']
+regexTarget = "match"
+regexes = ['''questionnaire-secret-1''']
+
+[[allowlists]]
+description = "Test fixture, not a credential: a made-up YouTube Data API key (\"AIzaSyTestKey_…\") the playlist-import tests send to a mocked YouTube API and then prove never appears in responses or logs"
+condition = "AND"
+paths = ['''^backend/test/research-youtube-playlist\.test\.ts$''']
+regexTarget = "match"
+regexes = ['''AIzaSyTestKey_0123456789-abcdefghijklmn''']

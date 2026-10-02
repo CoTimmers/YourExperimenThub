@@ -1,0 +1,10 @@
+# YourExperimenThub — HSTS header value (Strict-Transport-Security).
+#
+# Rendered at container start like 10-real-ip.conf.template. NGINX_HSTS is
+# validated by /docker-entrypoint.d/15-yeh-edge.envsh (max-age=<seconds>, then
+# optionally includeSubDomains and preload). Empty (the default without the
+# TLS overlay) = the header is not sent: nginx omits an add_header whose value
+# is empty. infra/nginx.conf adds it with the other security headers.
+map $host $yeh_hsts {
+    default "${NGINX_HSTS}";
+}

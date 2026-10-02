@@ -1,0 +1,23 @@
+# Starts yeh-deletion-journal.service every 15 minutes: at most the last 15
+# minutes of account deletions are missing from the copy when the database
+# is lost at once (the window OPERATIONS.md "The deletion journal" describes).
+#
+#   sudo cp infra/backup/yeh-deletion-journal.service infra/backup/yeh-deletion-journal.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now yeh-deletion-journal.timer
+
+[Unit]
+Description=YourExperimenThub deletion journal copy, every 15 minutes
+# Not before the clock is synchronized: backup names and the retention
+# depend on it (systemd-time-wait-sync.service, or chrony-wait.service, makes
+# time-sync.target wait for the first synchronization: OPERATIONS.md "Host
+# checklist").
+Wants=time-sync.target
+After=time-sync.target
+
+[Timer]
+OnCalendar=*:0/15
+AccuracySec=1min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

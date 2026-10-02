@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { notFound } from '../../lib/errors.js';
+import { mediaLimit } from '../../lib/rate-limits.js';
+import { IdParam } from '../../lib/schemas.js';
 import { storage } from '../../lib/storage.js';
 import { verifyMediaToken } from '../auth/tokens.js';
 
@@ -12,7 +14,6 @@ import { verifyMediaToken } from '../auth/tokens.js';
 // owner, whether identified by Bearer (optionalAuth) or by the stateless
 // ?t= media token (<video>/<img> cannot send Authorization headers).
 
-const IdParam = z.object({ id: z.string().min(1).max(100) });
 const MediaQuery = z.object({ t: z.string().max(2048).optional() });
 
 const MEDIA_SELECT = {
@@ -23,6 +24,7 @@ const MEDIA_SELECT = {
   thumbPath: true,
   mimeType: true,
   fileSize: true,
+  owner: { select: { authVersion: true } },
 } as const;
 
 async function loadStreamableVideo(id: string, userId: string | undefined, token: string | undefined) {
@@ -30,10 +32,12 @@ async function loadStreamableVideo(id: string, userId: string | undefined, token
   if (!video) throw notFound('Video not found');
   if (video.visibility === 'private') {
     const viaBearer = userId !== undefined && userId === video.ownerId;
-    // The token's subject must be the owner — a token minted for some other
-    // user/video never opens this one.
-    const tokenUser = token ? verifyMediaToken(token, id) : null;
-    const viaToken = tokenUser !== null && tokenUser === video.ownerId;
+    // The token's subject must be the owner at their current authVersion — a
+    // token minted for another user/video, or before a password change,
+    // never opens this one.
+    const claims = token ? verifyMediaToken(token, id) : null;
+    const viaToken =
+      claims !== null && claims.userId === video.ownerId && claims.authVersion === video.owner.authVersion;
     if (!viaBearer && !viaToken) throw notFound('Video not found');
   }
   return video;
@@ -64,7 +68,7 @@ function parseRange(header: string, size: number): { start: number; end: number 
 }
 
 export default async function mediaRoutes(app: FastifyInstance) {
-  app.get('/videos/:id/stream', { preHandler: [app.optionalAuth] }, async (req, reply) => {
+  app.get('/videos/:id/stream', { ...mediaLimit, preHandler: [app.optionalAuth] }, async (req, reply) => {
     const { id } = IdParam.parse(req.params);
     const { t } = MediaQuery.parse(req.query);
     const video = await loadStreamableVideo(id, req.user?.id, t);
@@ -97,7 +101,7 @@ export default async function mediaRoutes(app: FastifyInstance) {
       .send(storage.createReadStream(video.filePath, { start: range.start, end: range.end }));
   });
 
-  app.get('/videos/:id/thumb', { preHandler: [app.optionalAuth] }, async (req, reply) => {
+  app.get('/videos/:id/thumb', { ...mediaLimit, preHandler: [app.optionalAuth] }, async (req, reply) => {
     const { id } = IdParam.parse(req.params);
     const { t } = MediaQuery.parse(req.query);
     const video = await loadStreamableVideo(id, req.user?.id, t);

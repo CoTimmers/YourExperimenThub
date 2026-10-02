@@ -1,12 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../lib/prisma.js';
-import { isTest } from '../../config.js';
-import { clampLimit, decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import { clampLimit, cursorDate, decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import { mutationLimit } from '../../lib/rate-limits.js';
+import { ListQuerySchema } from '../../lib/schemas.js';
+import { CARD_OWNER_SELECT } from '../../lib/videos.js';
 import { toVideoCard } from '../videos/serialize.js';
-import { cursorDate, ListQuerySchema, VIDEO_OWNER_SELECT } from '../channels/routes.js';
-
-// Contract: mutations are limited to 60/min/user (per replica); off in tests.
-const writeLimit = isTest ? {} : { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } };
 
 export default async function historyRoutes(app: FastifyInstance) {
   // Watch history, most recent first: (watchedAt, videoId) desc keyset over
@@ -36,7 +34,7 @@ export default async function historyRoutes(app: FastifyInstance) {
       },
       orderBy: [{ watchedAt: 'desc' }, { videoId: 'desc' }],
       take: limit + 1,
-      include: { video: { include: { owner: { select: VIDEO_OWNER_SELECT } } } },
+      include: { video: { include: { owner: { select: CARD_OWNER_SELECT } } } },
     });
 
     const page = rows.slice(0, limit);
@@ -54,7 +52,7 @@ export default async function historyRoutes(app: FastifyInstance) {
     };
   });
 
-  app.delete('/history', { ...writeLimit, preHandler: [app.authenticate] }, async (req, reply) => {
+  app.delete('/history', { ...mutationLimit, preHandler: [app.authenticate] }, async (req, reply) => {
     await prisma.watchHistory.deleteMany({ where: { userId: req.user!.id } });
     return reply.status(204).send();
   });

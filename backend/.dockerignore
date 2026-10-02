@@ -6,7 +6,6 @@ test
 *.db
 *.db-journal
 prisma/dev.db
-prisma/schema.postgres.prisma
 .env
 .env.*
 !.env.example

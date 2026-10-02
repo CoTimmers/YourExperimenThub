@@ -3,6 +3,8 @@
  * IDs are opaque UUID strings; timestamps are ISO-8601 strings.
  */
 
+import type { VideoFormat } from '../lib/experimentContract.ts'
+
 export type Visibility = 'public' | 'unlisted' | 'private'
 export type Reaction = 'like' | 'dislike' | 'none'
 export type FeedSort = 'recommended' | 'latest' | 'popular'
@@ -16,6 +18,11 @@ export interface Page<T> {
   nextCursor: string | null
 }
 
+/** Research table page (`GET …/tables/:table`, contract C15): a keyset page plus the table's row count. */
+export interface TablePage<T> extends Page<T> {
+  total: number
+}
+
 /** Own user (from /auth/*). Public shapes never include `email`. */
 export interface User {
   id: string
@@ -27,6 +34,29 @@ export interface User {
   /** Server-authoritative product role. */
   accountType: AccountType
   createdAt: string
+  /** Participants' "may contact me again for future studies" consent (false for researchers); PATCH /account. */
+  contactAgain: boolean
+  /** When `contactAgain` was last chosen (null for researchers). */
+  contactAgainUpdatedAt: string | null
+  /**
+   * The owner opened an email confirmation (or password reset) link.
+   * Researchers need it for research actions while the server requires it
+   * (`GET /capabilities` → `emailVerificationRequired`).
+   */
+  emailVerified: boolean
+  /**
+   * A platform administrator (the "Administration" pages, `/admin`). Granted
+   * and revoked by the operator only (OPERATIONS.md "Administrators"); the
+   * server always sends it, absent counts as false.
+   */
+  isAdmin?: boolean
+  /**
+   * The Terms of Use version the account accepted (`''` = none) and when.
+   * When it is not the version this build shows (`TERMS_VERSION`), the app
+   * asks for the new terms before anything else (`TermsGate`).
+   */
+  termsVersion: string
+  termsAcceptedAt: string | null
 }
 
 export interface PublishedAlgorithmSummary {
@@ -42,9 +72,27 @@ export interface PublishedAlgorithmSummary {
   updatedAt: string
 }
 
-/** Immutable source snapshot. Participant responses redact `source`. */
+/** One catalog version (`GET /research/published-algorithms/:id`), including its full source. */
 export interface PublishedAlgorithmDetail extends PublishedAlgorithmSummary {
   source: string
+  checksum: string
+}
+
+/**
+ * A catalog version pinned as an experiment arm (`experiment.publishedAlgorithms[]`).
+ * The server schema is strict and re-resolves every reference to the stored
+ * version, so these exact keys are sent back; `source` is `''` in participant
+ * payloads and in shared datasets whose owner does not share the algorithm.
+ */
+export interface PublishedAlgorithmSnapshot {
+  publicationId: string
+  name: string
+  version: number
+  authorDisplayName: string
+  description: string
+  source: string
+  contractVersion: 'candidate-context-v1'
+  /** SHA-256 of the source, 64 lowercase hex characters. */
   checksum: string
 }
 
@@ -108,13 +156,16 @@ export interface VideoStudio extends Omit<VideoCard, 'channel'> {
   commentCount: number
 }
 
+/**
+ * One `GET /research/shared-datasets` entry (researchers only). Never carries
+ * the study code: for open studies it is a participant credential (contract C15).
+ */
 export interface SharedResearchDatasetSummary {
   id: string
-  code: string
   name: string
   ownerDisplayName: string
   datasetName: string
-  videoFormat: string
+  videoFormat: VideoFormat
   participantCount: number
   videoCount: number
   userCount: number
@@ -142,10 +193,25 @@ export interface Comment {
   myLike: boolean
 }
 
+/**
+ * POST /auth/register, /auth/login, /auth/refresh, PATCH /auth/password.
+ * The refresh token travels in an HttpOnly cookie and never appears here.
+ */
 export interface AuthResponse {
   user: User
   accessToken: string
-  refreshToken: string
+}
+
+/** How researchers may self-register on this server (GET /auth/registration-options). */
+export type ResearcherSignupMode = 'open' | 'code' | 'closed'
+
+export interface RegistrationOptions {
+  researcherSignup: ResearcherSignupMode
+}
+
+/** POST /videos/:id/view response: `counted` is false when this viewer's view was already counted in the current 6-hour window. */
+export interface ViewResult {
+  counted: boolean
 }
 
 /** PUT /videos/:id/reaction response. */

@@ -1,12 +1,19 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import type { AccountType } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
+import { participantAuthErrorMessage } from '../lib/authErrors.ts'
+import { languageFromSearch, participantStrings, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
+import { storedOutboxItemCount } from '../lib/experiments/outbox.ts'
+import { activeAccountStorageScope } from '../lib/experiments/storage.ts'
+import { redirectTarget } from '../lib/safeRedirect.ts'
+import { AUTH_LIMITS } from '../lib/authLimits.ts'
+import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const isLocalPath = (value: unknown): value is string => typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
 
 function BrandMark() {
   return <BrandWordmark large />
@@ -41,17 +48,24 @@ export default function LoginPage() {
   const { user, ready, accountProfile, login } = useAuth()
   const location = useLocation()
   const [searchParams] = useSearchParams()
+  // Reached from a study link: the page speaks the study's language (`?lang=`, kept on the way to registration).
+  const studyLanguage = languageFromSearch(location.search)
+  const studyDictionary = useParticipantDictionary(studyLanguage)
+  const t = studyLanguage ? studyDictionary : null
+  // Study answers of a session that ended without a logout (or kept at sign-out) wait for the same account.
+  // Only the device owner's answers are kept (any other account's leftovers are purged at sign-in).
+  const [keptStudyAnswers] = useState(() => {
+    const owner = activeAccountStorageScope()
+    return owner !== 'anonymous' && storedOutboxItemCount(owner) > 0
+  })
+  useStudyLanguage(studyLanguage)
+  // "Forgot your password?" only where the server can email the link.
+  const { capabilities } = usePlatformCapabilities()
 
-  const from = (location.state as { from?: unknown } | null)?.from
   const roleFromState = (location.state as { role?: unknown } | null)?.role
-  const fromQuery = searchParams.get('from')
   const roleQuery = searchParams.get('role')
-  const cleanFrom =
-    isLocalPath(from)
-      ? from
-      : isLocalPath(fromQuery)
-        ? fromQuery
-        : '/'
+  // Only same-origin local paths are followed (lib/safeRedirect.ts).
+  const cleanFrom = redirectTarget(location.state, location.search)
   const initialRole: AccountType | null =
     roleFromState === 'researcher' || roleFromState === 'participant'
       ? roleFromState
@@ -88,11 +102,13 @@ export default function LoginPage() {
 
   // Already signed in (or just signed in): go where the user was headed.
   if (ready && user) return <Navigate to={signedInDest} replace />
+  // The study language's texts are on their way (no English flash).
+  if (studyLanguage && !studyDictionary) return <ParticipantLoading />
 
   function validate(): boolean {
     const errs: FieldErrors = {}
-    if (!EMAIL_RE.test(email.trim())) errs.email = 'Enter a valid email address.'
-    if (!password) errs.password = 'Enter your password.'
+    if (!EMAIL_RE.test(email.trim())) errs.email = t?.auth.invalidEmail ?? 'Enter a valid email address.'
+    if (!password) errs.password = t?.auth.enterPassword ?? 'Enter your password.'
     setFieldErrors(errs)
     return Object.keys(errs).length === 0
   }
@@ -106,7 +122,9 @@ export default function LoginPage() {
       await login(email.trim(), password, accountType ? { accountType } : undefined)
       // AuthContext now has the user — the <Navigate> above takes over.
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
+      setApiError(t
+        ? participantAuthErrorMessage(err, t, 'login')
+        : err instanceof Error ? err.message : 'Something went wrong. Please try again.')
       setSubmitting(false)
     }
   }
@@ -125,9 +143,15 @@ export default function LoginPage() {
           }}
         >
           <BrandMark />
-          <h1 style={{ fontSize: 22, fontWeight: 500 }}>Sign in</h1>
-          <p className="muted">to continue as a researcher or participant</p>
+          <h1 style={{ fontSize: 22, fontWeight: 500 }}>{t?.auth.signInTitle ?? 'Sign in'}</h1>
+          <p className="muted">{t?.auth.signInSubtitle ?? 'to continue as a researcher or participant'}</p>
         </div>
+
+        {keptStudyAnswers && (
+          <div className="muted" role="status" style={{ marginBottom: 16, padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border)' }}>
+            {(t ?? participantStrings('en')).shell.sessionEndedPending}
+          </div>
+        )}
 
         {apiError && (
           <div
@@ -147,7 +171,7 @@ export default function LoginPage() {
 
         <form onSubmit={onSubmit} noValidate>
           <fieldset className="field" style={{ border: 0, padding: 0 }}>
-            <legend>Continue as</legend>
+            <legend>{t?.auth.continueAs ?? 'Continue as'}</legend>
             <div className="chip-row" style={{ marginBottom: 0 }}>
               <button
                 type="button"
@@ -156,7 +180,7 @@ export default function LoginPage() {
                 onClick={() => setAccountType('researcher')}
                 disabled={submitting}
               >
-                Researcher
+                {t?.auth.researcher ?? 'Researcher'}
               </button>
               <button
                 type="button"
@@ -165,19 +189,20 @@ export default function LoginPage() {
                 onClick={() => setAccountType('participant')}
                 disabled={submitting}
               >
-                Participant
+                {t?.auth.participant ?? 'Participant'}
               </button>
             </div>
           </fieldset>
 
           <div className="field">
-            <label htmlFor="login-email">Email</label>
+            <label htmlFor="login-email">{t?.auth.email ?? 'Email'}</label>
             <input
               id="login-email"
               className="input"
               type="email"
               autoComplete="email"
               autoFocus
+              maxLength={AUTH_LIMITS.emailMaxLength}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={submitting}
@@ -188,7 +213,7 @@ export default function LoginPage() {
           </div>
 
           <div className="field">
-            <label htmlFor="login-password">Password</label>
+            <label htmlFor="login-password">{t?.auth.password ?? 'Password'}</label>
             <div style={{ position: 'relative' }}>
               <input
                 id="login-password"
@@ -196,6 +221,7 @@ export default function LoginPage() {
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
                 style={{ paddingRight: 44 }}
+                maxLength={AUTH_LIMITS.passwordMaxLength}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={submitting}
@@ -204,13 +230,24 @@ export default function LoginPage() {
                 type="button"
                 className="icon-btn"
                 onClick={() => setShowPassword((s) => !s)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-label={showPassword ? t?.auth.hidePassword ?? 'Hide password' : t?.auth.showPassword ?? 'Show password'}
                 style={{ position: 'absolute', right: 2, top: 2, width: 36, height: 36 }}
               >
                 <EyeIcon open={showPassword} />
               </button>
             </div>
             {fieldErrors.password && <div className="form-error">{fieldErrors.password}</div>}
+            {capabilities?.accountEmails && (
+              <div style={{ marginTop: 6, fontSize: 13 }}>
+                <Link
+                  to={withLanguageParam('/forgot-password', studyLanguage)}
+                  state={{ email: email.trim() }}
+                  style={{ color: 'var(--link)' }}
+                >
+                  {(t ?? participantStrings('en')).auth.forgotPassword}
+                </Link>
+              </div>
+            )}
           </div>
 
           <button
@@ -219,18 +256,18 @@ export default function LoginPage() {
             disabled={submitting}
             style={{ width: '100%', marginTop: 8 }}
           >
-            {submitting ? 'Signing in…' : 'Sign in'}
+            {submitting ? t?.auth.signingIn ?? 'Signing in…' : t?.auth.signIn ?? 'Sign in'}
           </button>
         </form>
 
         <p className="muted" style={{ marginTop: 20, textAlign: 'center' }}>
-          New to YourExperimenThub?{' '}
+          {t?.auth.noAccount ?? 'New to YourExperimenThub?'}{' '}
           <Link
-            to={accountType ? `/register?role=${accountType}&from=${encodeURIComponent(dest)}` : '/register'}
+            to={withLanguageParam(accountType ? `/register?role=${accountType}&from=${encodeURIComponent(dest)}` : '/register', studyLanguage)}
             state={{ from: dest, role: accountType ?? undefined }}
             style={{ color: 'var(--link)' }}
           >
-            Create an account
+            {t?.auth.createAccount ?? 'Create an account'}
           </Link>
         </p>
       </div>

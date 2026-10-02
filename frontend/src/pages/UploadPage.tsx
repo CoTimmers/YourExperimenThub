@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ApiError } from '../api/client.ts'
 import { uploadVideo } from '../api/endpoints.ts'
 import type { Visibility } from '../api/types.ts'
+import { useEmailVerificationGate } from '../lib/emailVerificationGate.ts'
+import { CLIENT_MAX_UPLOAD_MB, uploadErrorMessage } from '../lib/uploadErrors.ts'
 
-const MAX_UPLOAD_MB = 500
+const MAX_UPLOAD_MB = CLIENT_MAX_UPLOAD_MB
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 const MAX_TITLE_LEN = 100
 const MAX_DESCRIPTION_LEN = 5000
 const MAX_TAGS = 10
 const MAX_TAG_LEN = 30
+/** The server's `tags` field: one comma-separated string of at most 1 000 characters. */
+const MAX_TAGS_INPUT_LEN = 1000
 
 const VISIBILITY_OPTIONS: Array<{ value: Visibility; label: string; hint: string }> = [
   { value: 'public', label: 'Public', hint: 'Everyone can watch — appears in the home feed and search.' },
@@ -62,20 +65,6 @@ function fileNameToTitle(name: string): string {
   return name.replace(/\.[^.]+$/, '').slice(0, MAX_TITLE_LEN)
 }
 
-function uploadErrorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 413) {
-      return err.code === 'QUOTA_EXCEEDED'
-        ? 'You have reached your storage quota. Delete some videos in Studio and try again.'
-        : 'The server rejected the file as too large.'
-    }
-    if (err.status === 429) return 'Upload limit reached (10 uploads per hour). Please wait a while and try again.'
-    if (err.status === 0) return `${err.message}. Check your connection and try again.`
-    return err.message
-  }
-  return 'Something went wrong during the upload. Please try again.'
-}
-
 function UploadGlyph() {
   return (
     <svg width="44" height="44" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -94,8 +83,12 @@ function FileGlyph() {
   )
 }
 
+/** What the email-confirmation dialog says about the upload form. */
+const UPLOAD_KEPT_NOTE = 'Your file and its details stay selected on this page: upload once your address is confirmed.'
+
 export default function UploadPage() {
   const navigate = useNavigate()
+  const emailGate = useEmailVerificationGate()
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [file, setFile] = useState<File | null>(null)
@@ -146,6 +139,9 @@ export default function UploadPage() {
       setSubmitError(tagError)
       return
     }
+    // An unconfirmed address: say so before sending the file (it stays selected).
+    const retry = () => void submitRef.current({ preventDefault: () => {} })
+    if (!emailGate.ensureVerified({ actionLabel: 'Upload', retry, keptNote: UPLOAD_KEPT_NOTE })) return
     setSubmitError(null)
     setUploading(true)
     setProgress(0)
@@ -162,10 +158,13 @@ export default function UploadPage() {
       )
       navigate(`/watch/${video.id}`)
     } catch (err) {
-      setSubmitError(uploadErrorMessage(err))
       setUploading(false)
+      if (emailGate.handleError(err, { actionLabel: 'Upload', retry, keptNote: UPLOAD_KEPT_NOTE })) return
+      setSubmitError(uploadErrorMessage(err))
     }
   }
+  const submitRef = useRef(handleSubmit)
+  submitRef.current = handleSubmit
 
   return (
     <div className="up-wrap">
@@ -286,6 +285,7 @@ export default function UploadPage() {
                 id="up-tags-input"
                 className="input"
                 value={tagsInput}
+                maxLength={MAX_TAGS_INPUT_LEN}
                 disabled={uploading}
                 placeholder="gaming, tutorial, music"
                 onChange={(e) => setTagsInput(e.currentTarget.value)}
@@ -305,8 +305,8 @@ export default function UploadPage() {
               {tagError && <div className="form-error">{tagError}</div>}
             </div>
 
-            <div className="field">
-              <label>Visibility</label>
+            <fieldset className="field" style={{ border: 0, padding: 0 }}>
+              <legend>Visibility</legend>
               <div className="up-vis">
                 {VISIBILITY_OPTIONS.map((opt) => (
                   <label
@@ -328,7 +328,7 @@ export default function UploadPage() {
                   </label>
                 ))}
               </div>
-            </div>
+            </fieldset>
 
             {submitError && (
               <div className="up-error" role="alert">

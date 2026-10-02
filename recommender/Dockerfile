@@ -1,5 +1,13 @@
-FROM python:3.12-slim
+# Pinned to a patch release on purpose: the sandbox's safety depends on the
+# exact stdlib/numpy attribute surface (see test_sandbox_surface.py). Bump the
+# tag deliberately, re-run the recommender tests, review any surface drift.
+# The digest pins the exact image (Debian packages included); Dependabot
+# proposes digest and patch updates (CONTRIBUTING.md "Dependencies and pins").
+FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
 
+# HOST=0.0.0.0 is explicit here because main.py defaults to loopback: inside
+# this container the API reaches the service over the internal network, and the
+# container (non-root, read-only, no egress) is the boundary.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
@@ -17,15 +25,18 @@ ENV OPENBLAS_NUM_THREADS=1 \
 WORKDIR /app
 
 # Install the allowlisted scientific stack first so source-only edits reuse
-# the cached dependency layer.
+# the cached dependency layer. --require-hashes: only the exact, reviewed
+# artifacts listed in requirements.txt are accepted.
 COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
 
 COPY main.py /app/main.py
 COPY research_pipeline.py /app/research_pipeline.py
+COPY sandbox_pool.py /app/sandbox_pool.py
 
-# Researcher filters run in short-lived constrained child processes.  Keep the
-# broker and every child unprivileged as an additional containment boundary.
+# Researcher methods run in single-use, resource-limited forks of pre-started
+# sandbox workers.  Keep the broker, the workers and every task process
+# unprivileged as an additional containment boundary.
 RUN useradd --no-log-init --create-home --uid 10001 recommender
 USER recommender
 

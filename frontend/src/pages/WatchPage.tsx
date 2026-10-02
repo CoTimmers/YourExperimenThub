@@ -1,134 +1,93 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Dispatch, SetStateAction } from 'react'
+import type { ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import { getRelated, getVideo, postView, setReaction } from '../api/endpoints.ts'
-import type { Reaction, User, VideoCard as VideoCardData, VideoFull } from '../api/types.ts'
+import type { Reaction, VideoCard as VideoCardData, VideoFull } from '../api/types.ts'
 import Avatar from '../components/Avatar.tsx'
 import EmptyState from '../components/EmptyState.tsx'
 import ExperimentFeedbackPanel from '../components/ExperimentFeedbackPanel.tsx'
+import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import {
   experimentFeedbackRequirementMessage,
+  feedbackForVideo,
   isExperimentFeedbackComplete,
+  patchFeedbackForVideo,
+  requiredFeedbackTypes,
   useFeedbackNavigationGuard,
   type ExperimentFeedbackStatus,
 } from '../lib/experimentFeedback.ts'
+import {
+  assignedParticipantState,
+  previewParticipantState,
+  useExperimentRecorder,
+  useStudySession,
+  type ExperimentParticipantState,
+} from '../lib/experimentParticipant.ts'
 import SubscribeButton from '../components/SubscribeButton.tsx'
-import VideoCard from '../components/VideoCard.tsx'
-import type { AccountProfile } from '../context/AuthContext.tsx'
+import VideoCard, { type StudyCardState } from '../components/VideoCard.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { formatSubs, formatViews } from '../lib/format.ts'
-import { usePlaybackWatchTime } from '../lib/watchTime.ts'
-import { isResearchPreviewMode, withResearchPreview } from '../lib/researchPreview.ts'
 import {
-  assignParticipantAlgorithm,
+  ParticipantLanguageContext,
+  participantStrings,
+  rememberedStudyLanguage,
+  useParticipantDictionary,
+  useStudyLanguage,
+} from '../lib/i18n/participant.ts'
+import { IMPLICIT_WATCH_THRESHOLD_MS, usePlaybackWatchTime, watchEventMetadata } from '../lib/watchTime.ts'
+import { usePreviewArm, withResearchPreview } from '../lib/researchPreview.ts'
+import {
   completedExperimentVideoCount,
-  experimentAlgorithmIds,
+  configuredArmIds,
+  existingDatasetVideoItems,
   experimentVideoPhaseSessionKey,
-  findExperimentByCode,
-  invitedParticipantId,
-  loadExperimentDatabase,
-  loadPublishedExperimentByCodeFromBackend,
+  impressionInteractionId,
+  isStoredDatasetMode,
   markExperimentVideoComplete,
-  recordExperimentInteraction,
-  type ExperimentDraft,
-  type ExperimentParticipantAssignment,
-  type ExperimentRecommendationCandidate,
-  type RecordExperimentInteractionInput,
+  writeSessionFlag,
 } from '../lib/experiments.ts'
-import { useExperimentRanking } from '../lib/useExperimentRanking.ts'
+import { DEFAULT_PARTICIPANT_LANGUAGE, RANKING_LIMITS } from '../lib/experimentContract.ts'
+import { lookupStudyByCode, rememberedExternalId, type ResolvedStudy } from '../lib/studySession.ts'
+import { offeredInStudySlates, studySlateVideoIds, verifiedSlateRank } from '../lib/studySlates.ts'
+import { researcherVideoCards } from '../lib/studyVideoCards.ts'
+import { useStudySlate } from '../lib/useExperimentRanking.ts'
+import StudyPreviewBar from './experiment/StudyPreviewBar.tsx'
+import StudySaveNotice from './experiment/StudySaveNotice.tsx'
+import RankingDiagnostics from './experiment/RankingDiagnostics.tsx'
+import GuardNotice from './experiment/GuardNotice.tsx'
+import { metadataNumber, useGuardNotice } from './experiment/shared.ts'
 import CommentsSection from './watch/CommentsSection.tsx'
 import DescriptionBox from './watch/DescriptionBox.tsx'
 import WatchStyles from './watch/WatchStyles.tsx'
 import { ShareIcon, ThumbIcon } from './watch/icons.tsx'
 
-function participantIdentity(experimentId: string, user: User | null, accountProfile: AccountProfile | null) {
-  return {
-    userId: invitedParticipantId(
-      experimentId,
-      accountProfile?.participantId?.trim() || user?.handle || user?.id || 'unknown-participant',
-    ),
-    userProfile: user?.displayName ?? '',
-    contactAgain: accountProfile?.contactAgain ?? false,
-  }
+/**
+ * Watch pages only run long-form studies whose videos live on the platform's
+ * feed (a shared-dataset copy or a platform-video study); anything else is
+ * treated as "no study".
+ */
+function longFormExistingStudy(study: ResolvedStudy | null): ResolvedStudy | null {
+  return study && isStoredDatasetMode(study.experiment.datasetMode) && study.experiment.videoFormat === 'long' ? study : null
 }
 
-function fallbackAssignment(experiment: ExperimentDraft, userId: string): ExperimentParticipantAssignment {
-  return {
-    userId,
-    algorithmId: experimentAlgorithmIds(experiment)[0] ?? 'popularity',
-    assignmentMode: experiment.algorithmAssignmentMode === 'manual' ? 'manual' : 'roundRobin',
-    assignmentSource: 'unassigned',
-  }
-}
+/**
+ * A platform view counts after this much attentive playback (outside studies).
+ * In a study the watch requirement is the server's (`STUDY_COMPLETION`).
+ */
+const WATCH_THRESHOLD_MS = 2000
 
-function feedbackForVideo(
-  feedback: Record<string, ExperimentFeedbackStatus>,
-  videoId: string,
-): ExperimentFeedbackStatus {
-  return feedback[videoId] ?? {}
-}
-
-function patchFeedbackForVideo(
-  setFeedback: Dispatch<SetStateAction<Record<string, ExperimentFeedbackStatus>>>,
-  videoId: string,
-  patch: Partial<ExperimentFeedbackStatus>,
-): void {
-  setFeedback((current) => ({
-    ...current,
-    [videoId]: {
-      ...(current[videoId] ?? {}),
-      ...patch,
-    },
-  }))
-}
-
-function relatedCandidates(items: VideoCardData[]): ExperimentRecommendationCandidate[] {
-  return items.map((item, index) => ({
-    videoId: item.id,
-    title: item.title,
-    position: index + 1,
-    providerId: item.channel.id,
-    hasEngagementData: true,
-    publishedAt: item.publishedAt,
-    viewCount: item.viewCount,
-  }))
-}
-
-function recordWatchExperimentEvent(
-  experiment: ExperimentDraft | null,
-  assignment: ExperimentParticipantAssignment | null,
-  user: User | null,
-  accountProfile: AccountProfile | null,
-  preview: boolean,
-  input: Omit<RecordExperimentInteractionInput, 'userId'>,
-): Promise<{
-  syncState: 'synced' | 'queued' | 'failed'
-  message?: string
-  completedVideoCount?: number
-  videoPhaseComplete?: boolean
-}> {
-  if (preview || !experiment || !assignment || assignment.assignmentSource === 'unassigned') {
-    return Promise.resolve({ syncState: 'synced' })
-  }
-  const identity = participantIdentity(experiment.id, user, accountProfile)
-  return recordExperimentInteraction(experiment, {
-    userId: identity.userId,
-    userProfile: identity.userProfile,
-    contactAgain: identity.contactAgain,
-    ...input,
-    algorithmId: input.algorithmId ?? assignment.algorithmId,
-    metadata: {
-      assignmentMode: assignment.assignmentMode,
-      assignmentSource: assignment.assignmentSource,
-      ...input.metadata,
-    },
-  }).then((result) => ({
-    syncState: result.syncState,
-    message: result.message,
-    completedVideoCount: result.completedVideoCount,
-    videoPhaseComplete: result.videoPhaseComplete,
-  }))
+const NO_STUDY_PARTICIPANT: ExperimentParticipantState = {
+  userId: '',
+  algorithmId: '',
+  assignmentMode: 'roundRobin',
+  assignmentSource: 'unassigned',
+  ready: false,
+  preview: false,
+  researcher: false,
+  assignmentError: null,
+  completedVideoIds: [],
+  skippedVideoIds: [],
 }
 
 export default function WatchPage() {
@@ -143,68 +102,88 @@ export default function WatchPage() {
   )
 }
 
+/**
+ * A platform video, or — with `?experiment=CODE` — one video of a long-form
+ * study on an existing dataset. In a study the page is the study's, in its
+ * participant language: no comments, reactions, subscriptions, sharing or
+ * channel links, no live counters, no platform view or reaction is written;
+ * the related list is the server slate of study videos. The position a video
+ * had in the slate it was picked from travels in the navigation state and is
+ * only used when this tab really received that slate (never `?rank=`), and a
+ * participant can only open a video one of their slates offered.
+ */
 function WatchView({ videoId }: { videoId: string }) {
-  const { user, accountProfile, ready } = useAuth()
+  const { user, ready } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const isPreview = isResearchPreviewMode(location.search, accountProfile?.accountType, ready)
   const experimentCode = useMemo(() => new URLSearchParams(location.search).get('experiment') ?? '', [location.search])
-  const recommendationRank = useMemo(() => {
-    const value = Number(new URLSearchParams(location.search).get('rank'))
-    return Number.isInteger(value) && value > 0 ? value : 1
-  }, [location.search])
-  const localExperiment = useMemo(() => {
-    if (!experimentCode) return null
-    const found = findExperimentByCode(experimentCode, accountProfile?.accountType === 'researcher' ? user?.id : undefined)
-    return found?.datasetMode === 'existing' && found.videoFormat === 'long' ? found : null
-  }, [accountProfile?.accountType, experimentCode, user?.id])
-  const [backendExperiment, setBackendExperiment] = useState<ExperimentDraft | null>(null)
-  const [backendExperimentLoading, setBackendExperimentLoading] = useState(Boolean(experimentCode))
+  const claimedSlate = (location.state as Partial<StudyCardState> | null)?.studySlate
+
+  // The study this video is watched in (`?experiment=CODE`): the owner previews it, participants take part.
+  const [study, setStudy] = useState<ResolvedStudy | null>(null)
+  const [studyLookupSettled, setStudyLookupSettled] = useState(false)
   useEffect(() => {
-    if (!experimentCode) {
-      setBackendExperiment(null)
-      setBackendExperimentLoading(false)
+    if (!experimentCode || !ready) {
+      setStudy(null)
+      setStudyLookupSettled(false)
       return
     }
     let cancelled = false
-    setBackendExperimentLoading(true)
-    loadPublishedExperimentByCodeFromBackend(experimentCode)
-      .then((result) => {
-        if (cancelled) return
-        const found = result?.experiment
-        setBackendExperiment(found?.datasetMode === 'existing' && found.videoFormat === 'long' ? found : null)
-      })
-      .catch(() => {
-        if (!cancelled) setBackendExperiment(null)
-      })
-      .finally(() => {
-        if (!cancelled) setBackendExperimentLoading(false)
-      })
+    setStudyLookupSettled(false)
+    void lookupStudyByCode(experimentCode, user ? { id: user.id, accountType: user.accountType } : null).then((result) => {
+      if (cancelled) return
+      setStudy(result.status === 'found' ? longFormExistingStudy(result.study) : null)
+      setStudyLookupSettled(true)
+    })
     return () => {
       cancelled = true
     }
-  }, [experimentCode])
-  const activeExperiment = accountProfile?.accountType === 'researcher'
-    ? localExperiment ?? backendExperiment
-    : backendExperiment ?? localExperiment
-  const experimentVideoAllowed = useMemo(() => {
-    if (!activeExperiment) return true
-    return loadExperimentDatabase(activeExperiment).videos.some((candidate) => (
-      candidate.videoId === videoId && candidate.playable
-    ))
-  }, [activeExperiment, videoId])
-  const [assignment, setAssignment] = useState<ExperimentParticipantAssignment | null>(null)
-  const [assignmentError, setAssignmentError] = useState<string | null>(null)
-  const identity = useMemo(
-    () => activeExperiment
-      ? participantIdentity(activeExperiment.id, user, accountProfile)
-      : participantIdentity('', user, accountProfile),
-    [accountProfile, activeExperiment, user],
+  }, [experimentCode, ready, user])
+  const activeExperiment = study?.experiment ?? null
+  const owner = study?.owner === true
+  const isPreview = owner
+  // In a study (or while the study is being resolved) the platform chrome stays hidden.
+  const inStudy = Boolean(experimentCode) && (!studyLookupSettled || Boolean(activeExperiment))
+  const language = activeExperiment?.participantLanguage
+    ?? (experimentCode ? rememberedStudyLanguage(experimentCode) : null)
+    ?? DEFAULT_PARTICIPANT_LANGUAGE
+  // A study page waits for its language's dictionary (no English flash); outside studies it is English.
+  const dictionary = useParticipantDictionary(inStudy ? language : null)
+  const t = dictionary ?? participantStrings(null)
+  useStudyLanguage(inStudy ? language : null)
+
+  const studyVideos = useMemo(() => (study ? existingDatasetVideoItems(study.database.videos) : []), [study])
+  const studyRow = useMemo(() => study?.database.videos.find((candidate) => candidate.videoId === videoId) ?? null, [study, videoId])
+  const experimentVideoAllowed = !study || Boolean(studyRow?.playable)
+  const verifiedRank = activeExperiment ? verifiedSlateRank(activeExperiment.code, claimedSlate?.slateId, claimedSlate?.rank, videoId) : null
+  // Participants only reach videos their own slates offered; the owner's preview may open any study video.
+  const offeredToParticipant = !activeExperiment || owner || verifiedRank !== null || offeredInStudySlates(activeExperiment.code, videoId)
+
+  const arms = useMemo(() => (activeExperiment ? configuredArmIds(activeExperiment) : []), [activeExperiment])
+  const [previewArm, choosePreviewArm] = usePreviewArm(activeExperiment?.id ?? '', arms)
+  // A watch link never joins a study by itself: only a video one of this
+  // account's slates offered (so the participant already joined through the
+  // study page — instructions, warm-up) resumes the assignment here.
+  const mayResumeStudy = Boolean(activeExperiment && !owner && user?.accountType === 'participant' && experimentVideoAllowed && offeredToParticipant)
+  const session = useStudySession(
+    mayResumeStudy ? activeExperiment : null,
+    { preview: false, externalId: experimentCode && user ? rememberedExternalId(experimentCode) : null },
   )
-  const activeAssignment = activeExperiment
-    ? assignment ?? fallbackAssignment(activeExperiment, identity.userId)
-    : null
-  const algorithmId = activeAssignment?.algorithmId ?? ''
+  const assignment = session.assignment
+  const participant = useMemo<ExperimentParticipantState>(() => {
+    if (!activeExperiment) return NO_STUDY_PARTICIPANT
+    if (owner) return previewParticipantState(activeExperiment, previewArm)
+    if (assignment) return assignedParticipantState(activeExperiment, assignment, assignment.progress.completedVideoIds)
+    const assignmentError = session.status === 'error' || session.status === 'needsExternalId' || session.status === 'needsConsent'
+      ? t.join[session.error?.kind ?? 'other']
+      : user?.accountType !== 'participant'
+        ? t.study.participantAccountMessage
+        : null
+    return { ...NO_STUDY_PARTICIPANT, assignmentError }
+  }, [activeExperiment, assignment, owner, previewArm, session.error, session.status, t, user?.accountType])
+  const algorithmId = participant.algorithmId
+  const recordEvent = useExperimentRecorder(activeExperiment, participant)
+  const studyReady = Boolean(activeExperiment && participant.ready && experimentVideoAllowed && offeredToParticipant)
 
   const [video, setVideo] = useState<VideoFull | null>(null)
   const [loading, setLoading] = useState(true)
@@ -217,124 +196,115 @@ function WatchView({ videoId }: { videoId: string }) {
 
   const [copied, setCopied] = useState(false)
   const [feedbackByVideo, setFeedbackByVideo] = useState<Record<string, ExperimentFeedbackStatus>>({})
-  const sessionParticipantId = activeExperiment ? identity.userId : accountProfile?.participantId?.trim() || user?.id || ''
-  const [completedVideoCount, setCompletedVideoCount] = useState(() =>
-    activeExperiment && sessionParticipantId
-      ? completedExperimentVideoCount(activeExperiment.id, sessionParticipantId)
-      : 0,
-  )
+  /** Participants: the server id; previews: `preview` (their progress is counted in this tab only). */
+  const sessionParticipantId = owner ? 'preview' : assignment?.participantId ?? ''
+  const serverCompletedCount = assignment?.progress.completedVideoCount ?? 0
+  const [localCompletedCount, setLocalCompletedCount] = useState(0)
+  const [acknowledgedCount, setAcknowledgedCount] = useState(0)
+  const completedVideoCount = Math.max(localCompletedCount, serverCompletedCount, acknowledgedCount)
 
   const impressionFired = useRef(false)
+  const relatedImpressionFired = useRef(false)
   const unavailableFired = useRef(false)
+  /** Platform view (outside studies): posted once per mount, shown at once, reverted when the server did not count it. */
+  const viewPosted = useRef(false)
+  const [viewDelta, setViewDelta] = useState(0)
   const reminted = useRef(false)
   const copiedTimer = useRef<number | null>(null)
 
   useEffect(() => {
-    if (!activeExperiment) {
-      setAssignment(null)
-      setAssignmentError(null)
-      return
-    }
-    let cancelled = false
-    setAssignmentError(null)
-    if (isPreview) {
-      setAssignment(fallbackAssignment(activeExperiment, identity.userId))
-      return
-    }
-    setAssignment(null)
-    void assignParticipantAlgorithm(activeExperiment, identity)
-      .then((next) => {
-        if (!cancelled) setAssignment(next)
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setAssignmentError(reason instanceof Error ? reason.message : 'Could not assign a study arm.')
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [activeExperiment, identity, isPreview])
-
-  useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     setLoading(true)
     setError(null)
-    getVideo(videoId)
+    getVideo(videoId, { signal })
       .then((v) => {
-        if (!cancelled) setVideo(v)
+        if (!signal.aborted) setVideo(v)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err : new Error('Failed to load video'))
+        if (!signal.aborted) setError(err instanceof Error ? err : new Error('Failed to load video'))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [videoId, attempt])
 
+  // Outside a study: the platform's related videos. In a study the related list
+  // is a server slate of study videos (below), never arbitrary platform videos.
   useEffect(() => {
-    let cancelled = false
+    if (inStudy) {
+      setRelated(null)
+      setRelatedError(false)
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
     setRelated(null)
     setRelatedError(false)
-    getRelated(videoId)
+    getRelated(videoId, { signal })
       .then((items) => {
-        if (!cancelled) setRelated(items)
+        if (!signal.aborted) setRelated(items)
       })
       .catch(() => {
-        if (!cancelled) setRelatedError(true)
+        if (!signal.aborted) setRelatedError(true)
       })
-    return () => {
-      cancelled = true
-    }
-  }, [videoId, relatedAttempt])
+    return () => controller.abort()
+  }, [inStudy, videoId, relatedAttempt])
 
-  const relatedRankingInput = useMemo(() => activeExperiment && activeAssignment && related ? {
-    userId: activeAssignment.userId,
-    algorithmId: activeAssignment.algorithmId,
-    candidates: relatedCandidates(related),
+  const studyCards = useMemo(
+    () => researcherVideoCards(studyVideos.filter((item) => item.source === 'platform')),
+    [studyVideos],
+  )
+  // Contract C13: the server ranks the playable study videos this participant has
+  // not completed, excluding the one being watched; its slateId joins the impression.
+  const slateInput = useMemo(() => activeExperiment && studyReady ? {
+    code: activeExperiment.code,
+    preview: participant.preview,
+    participantId: participant.userId,
+    algorithmId: participant.preview ? participant.algorithmId : '',
     sourceVideoId: videoId,
-    limit: Math.max(0, Math.min(related.length, Math.max(1, activeExperiment.recommendationLimit || 20))),
-  } : null, [activeAssignment, activeExperiment, related, videoId])
+    limit: Math.min(RANKING_LIMITS.maxCandidates, Math.max(1, activeExperiment.recommendationLimit || 20)),
+    localOrder: studyCards.filter((card) => card.id !== videoId).map((card) => card.id),
+  } : null, [activeExperiment, participant.algorithmId, participant.preview, participant.userId, studyCards, studyReady, videoId])
   const {
-    recommendations: rankedRelated,
+    slate,
     loading: relatedRankingLoading,
     settled: relatedRankingSettled,
-    fallbackUsed: relatedRankingFallbackUsed,
-    warnings: relatedRankingWarnings,
-  } = useExperimentRanking(
-    activeExperiment,
-    relatedRankingInput,
-  )
+    failed: relatedRankingFailed,
+    retry: retryRelatedRanking,
+  } = useStudySlate(slateInput)
   const displayRelated = useMemo(() => {
-    if (!activeExperiment || !activeAssignment || !related) return related
-    if (!relatedRankingSettled) return null
-    const byId = new Map(related.map((item) => [item.id, item]))
-    return rankedRelated
-      .map((recommendation) => byId.get(recommendation.videoId))
+    if (!activeExperiment) return related
+    if (!relatedRankingSettled || !slate) return null
+    const byId = new Map(studyCards.map((card) => [card.id, card]))
+    return slate.videoIds
+      .map((id) => byId.get(id))
       .filter((item): item is VideoCardData => Boolean(item))
-  }, [activeAssignment, activeExperiment, rankedRelated, related, relatedRankingSettled])
+  }, [activeExperiment, related, relatedRankingSettled, slate, studyCards])
   const activeFeedback = feedbackForVideo(feedbackByVideo, videoId)
   const feedbackComplete = activeExperiment ? isExperimentFeedbackComplete(activeExperiment, activeFeedback) : true
-  const requiresLikeDislike = activeExperiment?.feedbackTypes.includes('likeDislike') ?? false
-  const requiresImplicit = activeExperiment?.feedbackTypes.includes('implicit') ?? false
-  const panelFeedbackTypes = useMemo(
-    () => activeExperiment?.feedbackTypes.filter((type) => type !== 'likeDislike') ?? [],
-    [activeExperiment],
-  )
+  // A study without configured feedback requires the watch threshold (the server completion rule).
+  const requiresImplicit = activeExperiment ? requiredFeedbackTypes(activeExperiment).includes('implicit') : false
   const feedbackRequirementMessage = activeExperiment
-    ? experimentFeedbackRequirementMessage(activeExperiment, activeFeedback)
+    ? experimentFeedbackRequirementMessage(activeExperiment, activeFeedback, t, language)
     : ''
-  const experimentVideoTarget = activeExperiment ? Math.max(1, activeExperiment.interactionDepth) : 0
+  // The target is the study depth, capped at the playable study videos there are.
+  const playableStudyVideoCount = studyCards.length
+  const experimentVideoTarget = activeExperiment
+    ? Math.max(1, Math.min(Math.max(1, activeExperiment.interactionDepth), playableStudyVideoCount || 1))
+    : 0
   const videoPhaseReady = Boolean(activeExperiment && completedVideoCount >= experimentVideoTarget)
-  useFeedbackNavigationGuard(Boolean(activeExperiment && video && !feedbackComplete), feedbackRequirementMessage)
+  // A blocked link click says why (instead of doing nothing).
+  const { notice: guardNotice, show: showGuardNotice } = useGuardNotice(feedbackComplete)
+  useFeedbackNavigationGuard(Boolean(studyReady && video && !feedbackComplete), feedbackRequirementMessage, showGuardNotice)
 
   useEffect(() => {
     if (!activeExperiment || !sessionParticipantId) {
-      setCompletedVideoCount(0)
+      setLocalCompletedCount(0)
       return
     }
-    setCompletedVideoCount(completedExperimentVideoCount(activeExperiment.id, sessionParticipantId))
+    setLocalCompletedCount(completedExperimentVideoCount(activeExperiment.id, sessionParticipantId))
   }, [activeExperiment, sessionParticipantId])
 
   useEffect(() => {
@@ -345,13 +315,9 @@ function WatchView({ videoId }: { videoId: string }) {
         syncState?: string
         acknowledgement?: { completedVideoCount?: number }
       }>).detail
-      const acknowledgedCount = detail?.acknowledgement?.completedVideoCount
-      if (
-        detail?.experimentId === activeExperiment.id
-        && detail.syncState === 'synced'
-        && typeof acknowledgedCount === 'number'
-      ) {
-        setCompletedVideoCount((current) => Math.max(current, acknowledgedCount))
+      const count = detail?.acknowledgement?.completedVideoCount
+      if (detail?.experimentId === activeExperiment.id && detail.syncState === 'synced' && typeof count === 'number') {
+        setAcknowledgedCount((current) => Math.max(current, count))
       }
     }
     window.addEventListener('yeh:experiment-interaction-sync', onInteractionSync)
@@ -359,9 +325,9 @@ function WatchView({ videoId }: { videoId: string }) {
   }, [activeExperiment])
 
   useEffect(() => {
-    if (!activeExperiment || !sessionParticipantId || !feedbackComplete) return
-    setCompletedVideoCount(markExperimentVideoComplete(activeExperiment.id, sessionParticipantId, videoId))
-  }, [activeExperiment, feedbackComplete, sessionParticipantId, videoId])
+    if (!studyReady || !activeExperiment || !sessionParticipantId || !feedbackComplete) return
+    setLocalCompletedCount(markExperimentVideoComplete(activeExperiment.id, sessionParticipantId, videoId))
+  }, [activeExperiment, feedbackComplete, sessionParticipantId, studyReady, videoId])
 
   const patchActiveFeedback = useCallback(
     (patch: Partial<ExperimentFeedbackStatus>) => {
@@ -369,18 +335,20 @@ function WatchView({ videoId }: { videoId: string }) {
     },
     [videoId],
   )
+  const rankForEvents: number | '' = verifiedRank ?? ''
   const markVideoUnavailable = useCallback(
     (reason: string) => {
       patchFeedbackForVideo(setFeedbackByVideo, videoId, {
         unavailable: true,
         unavailableReason: reason,
       })
-      if (unavailableFired.current) return
+      if (unavailableFired.current || !studyReady) return
       unavailableFired.current = true
-      recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
+      void recordEvent({
         videoId,
         eventType: 'video_unavailable',
         algorithmId,
+        rank: rankForEvents,
         metadata: {
           phase: 'recommendation',
           format: 'long',
@@ -390,40 +358,53 @@ function WatchView({ videoId }: { videoId: string }) {
         },
       })
     },
-    [accountProfile, activeAssignment, activeExperiment, algorithmId, isPreview, user, video?.title, videoId],
+    [algorithmId, rankForEvents, recordEvent, studyReady, video?.title, videoId],
   )
 
-  const {
-    onPlaying: onVideoPlaying,
-    onNotPlaying: onVideoNotPlaying,
-  } = usePlaybackWatchTime({
+  const { onNotPlaying: onVideoNotPlaying, mediaHandlers } = usePlaybackWatchTime({
     videoId,
     enabled: Boolean(video),
-    thresholdMs: 2000,
+    thresholdMs: inStudy ? IMPLICIT_WATCH_THRESHOLD_MS : WATCH_THRESHOLD_MS,
+    // In a study the row's duration wins (the server caps the requirement with it, `watchRequirementDurationMs`).
+    durationSeconds: studyRow?.durationSeconds || video?.durationSec,
     onThreshold: () => {
-      if (!isPreview) {
-        postView(videoId).catch(() => {
-          /* View counting is best-effort. */
-        })
+      // Outside studies only: a study never writes the platform's view counters or history.
+      if (!inStudy && !viewPosted.current) {
+        viewPosted.current = true
+        // Optimistic: the counter moves now, without refetching the video; the
+        // server says whether it counted this view (deduped per viewer per 6 h).
+        setViewDelta(1)
+        postView(videoId).then(
+          (result) => {
+            if (result?.counted === false) setViewDelta(0)
+          },
+          () => setViewDelta(0),
+        )
       }
-      if (requiresImplicit) patchFeedbackForVideo(setFeedbackByVideo, videoId, { implicit: true })
+      if (requiresImplicit && studyReady) patchFeedbackForVideo(setFeedbackByVideo, videoId, { implicit: true })
     },
-    onComplete: (watchTimeMs) => {
-      if (!requiresImplicit) return
-      recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
+    onComplete: (report) => {
+      if (!requiresImplicit || !studyReady) return
+      void recordEvent({
         videoId,
         eventType: 'watch_time',
-        watchTimeMs,
+        watchTimeMs: report.watchTimeMs,
         algorithmId,
+        rank: rankForEvents,
         metadata: {
           format: 'long',
           source: 'platform',
           title: video?.title ?? '',
           feedbackType: 'implicit',
+          ...watchEventMetadata(report),
         },
       })
     },
   })
+  const displayedVideo = useMemo(
+    () => (video && viewDelta !== 0 ? { ...video, viewCount: video.viewCount + viewDelta } : video),
+    [video, viewDelta],
+  )
 
   useEffect(
     () => () => {
@@ -432,23 +413,51 @@ function WatchView({ videoId }: { videoId: string }) {
     [],
   )
 
+  // Impressions (contract "Participant impressions"): two separate sets.
+  // 1. The watched video in the slate it was picked from — only when this
+  //    account really received that slate: its id, the video's position there
+  //    and that slate's videos (`role: 'watched'`).
+  // 2. The related list shown next to it: one row for the list, keyed by the
+  //    related slate (which excludes the watched video), `videoId` = the video
+  //    it was shown next to (`role: 'related_list'`).
   useEffect(() => {
-    if (relatedRankingLoading || !video || !activeExperiment || !activeAssignment || activeAssignment.assignmentSource === 'unassigned' || impressionFired.current) return
-    if (displayRelated === null && !relatedError) return
+    if (!video || !studyReady || impressionFired.current || !activeExperiment) return
+    if (verifiedRank === null || !claimedSlate?.slateId) {
+      impressionFired.current = true
+      return
+    }
     impressionFired.current = true
-    recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
+    const originSlateId = claimedSlate.slateId
+    void recordEvent({
+      // One impression per (slate, video, position): reloads are deduplicated by the server.
+      interactionId: impressionInteractionId({ participantId: participant.userId, slateId: originSlateId, videoId, position: verifiedRank }),
       videoId,
       eventType: 'impression',
       algorithmId,
-      recommendationSetId: `impression-platform-long-${video.id}`,
-      recommendedVideos: displayRelated?.map((item) => ({ videoId: item.id, title: item.title })) ?? [],
-      metadata: {
-        format: 'long',
-        source: 'platform',
-        title: video.title,
-      },
+      rank: verifiedRank,
+      recommendationSetId: originSlateId,
+      recommendedVideos: (studySlateVideoIds(activeExperiment.code, originSlateId) ?? []).map((id) => ({ videoId: id })),
+      metadata: { role: 'watched', format: 'long', source: 'platform', title: video.title },
     })
-  }, [accountProfile, activeAssignment, activeExperiment, algorithmId, displayRelated, isPreview, relatedError, relatedRankingLoading, user, video, videoId])
+  }, [activeExperiment, algorithmId, claimedSlate?.slateId, participant.userId, recordEvent, studyReady, verifiedRank, video, videoId])
+
+  useEffect(() => {
+    if (relatedRankingLoading || !video || !studyReady || relatedImpressionFired.current || !slate) return
+    if (displayRelated === null) return
+    relatedImpressionFired.current = true
+    if (!slate.slateId || displayRelated.length === 0) return
+    void recordEvent({
+      interactionId: impressionInteractionId({ participantId: participant.userId, slateId: slate.slateId, videoId, position: 0 }),
+      videoId,
+      eventType: 'impression',
+      algorithmId,
+      rank: '',
+      // The server slate of the related list (contract C13).
+      recommendationSetId: slate.slateId,
+      recommendedVideos: displayRelated.map((item) => ({ videoId: item.id, title: item.title })),
+      metadata: { role: 'related_list', sourceVideoId: videoId, format: 'long', source: 'platform' },
+    })
+  }, [algorithmId, displayRelated, participant.userId, recordEvent, relatedRankingLoading, slate, studyReady, video, videoId])
 
   /** Private media tokens expire (6h TTL) — on a media error, refetch the video once to re-mint URLs. */
   function handleMediaError() {
@@ -470,10 +479,7 @@ function WatchView({ videoId }: { videoId: string }) {
 
   function finishExperimentVideoPhase() {
     if (!activeExperiment || !sessionParticipantId) return
-    sessionStorage.setItem(
-      `${experimentVideoPhaseSessionKey(activeExperiment.id, sessionParticipantId)}${isPreview ? '.preview' : ''}`,
-      'true',
-    )
+    writeSessionFlag(experimentVideoPhaseSessionKey(activeExperiment.id, sessionParticipantId))
   }
 
   async function react(kind: 'like' | 'dislike') {
@@ -491,35 +497,12 @@ function WatchView({ videoId }: { videoId: string }) {
     if (next === 'like') likeCount += 1
     else if (next === 'dislike') dislikeCount += 1
     setVideo({ ...video, myReaction: next, likeCount: Math.max(0, likeCount), dislikeCount: Math.max(0, dislikeCount) })
-    if (requiresLikeDislike) {
-      patchFeedbackForVideo(setFeedbackByVideo, video.id, {
-        likeDislike: next === 'like' || next === 'dislike' ? next : undefined,
-      })
-      recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, {
-        videoId: video.id,
-        eventType: 'like_dislike',
-        liked: next === 'none' ? '' : next === 'like',
-        algorithmId,
-        metadata: {
-          format: 'long',
-          reaction: next,
-          source: 'platform',
-          title: video.title,
-        },
-      })
-    }
-    if (isPreview) return
     try {
       const res = await setReaction(video.id, next)
       setVideo((v) =>
         v ? { ...v, myReaction: res.myReaction, likeCount: res.likeCount, dislikeCount: res.dislikeCount } : v,
       )
     } catch {
-      if (requiresLikeDislike) {
-        patchFeedbackForVideo(setFeedbackByVideo, video.id, {
-          likeDislike: previous.myReaction === 'like' || previous.myReaction === 'dislike' ? previous.myReaction : undefined,
-        })
-      }
       setVideo((v) =>
         v
           ? {
@@ -558,11 +541,32 @@ function WatchView({ videoId }: { videoId: string }) {
     setVideo((v) => (v ? { ...v, channel: { ...v.channel, isSubscribed: subscribed, subscriberCount } } : v))
   }
 
-  if (loading || (experimentCode && backendExperimentLoading && !localExperiment)) return <WatchSkeleton />
+  const wrap = (node: ReactNode) => (
+    <ParticipantLanguageContext.Provider value={language}>{node}</ParticipantLanguageContext.Provider>
+  )
+  const studyUrl = activeExperiment ? withResearchPreview(`/experiment/${encodeURIComponent(activeExperiment.code)}`, isPreview) : '/'
+
+  if (!dictionary) return <ParticipantLoading />
+  if (loading || (experimentCode && !studyLookupSettled)) return wrap(<WatchSkeleton />)
 
   if (error || !video) {
     const status = error instanceof ApiError ? error.status : 0
     const unavailable = status === 401 || status === 403 || status === 404
+    if (inStudy) {
+      return wrap(unavailable ? (
+        <EmptyState
+          title={t.watch.unavailableTitle}
+          message={t.watch.unavailableMessage}
+          action={<Link to={studyUrl} className="btn">{t.watch.returnToStudy}</Link>}
+        />
+      ) : (
+        <EmptyState
+          title={t.watch.errorTitle}
+          message={t.watch.unavailableMessage}
+          action={<button type="button" className="btn" onClick={() => setAttempt((a) => a + 1)}>{t.common.tryAgain}</button>}
+        />
+      ))
+    }
     if (unavailable) {
       return (
         <EmptyState
@@ -589,46 +593,146 @@ function WatchView({ videoId }: { videoId: string }) {
     )
   }
 
-  if (activeExperiment && !experimentVideoAllowed) {
-    return (
+  if (activeExperiment && (!experimentVideoAllowed || !offeredToParticipant)) {
+    return wrap(
       <EmptyState
-        title="Video is not in this study"
-        message="Return to the study recommendations and choose one of the configured videos. This video will not count toward completion."
-        action={<Link to={`/experiment/${encodeURIComponent(activeExperiment.code)}`} className="btn">Return to study</Link>}
-      />
+        title={t.watch.notInStudyTitle}
+        message={t.watch.notInStudyMessage}
+        action={<Link to={studyUrl} className="btn">{t.watch.returnToStudy}</Link>}
+      />,
     )
   }
 
-  if (activeExperiment && assignmentError) {
-    return <EmptyState title="Could not prepare the study" message={assignmentError} />
+  if (activeExperiment && participant.assignmentError) {
+    return wrap(
+      <EmptyState
+        title={t.study.joinErrorTitle}
+        message={participant.assignmentError}
+        action={<Link to={studyUrl} className="btn">{t.watch.returnToStudy}</Link>}
+      />,
+    )
   }
 
-  if (activeExperiment && !assignment) return <WatchSkeleton />
+  if (activeExperiment && !participant.ready) return wrap(<WatchSkeleton />)
+
+  const player = (
+    <div className="watch-player">
+      <video
+        key={video.streamUrl}
+        src={video.streamUrl}
+        poster={video.thumbnailUrl ?? undefined}
+        controls
+        autoPlay
+        muted
+        playsInline
+        {...mediaHandlers}
+        onError={() => {
+          onVideoNotPlaying()
+          handleMediaError()
+        }}
+      />
+    </div>
+  )
+
+  if (activeExperiment) {
+    // The study presents its own snapshot of the video (as on its cards), not the live platform channel.
+    const studyChannelName = studyRow?.channelTitle || video.channel.displayName
+    const hasQuestionnaire = activeExperiment.endFormEnabled && activeExperiment.questions.some((question) => question.text.trim())
+    return wrap(
+      <>
+        {owner && (
+          <StudyPreviewBar experiment={activeExperiment} arms={arms} arm={previewArm} onArmChange={choosePreviewArm} />
+        )}
+        {!owner && <StudySaveNotice experimentId={activeExperiment.id} />}
+        <div className="watch-page">
+          <div className="watch-main">
+            {player}
+            <h1 className="watch-title">{video.title}</h1>
+            <div className="watch-actions">
+              <div className="watch-owner">
+                <Avatar name={studyChannelName} color={video.channel.avatarColor} size={40} />
+                <div className="watch-owner__text">
+                  <span className="watch-owner__name">{studyChannelName}</span>
+                </div>
+              </div>
+            </div>
+
+            <DescriptionBox
+              video={video}
+              study={{
+                language,
+                strings: t,
+                viewCount: studyRow ? metadataNumber(studyRow.viewCount) ?? null : null,
+                publishedAt: studyRow?.publishedAt ?? '',
+              }}
+            />
+
+            <GuardNotice notice={guardNotice} />
+            <ExperimentFeedbackPanel
+              experiment={activeExperiment}
+              videoId={video.id}
+              title={video.title}
+              algorithmId={algorithmId}
+              rank={rankForEvents}
+              format="long"
+              source="platform"
+              status={activeFeedback}
+              onStatusChange={patchActiveFeedback}
+              onRecord={recordEvent}
+            />
+            <section className="watch-study-progress" aria-label={t.watch.progressTitle}>
+              <div>
+                <strong>{t.watch.progressTitle}</strong>
+                <span>{t.watch.progressCount(Math.min(completedVideoCount, experimentVideoTarget), experimentVideoTarget)}</span>
+              </div>
+              {videoPhaseReady && (
+                <Link to={studyUrl} className="btn btn-primary" onClick={finishExperimentVideoPhase}>
+                  {hasQuestionnaire ? t.phase.continueToQuestions : t.phase.completeStudy}
+                </Link>
+              )}
+            </section>
+          </div>
+
+          <aside className="watch-sidebar" aria-label={t.watch.moreVideos}>
+            {/* Ranking diagnostics are for researchers only: participants must not learn how the list was produced. */}
+            {participant.researcher && relatedRankingSettled && <RankingDiagnostics slate={slate} />}
+            {relatedRankingFailed ? (
+              <div className="watch-error">
+                <p>{t.ranking.failedTitle}</p>
+                <button type="button" className="btn" onClick={retryRelatedRanking}>{t.common.tryAgain}</button>
+              </div>
+            ) : displayRelated === null ? (
+              <RelatedSkeleton />
+            ) : displayRelated.length === 0 ? (
+              <p className="muted">{t.watch.noMoreVideos}</p>
+            ) : (
+              displayRelated.map((v) => {
+                const position = slate ? slate.videoIds.indexOf(v.id) + 1 : 0
+                return (
+                  <VideoCard
+                    key={v.id}
+                    video={v}
+                    variant="row"
+                    experimentCode={activeExperiment.code}
+                    rank={position > 0 ? position : undefined}
+                    slateId={slate?.slateId || undefined}
+                    preview={isPreview}
+                  />
+                )
+              })
+            )}
+          </aside>
+        </div>
+      </>,
+    )
+  }
 
   const channelUrl = `/channel/${video.channel.handle}`
 
   return (
     <div className="watch-page">
       <div className="watch-main">
-        <div className="watch-player">
-          <video
-            key={video.streamUrl}
-            src={video.streamUrl}
-            poster={video.thumbnailUrl ?? undefined}
-            controls
-            autoPlay
-            muted
-            playsInline
-            onPlaying={onVideoPlaying}
-            onPause={onVideoNotPlaying}
-            onWaiting={onVideoNotPlaying}
-            onEnded={onVideoNotPlaying}
-            onError={() => {
-              onVideoNotPlaying()
-              handleMediaError()
-            }}
-          />
-        </div>
+        {player}
 
         <h1 className="watch-title">{video.title}</h1>
 
@@ -643,15 +747,11 @@ function WatchView({ videoId }: { videoId: string }) {
               </Link>
               <div className="watch-owner__subs">{formatSubs(video.channel.subscriberCount)}</div>
             </div>
-            {isPreview ? (
-              <span className="muted">Preview — subscription disabled</span>
-            ) : (
-              <SubscribeButton
-                handle={video.channel.handle}
-                isSubscribed={video.channel.isSubscribed}
-                onChange={handleSubscriptionChange}
-              />
-            )}
+            <SubscribeButton
+              handle={video.channel.handle}
+              isSubscribed={video.channel.isSubscribed}
+              onChange={handleSubscriptionChange}
+            />
           </div>
           <div className="watch-buttons">
             <div className="watch-pill">
@@ -662,7 +762,7 @@ function WatchView({ videoId }: { videoId: string }) {
                 aria-label="Like this video"
               >
                 <ThumbIcon filled={video.myReaction === 'like'} />
-                <span>{requiresLikeDislike ? 'Relevant' : formatViews(video.likeCount)}</span>
+                <span>{formatViews(video.likeCount)}</span>
               </button>
               <span className="watch-pill__sep" aria-hidden="true" />
               <button
@@ -672,7 +772,7 @@ function WatchView({ videoId }: { videoId: string }) {
                 aria-label="Dislike this video"
               >
                 <ThumbIcon down filled={video.myReaction === 'dislike'} />
-                {requiresLikeDislike ? <span>Not relevant</span> : video.dislikeCount > 0 && <span>{formatViews(video.dislikeCount)}</span>}
+                {video.dislikeCount > 0 && <span>{formatViews(video.dislikeCount)}</span>}
               </button>
             </div>
             <button type="button" className="btn" onClick={() => void share()}>
@@ -682,65 +782,16 @@ function WatchView({ videoId }: { videoId: string }) {
           </div>
         </div>
 
-        <DescriptionBox video={video} />
+        <DescriptionBox video={displayedVideo ?? video} />
 
-        {activeExperiment && (
-          <>
-            <ExperimentFeedbackPanel
-              experiment={activeExperiment}
-              videoId={video.id}
-              title={video.title}
-              algorithmId={algorithmId}
-              rank={recommendationRank}
-              format="long"
-              source="platform"
-              status={activeFeedback}
-              onStatusChange={patchActiveFeedback}
-              onRecord={(input) => recordWatchExperimentEvent(activeExperiment, activeAssignment, user, accountProfile, isPreview, input)}
-              renderTypes={panelFeedbackTypes}
-            />
-            <section className="watch-study-progress" aria-label="Study progress">
-              <div>
-                <strong>Study progress</strong>
-                <span>{Math.min(completedVideoCount, experimentVideoTarget)} of {experimentVideoTarget} videos completed</span>
-              </div>
-              {videoPhaseReady && (
-                <Link
-                  to={withResearchPreview(`/experiment/${encodeURIComponent(activeExperiment.code)}`, isPreview)}
-                  className="btn btn-primary"
-                  onClick={finishExperimentVideoPhase}
-                >
-                  {activeExperiment.endFormEnabled && activeExperiment.questions.length > 0
-                    ? 'Continue to final questions'
-                    : 'Complete study'}
-                </Link>
-              )}
-            </section>
-          </>
-        )}
-
-        {isPreview ? (
-          <p className="muted">Comments are disabled in researcher preview mode.</p>
-        ) : (
-          <CommentsSection
-            videoId={videoId}
-            initialCount={video.commentCount}
-            videoOwnerHandle={video.channel.handle}
-          />
-        )}
+        <CommentsSection
+          videoId={videoId}
+          initialCount={video.commentCount}
+          videoOwnerHandle={video.channel.handle}
+        />
       </div>
 
       <aside className="watch-sidebar" aria-label="Related videos">
-        {activeExperiment && relatedRankingSettled && (relatedRankingFallbackUsed || relatedRankingWarnings.length > 0) && (
-          <div className="watch-error" role="status">
-            <p>
-              {relatedRankingFallbackUsed
-                ? 'The configured Python ranking was unavailable, so this list uses the study fallback order.'
-                : 'The ranking service returned a warning for this list.'}
-            </p>
-            {relatedRankingWarnings.length > 0 && <small>{relatedRankingWarnings.join(' ')}</small>}
-          </div>
-        )}
         {displayRelated === null && !relatedError && <RelatedSkeleton />}
         {relatedError && (
           <div className="watch-error">
@@ -751,8 +802,8 @@ function WatchView({ videoId }: { videoId: string }) {
           </div>
         )}
         {displayRelated !== null && displayRelated.length === 0 && <p className="muted">No related videos.</p>}
-        {displayRelated?.map((v, index) => (
-          <VideoCard key={v.id} video={v} variant="row" experimentCode={activeExperiment?.code} rank={index + 1} preview={isPreview} />
+        {displayRelated?.map((v) => (
+          <VideoCard key={v.id} video={v} variant="row" />
         ))}
       </aside>
     </div>

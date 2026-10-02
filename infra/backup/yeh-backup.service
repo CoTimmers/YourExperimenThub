@@ -1,0 +1,41 @@
+# Daily backup of the YourExperimenThub stack (database + media): runs
+# scripts/backup.sh with the settings of /etc/yeh-backup.env. Started by
+# yeh-backup.timer. OPERATIONS.md "Backups" (installation, variables).
+#
+# Paths assume the repository is checked out in /opt/yourexperimenthub; adapt
+# them (and YEH_DIR in /etc/yeh-backup.env) otherwise.
+
+[Unit]
+Description=YourExperimenThub backup (PostgreSQL + media)
+Documentation=file:///opt/yourexperimenthub/OPERATIONS.md
+Wants=docker.service network-online.target
+After=docker.service network-online.target
+OnFailure=yeh-backup-alert@%n.service
+
+[Service]
+Type=oneshot
+# root: the job drives Docker (root-equivalent anyway) and BACKUP_DIR is root-only.
+User=root
+EnvironmentFile=/etc/yeh-backup.env
+ExecStart=/bin/bash /opt/yourexperimenthub/scripts/backup.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# The backup itself (hours for a large media volume) + the off-site hook
+# (BACKUP_OFFSITE_TIMEOUT_SECONDS, 6 h by default): the hook's own timeout
+# must end first.
+TimeoutStartSec=12h
+# Exit 4 = the local backup is stored but the off-site copy failed: still a
+# failure (alert), the backup is kept.
+# Light sandboxing, compatible with the Docker CLI (the socket is still
+# root-equivalent: this guards against mistakes, not against the job). The
+# file system is read-only but for BACKUP_DIR — create it first (OPERATIONS.md
+# "Install") and change this path together with BACKUP_DIR /
+# DELETION_JOURNAL_FILE — and root's rclone configuration and cache (the
+# off-site hook refreshes tokens there); /tmp is private.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/yourexperimenthub
+ReadWritePaths=-/root/.config/rclone -/root/.cache/rclone

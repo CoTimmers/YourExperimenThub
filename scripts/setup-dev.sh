@@ -14,13 +14,24 @@ case "${1:-}" in
     ;;
 esac
 
-for command_name in node npm python3; do
+for command_name in node npm python3 docker; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "Missing required command: $command_name" >&2
     exit 1
   fi
 done
 
+# The development database is PostgreSQL in a container (docker-compose.dev.yml).
+if ! docker info >/dev/null 2>&1; then
+  echo "The Docker daemon is not reachable; start Docker (the development database runs in a container)." >&2
+  exit 1
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  echo "Docker Compose v2 ('docker compose') is required." >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2016 # ${…} below is a JavaScript template literal
 node -e '
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (major < 20 || (major === 20 && minor < 19)) {
@@ -40,6 +51,12 @@ if [[ ! -f "$repo_root/backend/.env" ]]; then
   echo "Created backend/.env from the development template."
 else
   echo "Keeping existing backend/.env."
+  # Development accepts video uploads (the server's default is off); an older
+  # copy of the template does not name the switch yet.
+  if ! grep -qE '^[[:space:]]*VIDEO_UPLOADS_ENABLED[[:space:]]*=' "$repo_root/backend/.env"; then
+    printf '\n# Development accepts video uploads (the server default is false).\nVIDEO_UPLOADS_ENABLED=true\n' >> "$repo_root/backend/.env"
+    echo "Added VIDEO_UPLOADS_ENABLED=true to backend/.env."
+  fi
 fi
 
 echo "Installing backend dependencies…"
@@ -55,23 +72,30 @@ if [[ ! -x "$venv_dir/bin/python" ]]; then
 fi
 
 echo "Installing recommender dependencies…"
-"$venv_dir/bin/python" -m pip install -r "$repo_root/recommender/requirements.txt"
+"$venv_dir/bin/python" -m pip install --require-hashes -r "$repo_root/recommender/requirements.txt"
 if ! "$venv_dir/bin/python" -c 'import numpy' >/dev/null 2>&1; then
   echo "The existing recommender virtual environment is incompatible with this machine." >&2
   echo "Remove $venv_dir and rerun this script." >&2
   exit 1
 fi
 
-echo "Preparing the local SQLite database…"
+echo "Starting the development PostgreSQL (docker-compose.dev.yml, 127.0.0.1:${DEV_POSTGRES_PORT:-55432})…"
+if ! docker compose --project-name yourexperimenthub-dev -f "$repo_root/docker-compose.dev.yml" up -d --wait postgres; then
+  echo "The development database did not start. Is port ${DEV_POSTGRES_PORT:-55432} taken? Set DEV_POSTGRES_PORT" >&2
+  echo "(and the port in backend/.env DATABASE_URL), or inspect: docker logs yeh-dev-postgres" >&2
+  exit 1
+fi
+
+echo "Applying database migrations…"
 npm --prefix "$repo_root/backend" run db:generate
-npm --prefix "$repo_root/backend" run db:push
+bash "$repo_root/scripts/db-deploy.sh" --verbose
 
 if [[ "$seed_demo" == true ]]; then
   if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "--seed requires ffmpeg on PATH so it can generate sample videos." >&2
     exit 1
   fi
-  npm --prefix "$repo_root/backend" run seed
+  NODE_ENV="${NODE_ENV:-development}" npm --prefix "$repo_root/backend" run seed
 fi
 
 echo

@@ -1,0 +1,25 @@
+# Starts yeh-backup.service every night. OnCalendar is UTC here; pick a quiet
+# hour for your participants. Persistent=true catches up a run missed while
+# the server was off.
+#
+#   sudo cp infra/backup/yeh-backup*.service infra/backup/yeh-backup*.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now yeh-backup.timer yeh-backup-verify.timer
+#   systemctl list-timers 'yeh-*'
+
+[Unit]
+Description=Daily YourExperimenThub backup
+# Not before the clock is synchronized: backup names and the retention
+# depend on it (systemd-time-wait-sync.service, or chrony-wait.service, makes
+# time-sync.target wait for the first synchronization: OPERATIONS.md "Host
+# checklist").
+Wants=time-sync.target
+After=time-sync.target
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

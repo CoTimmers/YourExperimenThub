@@ -44,28 +44,27 @@ export default function CommentsSection({ videoId, initialCount, videoOwnerHandl
   const sentinelRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     seqRef.current += 1
     setLoading(true)
     setError(null)
     setMoreError(false)
     setItems([])
     setNextCursor(null)
-    getComments(videoId, { sort })
+    getComments(videoId, { sort }, { signal })
       .then((page) => {
-        if (cancelled) return
+        if (signal.aborted) return
         setItems(page.items)
         setNextCursor(page.nextCursor)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load comments')
+        if (!signal.aborted) setError(err instanceof Error ? err.message : 'Failed to load comments')
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [videoId, sort, reloadKey])
 
   const loadMore = useCallback(() => {

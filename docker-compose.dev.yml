@@ -1,0 +1,44 @@
+# YourExperimenThub — DEVELOPMENT database only. The API, web app and
+# recommender run on the host (scripts/dev.sh); this file provides the
+# PostgreSQL they use. Production uses docker-compose.yml instead.
+#
+#   scripts/setup-dev.sh and scripts/dev.sh start it for you. By hand:
+#     docker compose -f docker-compose.dev.yml up -d --wait   # start / reuse
+#     docker compose -f docker-compose.dev.yml stop           # stop, keep the data
+#     docker compose -f docker-compose.dev.yml down -v        # remove it AND the data
+#
+# - Its own Compose project (`name:` below), container name and volume, so it
+#   never collides with the production-style stack or unrelated projects.
+# - Loopback only, on a non-default port (55432) so a local PostgreSQL on 5432
+#   keeps working. Change it with DEV_POSTGRES_PORT and update DATABASE_URL in
+#   backend/.env to match.
+# - Development credentials; the server is reachable from this machine only.
+#   backend/.env.example: postgresql://yeh:yeh@127.0.0.1:55432/yourexperimenthub
+# - Backend tests do NOT use this database: they start their own disposable
+#   server (yeh-test-postgres, 127.0.0.1:55433) or use TEST_DATABASE_URL.
+
+name: yourexperimenthub-dev
+
+services:
+  postgres:
+    # The same pinned image as docker-compose.yml (scripts/check-pins.py).
+    image: postgres:16.15-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    container_name: yeh-dev-postgres
+    environment:
+      POSTGRES_USER: yeh
+      POSTGRES_PASSWORD: yeh
+      POSTGRES_DB: yourexperimenthub
+    ports:
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h 127.0.0.1: the image's init phase runs a socket-only temporary server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U yeh -d yourexperimenthub"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
+    name: yeh-dev-pgdata

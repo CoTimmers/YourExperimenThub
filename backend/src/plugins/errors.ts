@@ -10,6 +10,7 @@ export default fp(async function errorPlugin(app: FastifyInstance) {
   // generic to FastifyError for `statusCode`/`message` access.
   app.setErrorHandler<FastifyError>((err, req, reply) => {
     if (err instanceof AppError) {
+      if (Object.keys(err.headers).length > 0) reply.headers(err.headers);
       return reply.status(err.statusCode).send({ error: { code: err.code, message: err.message } });
     }
     if (err instanceof ZodError) {

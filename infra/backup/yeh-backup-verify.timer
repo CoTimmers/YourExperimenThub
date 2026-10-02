@@ -1,0 +1,18 @@
+# Starts yeh-backup-verify.service every Sunday, after the night's backup.
+
+[Unit]
+Description=Weekly YourExperimenThub backup verification
+# Not before the clock is synchronized: backup names and the retention
+# depend on it (systemd-time-wait-sync.service, or chrony-wait.service, makes
+# time-sync.target wait for the first synchronization: OPERATIONS.md "Host
+# checklist").
+Wants=time-sync.target
+After=time-sync.target
+
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ApiError } from '../api/client.ts'
 import { search } from '../api/endpoints.ts'
 import type { SearchSort, VideoCard } from '../api/types.ts'
 import Avatar from '../components/Avatar.tsx'
 import EmptyState from '../components/EmptyState.tsx'
 import Spinner from '../components/Spinner.tsx'
 import { formatDuration, formatViews, timeAgo } from '../lib/format.ts'
+import { SEARCH_DEBOUNCE_MS, SEARCH_TOO_SHORT_HINT, searchErrorMessage, searchableQuery } from '../lib/searchQuery.ts'
 
 const SORT_OPTIONS: Array<{ value: SearchSort; label: string }> = [
   { value: 'relevance', label: 'Relevance' },
@@ -47,11 +47,6 @@ function SearchResultRow({ video }: { video: VideoCard }) {
   const watchUrl = `/watch/${video.id}`
   const channelUrl = `/channel/${video.channel.handle}`
   const views = `${formatViews(video.viewCount)} ${video.viewCount === 1 ? 'view' : 'views'}`
-  // The contract's card shape carries no description; render a snippet only if the
-  // backend ever includes one (forward-compatible, never required).
-  const rawDescription = (video as VideoCard & { description?: unknown }).description
-  const description = typeof rawDescription === 'string' ? rawDescription.trim() : ''
-  const snippet = description.length > 180 ? `${description.slice(0, 180)}…` : description
 
   return (
     <div className="search-result">
@@ -80,7 +75,6 @@ function SearchResultRow({ video }: { video: VideoCard }) {
           <Avatar name={video.channel.displayName} color={video.channel.avatarColor} size={24} />
           <span>{video.channel.displayName}</span>
         </Link>
-        {snippet && <p className="search-result__desc">{snippet}</p>}
       </div>
     </div>
   )
@@ -121,57 +115,73 @@ function WarningIcon() {
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const q = (searchParams.get('q') ?? '').trim()
+  // Terms under three characters are never sent (the server refuses them).
+  const searchable = searchableQuery(q)
   const sort = parseSort(searchParams.get('sort'))
 
-  const queryKey = `${q}|${sort}`
+  const queryKey = `${searchable ?? ''}|${sort}`
   const [videos, setVideos] = useState<VideoCard[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** Last (q, sort) combination whose fetch settled — guards against stale-state flashes. */
   const [settledKey, setSettledKey] = useState<string | null>(null)
-  const seqRef = useRef(0)
+  /**
+   * One controller per (q, sort): changing either (or leaving the page) aborts
+   * every request of the previous query — its first page and any append.
+   */
+  const controllerRef = useRef<AbortController | null>(null)
 
   const loadPage = useCallback(
     async (cursor: string | null) => {
-      if (!q) return
-      const seq = ++seqRef.current
-      const key = `${q}|${sort}`
+      const controller = controllerRef.current
+      if (!searchable || !controller || controller.signal.aborted) return
+      const key = `${searchable}|${sort}`
       setLoading(true)
       setError(null)
       try {
-        const page = await search({ q, sort, cursor: cursor ?? undefined })
-        if (seq !== seqRef.current) return
+        const page = await search({ q: searchable, sort, cursor: cursor ?? undefined }, { signal: controller.signal })
+        if (controller.signal.aborted) return
         setVideos((prev) => (cursor ? prev.concat(page.items) : page.items))
         setNextCursor(page.nextCursor)
         setSettledKey(key)
       } catch (err) {
-        if (seq !== seqRef.current) return
-        setError(err instanceof ApiError ? err.message : 'Could not reach the server. Check your connection and try again.')
+        if (controller.signal.aborted) return
+        setError(searchErrorMessage(err))
         setSettledKey(key)
       } finally {
-        if (seq === seqRef.current) setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     },
-    [q, sort],
+    [searchable, sort],
   )
 
   useEffect(() => {
-    seqRef.current++ // invalidate in-flight requests even when q became empty
+    const controller = new AbortController()
+    controllerRef.current = controller
     setVideos([])
     setNextCursor(null)
     setLoading(false)
     setError(null)
-    if (q) void loadPage(null)
-  }, [q, loadPage])
+    if (!searchable) {
+      return () => controller.abort()
+    }
+    // Debounced: a burst of URL changes (back/forward, sort flips) sends one request.
+    const timer = window.setTimeout(() => void loadPage(null), SEARCH_DEBOUNCE_MS)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [searchable, loadPage])
 
-  // Infinite scroll sentinel (list layout — VideoGrid is not used here).
-  const sentinelRef = useRef<HTMLDivElement | null>(null)
+  // Infinite scroll sentinel (list layout — VideoGrid is not used here). A
+  // state-backed ref: the sentinel only exists while a result list is shown.
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null)
   const latest = useRef({ loading, error, nextCursor, loadPage })
   latest.current = { loading, error, nextCursor, loadPage }
   useEffect(() => {
-    const el = sentinelRef.current
-    if (!el) return
+    const el = sentinel
+    if (!el || typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
       (entries) => {
         const cur = latest.current
@@ -183,7 +193,7 @@ export default function SearchPage() {
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [sentinel])
 
   function onSortChange(value: SearchSort) {
     setSearchParams(
@@ -215,11 +225,17 @@ export default function SearchPage() {
           message="Type in the search box above to find videos by title, description, tags or channel."
           icon={<SearchIcon />}
         />
+      ) : !searchable ? (
+        <EmptyState
+          title="Search terms too short"
+          message={`${SEARCH_TOO_SHORT_HINT} “${q}” is too short to search.`}
+          icon={<SearchIcon />}
+        />
       ) : (
         <>
           <div className="search-toolbar">
             <div className="muted">
-              Results for <span style={{ color: 'var(--text)', fontWeight: 500 }}>“{q}”</span>
+              Results for <span style={{ color: 'var(--text)', fontWeight: 500 }}>“{searchable}”</span>
             </div>
             <label className="search-toolbar__label">
               Sort by
@@ -252,7 +268,7 @@ export default function SearchPage() {
           ) : noResults ? (
             <EmptyState
               title="No results found"
-              message={`Try different keywords or remove search filters — nothing matched “${q}”.`}
+              message={`Try different keywords or remove search filters — nothing matched “${searchable}”.`}
               icon={<SearchIcon />}
             />
           ) : (
@@ -274,7 +290,7 @@ export default function SearchPage() {
                   </button>
                 </div>
               )}
-              <div ref={sentinelRef} className="grid-sentinel" aria-hidden="true" />
+              <div ref={setSentinel} className="grid-sentinel" aria-hidden="true" />
             </div>
           )}
         </>

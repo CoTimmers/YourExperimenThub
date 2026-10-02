@@ -12,8 +12,9 @@ interface VideoGridProps {
   loadMore?: () => void
   /** Skeletons shown during the initial load (default 12). */
   skeletonCount?: number
-  /** Optional experiment code to preserve when cards link to the watch page. */
+  /** Study feed: the study code (cards open the study watch page) and the server slate the order comes from. */
   experimentCode?: string
+  slate?: { slateId: string; videoIds: readonly string[] } | null
   preview?: boolean
 }
 
@@ -29,6 +30,7 @@ export default function VideoGrid({
   loadMore,
   skeletonCount = 12,
   experimentCode,
+  slate,
   preview = false,
 }: VideoGridProps) {
   const sentinelRef = useRef<HTMLDivElement | null>(null)
@@ -54,9 +56,20 @@ export default function VideoGrid({
   return (
     <>
       <div className="video-grid">
-        {videos.map((video) => (
-          <VideoCard key={video.id} video={video} experimentCode={experimentCode} preview={preview} />
-        ))}
+        {videos.map((video) => {
+          // Study feeds carry each card's position in the server slate to the watch page (verified there).
+          const position = slate ? slate.videoIds.indexOf(video.id) + 1 : 0
+          return (
+            <VideoCard
+              key={video.id}
+              video={video}
+              experimentCode={experimentCode}
+              rank={position > 0 ? position : undefined}
+              slateId={slate?.slateId || undefined}
+              preview={preview}
+            />
+          )
+        })}
         {Array.from({ length: skeletons }, (_, i) => (
           <VideoCardSkeleton key={`skeleton-${i}`} />
         ))}

@@ -3,17 +3,22 @@
 The public HTTP layer lives in :mod:`main`.  The built-in ranking contract has
 no third-party dependencies; researcher-defined methods may additionally import
 an allowlisted stack (numpy plus curated stdlib modules) inside the sandbox
-child process when numpy is installed.
+task process when numpy is installed.
 
 Researcher-defined filters and algorithms are Python, but they are not executed
 in the HTTP process.  A strict AST validator accepts a small module — imports
 from an allowlist (full dotted path checked; dangerous submodules such as
 numpy.ctypeslib/numpy.core are refused), module-level constants and helper
 functions, loops, comprehensions, try/except, and one entry function per stage —
-and the module is evaluated in a short-lived child process with restricted
-builtins, a guarded ``__import__``, capped BLAS threading, and CPU/memory/file
-limits.  Wall-clock budgets are tunable through the SANDBOX_STAGE_WALL_SECONDS,
+and the module is evaluated in a single-use fork of a pre-started template
+worker (:mod:`sandbox_pool`) with restricted builtins, a guarded
+``__import__``, capped BLAS threading, and CPU/memory/file limits.  Wall-clock
+budgets are tunable through the SANDBOX_STAGE_WALL_SECONDS,
 SANDBOX_PIPELINE_WALL_SECONDS, and SANDBOX_MEMORY_MB environment variables.
+
+Rankings reference the researcher-imported interaction history by
+``datasetKey`` (cached here, prepared once; ``409 DATASET_COLD`` asks the API
+to resend it) and carry only the participant's own rows.
 
 The sandbox blocks the known in-process escape gadgets: reflection via
 dunder/frame attributes (``yield`` is forbidden so no frame/generator object is
@@ -35,21 +40,24 @@ from __future__ import annotations
 
 import ast
 import copy
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 import importlib
 import importlib.util
 import json
 import math
-import multiprocessing
-from multiprocessing.connection import Connection
 import numbers
 import os
 import re
 import signal
+import sys
+import threading
 import time
 import types
 from typing import Any, Mapping, Sequence
+
+from sandbox_pool import SandboxWorkerPool, TaskOutcome
 
 
 def _bounded_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -79,13 +87,8 @@ CUSTOM_FILTER_WALL_SECONDS = _bounded_float_env("SANDBOX_STAGE_WALL_SECONDS", 3.
 # deadline prevents three sequential slow components from overrunning the
 # Node client's request budget.
 CUSTOM_PIPELINE_WALL_SECONDS = _bounded_float_env("SANDBOX_PIPELINE_WALL_SECONDS", 8.0, 1.0, 30.0)
-# Address-space cap for the sandbox child; numpy workloads need real headroom.
+# Address-space cap of a task process; numpy workloads need real headroom.
 SANDBOX_MEMORY_MB = _bounded_int_env("SANDBOX_MEMORY_MB", 512, 128, 4096)
-# Grace added to the parent's poll budget so process spawn (and, when the
-# source imports modules, the scientific-stack preload in the child) is not
-# billed against the researcher's stage budget.
-SPAWN_GRACE_SECONDS = 0.5
-IMPORT_GRACE_SECONDS = 2.0
 MAX_WARNINGS = 20
 MAX_WARNING_CHARS = 500
 
@@ -685,6 +688,8 @@ _THREAD_CAP_ENV_VARS = (
     "NUMEXPR_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
 )
+# Public alias: main.py keeps exactly these when it scrubs the environment.
+THREAD_CAP_ENV_VARS = _THREAD_CAP_ENV_VARS
 
 
 def _imported_modules(tree: ast.Module) -> list[str]:
@@ -757,7 +762,7 @@ def _guarded_getattr(obj: Any, name: str) -> Any:
 
 class _AttributeGuardTransformer(ast.NodeTransformer):
     """Rewrite every attribute READ into a guarded call.  Runs on the validated
-    tree in the child, after the static checks and before compilation."""
+    tree in the task process, after the static checks and before compilation."""
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         self.generic_visit(node)
@@ -797,6 +802,9 @@ def _set_worker_limits(stage_wall_seconds: float) -> None:
         (getattr(resource, "RLIMIT_FSIZE", None), 1 * 1024 * 1024, 1 * 1024 * 1024),
         # 64 (was 16): lazy scipy/numpy submodule imports need file headroom.
         (getattr(resource, "RLIMIT_NOFILE", None), 64, 64),
+        # No core dumps: a crashing task must not write its memory (which
+        # holds the candidate/interaction rows) anywhere.
+        (getattr(resource, "RLIMIT_CORE", None), 0, 0),
     )
     for resource_id, soft, hard in limits:
         if resource_id is None:
@@ -807,9 +815,21 @@ def _set_worker_limits(stage_wall_seconds: float) -> None:
             pass
 
 
+MAX_WORKER_ERROR_CHARS = 2_000
+# Upper bound for one task->broker report.  500 rows x a 2,000-char error is
+# ~1 MB; anything near the cap is not a legitimate report.
+MAX_WORKER_MESSAGE_BYTES = 4 * 1024 * 1024
+
+
 def _short_error(error: BaseException) -> str:
     message = str(error).strip() or type(error).__name__
-    return f"{type(error).__name__}: {message}"[:2_000]
+    return f"{type(error).__name__}: {message}"[:MAX_WORKER_ERROR_CHARS]
+
+
+def _encode_worker_report(report: dict[str, Any]) -> bytes:
+    """Child side of the IPC: JSON, never pickle.  ensure_ascii (the default)
+    also keeps lone surrogates in error strings representable."""
+    return json.dumps(report, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def _is_numpy_bool(value: Any) -> bool:
@@ -874,28 +894,46 @@ def _freeze_shared_context(
             context[key] = cached
 
 
-def _sandbox_worker(
-    connection: Connection,
-    stage: str,
-    source: str,
-    rows: list[tuple[dict[str, Any], dict[str, Any]]],
-) -> None:
+def _reseed_inherited_rngs() -> None:
+    """A task process is a fork of a template worker, so it inherits the
+    template's RNG states: without a reseed every task would draw the same
+    "random" numbers. ``random`` reseeds itself after fork (CPython registers
+    an at-fork hook); numpy's legacy global RandomState does not."""
+    import random as stdlib_random
+    import sys
+
+    stdlib_random.seed()
+    numpy_random = sys.modules.get("numpy.random")
+    if numpy_random is not None:
+        numpy_random.seed()
+
+
+def run_sandbox_task(task: dict[str, Any]) -> bytes:
+    """Body of one single-use task process (a fresh fork of a template worker
+    that has never run researcher code, see :mod:`sandbox_pool`). Returns the
+    JSON report; never raises."""
+    stage = task.get("stage")
+    source = task.get("source")
+    rows = task.get("rows")
     try:
-        # 1. Cap scientific-library threading before anything can import numpy.
+        # 1. Thread caps are exported by the template before numpy loaded;
+        #    re-assert them for anything imported from here on.
         for variable in _THREAD_CAP_ENV_VARS:
             os.environ[variable] = "1"
-        # 2. Re-validate in the child (defense in depth; the parent already
-        #    validated the same source).
-        tree = parse_and_validate_filter_source(stage, source)
-        # 3. Preload exactly the modules the source imports, before resource
-        #    limits, so import cost does not eat the researcher's CPU budget.
+        _reseed_inherited_rngs()
+        # 2. Re-validate in the task process (defense in depth; the broker
+        #    already validated the same source).
+        tree = parse_and_validate_filter_source(str(stage), source)  # type: ignore[arg-type]
+        # 3. The template preloaded every allowlisted module, so these are
+        #    dictionary lookups; kept so a module missing from the template
+        #    still loads before the limits apply.
         for module_name in _imported_modules(tree):
             importlib.import_module(module_name)
-        # 4. Resource limits, with the CPU ceiling relative to CPU spent above.
+        # 4. Resource limits (this process only).
         _set_worker_limits(CUSTOM_FILTER_WALL_SECONDS)
         # 5. Rewrite every attribute read through the runtime module guard so a
         #    re-exported module alias (re.enum, json.codecs, ...) cannot reach
-        #    builtins/os/etc., then execute the module.
+        #    builtins/os/etc., then execute the module in FRESH globals.
         tree = _AttributeGuardTransformer().visit(tree)
         ast.fix_missing_locations(tree)
         builtins_v2: dict[str, Any] = dict(SAFE_BUILTINS_V2)
@@ -905,35 +943,168 @@ def _sandbox_worker(
         # globals under a dunder name researcher source can never write.
         globals_dict: dict[str, Any] = {"__builtins__": builtins_v2, _GUARD_NAME: _guarded_getattr}
         exec(compile(tree, "<researcher-python-method>", "exec"), globals_dict)
-        function = globals_dict[EXPECTED_FUNCTION[stage]]
+        function = globals_dict[EXPECTED_FUNCTION[str(stage)]]
         # Freeze the shared context sequences' element dicts once so a row cannot
         # mutate an interaction/candidate entry and poison another row.
-        _freeze_shared_context(rows)
+        _freeze_shared_context(rows)  # type: ignore[arg-type]
         results: list[dict[str, Any]] = []
-        for candidate, context in rows:
+        for candidate, context in rows:  # type: ignore[union-attr]
             try:
                 value = function(candidate, context)
                 if stage == "pre":
                     results.append({"value": _coerce_bool_result(value)})
                 else:
-                    numeric_value = _coerce_number_result(value, EXPECTED_FUNCTION[stage])
+                    numeric_value = _coerce_number_result(value, EXPECTED_FUNCTION[str(stage)])
                     results.append({"value": numeric_value})
-            except BaseException as error:  # child process must report per-item failures
+            except BaseException as error:  # the task must report per-item failures
                 results.append({"error": _short_error(error)})
-        connection.send({"results": results})
+        return _encode_worker_report({"results": results})
     except BaseException as error:
         try:
-            connection.send({"error": _short_error(error)})
+            return _encode_worker_report({"error": _short_error(error)})
         except BaseException:
-            pass
-    finally:
-        connection.close()
+            return b'{"error":"The filter worker failed."}'
+
+
+# --- the pool of pre-started template workers -------------------------------------------
+
+# Task processes are single-use; a template is replaced after this many tasks
+# or when its resident memory grows beyond the cap (see sandbox_pool).
+SANDBOX_WORKER_MAX_TASKS = _bounded_int_env("SANDBOX_WORKER_MAX_TASKS", 500, 1, 1_000_000)
+SANDBOX_WORKER_MAX_RSS_MB = _bounded_int_env("SANDBOX_WORKER_MAX_RSS_MB", 160, 64, 4096)
+# Wall time a task process gets beyond the researcher's stage budget for its
+# own setup (re-validation, freezing the shared context).
+TASK_SETUP_GRACE_SECONDS = 0.5
+# How long a stage waits for a free template worker (there is one per research
+# slot, so this only matters while a template is being replaced).
+WORKER_ACQUIRE_TIMEOUT_SECONDS = 5.0
+
+_POOL: SandboxWorkerPool | None = None
+_POOL_LOCK = threading.Lock()
+
+
+def configure_sandbox_pool(size: int, *, log: Any = None, wait: bool = True) -> SandboxWorkerPool:
+    """(Re)creates the process-wide pool with ``size`` template workers.
+    main() calls this after scrubbing the environment, so templates and every
+    task process inherit only the scrubbed environment."""
+    global _POOL
+    pool = _new_pool(size, log)
+    with _POOL_LOCK:
+        previous, _POOL = _POOL, pool
+    if previous is not None:
+        previous.close()
+    pool.start(wait=wait)
+    return pool
+
+
+def _new_pool(size: int, log: Any = None) -> SandboxWorkerPool:
+    return SandboxWorkerPool(
+        size,
+        runner_module=__name__,
+        runner_name="run_sandbox_task",
+        preload=sorted(ALLOWED_IMPORT_MODULES),
+        thread_cap_env=_THREAD_CAP_ENV_VARS,
+        max_report_bytes=MAX_WORKER_MESSAGE_BYTES,
+        max_tasks=SANDBOX_WORKER_MAX_TASKS,
+        max_rss_mb=SANDBOX_WORKER_MAX_RSS_MB,
+        log=log,
+    )
+
+
+def sandbox_pool() -> SandboxWorkerPool:
+    """The process-wide pool; created (with two workers, started before it is
+    returned) on first use when main() did not configure it — tests and
+    embedding."""
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            _POOL = _new_pool(2)
+            _POOL.start(wait=True)
+        return _POOL
+
+
+def shutdown_sandbox_pool() -> None:
+    global _POOL
+    with _POOL_LOCK:
+        pool, _POOL = _POOL, None
+    if pool is not None:
+        pool.close()
 
 
 @dataclass(frozen=True)
 class FilterBatchResult:
     results: list[dict[str, Any]]
     error: str | None = None
+
+
+def _decode_worker_report(raw_report: bytes, stage: str, expected_rows: int) -> FilterBatchResult:
+    """Parent side of the IPC.  The bytes were produced by the process that ran
+    untrusted code, so a sandbox escape there must not become code execution
+    here: JSON only (a pickle is just malformed JSON), bounded size, and an
+    exact shape — ``{"error": str}`` or ``{"results": [{"value": bool|finite
+    number} | {"error": str}, ...]}`` with one entry per row.  Anything else is
+    reported as an invalid result and discarded."""
+    invalid = FilterBatchResult([], "The filter worker returned an invalid result.")
+    if len(raw_report) > MAX_WORKER_MESSAGE_BYTES:
+        return FilterBatchResult([], "The filter worker sent an oversized report.")
+    try:
+        report = json.loads(raw_report.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return invalid
+    if not isinstance(report, dict) or len(report) != 1:
+        return invalid
+    if "error" in report:
+        error = report["error"]
+        if not isinstance(error, str) or not error:
+            return invalid
+        return FilterBatchResult([], error[:MAX_WORKER_ERROR_CHARS])
+    results = report.get("results")
+    if not isinstance(results, list) or len(results) != expected_rows:
+        return invalid
+    validated: list[dict[str, Any]] = []
+    for row in results:
+        if not isinstance(row, dict) or len(row) != 1:
+            return invalid
+        if "error" in row:
+            if not isinstance(row["error"], str) or not row["error"]:
+                return invalid
+            validated.append({"error": row["error"][:MAX_WORKER_ERROR_CHARS]})
+            continue
+        if "value" not in row:
+            return invalid
+        value = row["value"]
+        if stage == "pre":
+            if not isinstance(value, bool):
+                return invalid
+            validated.append({"value": value})
+            continue
+        # json.loads accepts NaN/Infinity literals, hence the finiteness check.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return invalid
+        number = float(value)
+        if not math.isfinite(number):
+            return invalid
+        validated.append({"value": number})
+    return FilterBatchResult(validated)
+
+
+def _outcome_to_result(outcome: TaskOutcome, stage: str, expected_rows: int, timeout: float) -> FilterBatchResult:
+    """Broker side of the IPC: the report bytes were produced by the process
+    that ran untrusted code; they are only decoded as bounded JSON."""
+    if outcome.error is not None:
+        return FilterBatchResult([], outcome.error)
+    if outcome.timed_out:
+        return FilterBatchResult([], f"The filter exceeded its {timeout:.2f} second execution limit.")
+    if outcome.oversized:
+        return FilterBatchResult([], "The filter worker sent an oversized report.")
+    if outcome.report is not None:
+        return _decode_worker_report(outcome.report, stage, expected_rows)
+    # No report: a kernel resource limit (SIGXCPU from the CPU cap, SIGKILL
+    # or SIGSEGV after the memory cap) stopped the task process.
+    if outcome.signal is not None and outcome.signal == int(getattr(signal, "SIGXCPU", -1)):
+        return FilterBatchResult([], "The filter exhausted its CPU budget.")
+    exit_code = -outcome.signal if outcome.signal is not None else outcome.exit_code
+    return FilterBatchResult([], f"The filter worker was stopped by its resource limits (exit code {exit_code}).")
 
 
 def evaluate_filter_batch(
@@ -943,9 +1114,10 @@ def evaluate_filter_batch(
     *,
     timeout_seconds: float | None = None,
 ) -> FilterBatchResult:
-    """Validate and evaluate a custom function outside the HTTP process."""
+    """Validate and evaluate a custom function outside the HTTP process, in a
+    single-use fork of a pre-started template worker."""
     try:
-        tree = parse_and_validate_filter_source(stage, source)
+        parse_and_validate_filter_source(stage, source)
     except PythonFilterValidationError as error:
         return FilterBatchResult([], str(error))
     if len(rows) > MAX_CANDIDATES:
@@ -957,63 +1129,16 @@ def evaluate_filter_batch(
     )
     if timeout <= 0:
         return FilterBatchResult([], "The custom pipeline exhausted its aggregate execution budget.")
-    # The parent waits a little longer than the researcher budget: spawn
-    # overhead always, plus preload overhead when the source imports modules.
-    poll_timeout = timeout + SPAWN_GRACE_SECONDS
-    if any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in ast.walk(tree)):
-        poll_timeout += IMPORT_GRACE_SECONDS
-
+    # Shallow copies share the context's tuples, so pickle memoization sends
+    # the shared candidate/interaction pools once per task, not once per row.
     serializable_rows = [(dict(candidate), dict(context)) for candidate, context in rows]
-    process_context = multiprocessing.get_context("spawn")
-    parent_connection, child_connection = process_context.Pipe(duplex=False)
-    process = process_context.Process(
-        target=_sandbox_worker,
-        args=(child_connection, stage, source, serializable_rows),
-        daemon=True,
+    outcome = sandbox_pool().run(
+        {"stage": stage, "source": source, "rows": serializable_rows},
+        budget_seconds=timeout,
+        grace_seconds=TASK_SETUP_GRACE_SECONDS,
+        acquire_timeout=min(WORKER_ACQUIRE_TIMEOUT_SECONDS, timeout),
     )
-    try:
-        process.start()
-        child_connection.close()
-        if parent_connection.poll(poll_timeout):
-            try:
-                message = parent_connection.recv()
-            except EOFError:
-                # The child exited without reporting: a kernel resource limit
-                # (SIGXCPU from the CPU cap, or the memory cap) killed it
-                # before the parent's wall-clock poll expired.
-                process.join(timeout=0.2)
-                exit_code = process.exitcode
-                if exit_code is not None and exit_code < 0 and -exit_code == int(
-                    getattr(signal, "SIGXCPU", 0)
-                ):
-                    return FilterBatchResult([], "The filter exhausted its CPU budget.")
-                return FilterBatchResult(
-                    [],
-                    f"The filter worker was stopped by its resource limits (exit code {exit_code}).",
-                )
-            process.join(timeout=0.1)
-            if isinstance(message, dict) and isinstance(message.get("error"), str):
-                return FilterBatchResult([], message["error"])
-            results = message.get("results") if isinstance(message, dict) else None
-            if not isinstance(results, list) or len(results) != len(rows):
-                return FilterBatchResult([], "The filter worker returned an invalid result.")
-            return FilterBatchResult(results)
-        process.terminate()
-        process.join(timeout=0.2)
-        if process.is_alive() and hasattr(process, "kill"):
-            process.kill()
-            process.join(timeout=0.2)
-        return FilterBatchResult(
-            [],
-            f"The filter exceeded its {timeout:.2f} second execution limit.",
-        )
-    except (EOFError, OSError) as error:
-        return FilterBatchResult([], f"The filter worker failed: {error}.")
-    finally:
-        parent_connection.close()
-        if process.is_alive():
-            process.terminate()
-            process.join(timeout=0.2)
+    return _outcome_to_result(outcome, stage, len(rows), timeout)
 
 
 def _default_validation_samples(stage: str) -> list[dict[str, Any]]:
@@ -1248,6 +1373,239 @@ def _normalized_interaction(row: Mapping[str, Any], weight: float | None = None)
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _PreparedInteraction:
+    """One interaction row with everything the pipeline derives from it
+    computed once: the numeric weight, the normalized event type and the
+    bounded dict custom stages receive in context["interactions"]."""
+
+    video_id: str
+    user_id: str
+    weight: float
+    event_type: str
+    # Raw metadata; parsed only for the participant's own positive rows.
+    metadata: Any
+    normalized: dict[str, Any]
+
+
+def _prepare_interaction(row: Mapping[str, Any]) -> _PreparedInteraction:
+    weight = _interaction_weight(row)
+    return _PreparedInteraction(
+        video_id=str(row.get("videoId", "")),
+        user_id=str(row.get("userId", row.get("participantId", ""))),
+        weight=weight,
+        event_type=re.sub(r"[^a-z0-9]+", "", str(row.get("eventType", "")).lower()),
+        metadata=row.get("metadata"),
+        normalized=_normalized_interaction(row, weight),
+    )
+
+
+def _interaction_rows(value: Any, name: str) -> list[Mapping[str, Any]]:
+    if not isinstance(value, list) or len(value) > MAX_INTERACTIONS:
+        raise RequestValidationError(f"{name} must contain at most {MAX_INTERACTIONS} rows")
+    if any(not isinstance(row, dict) for row in value):
+        raise RequestValidationError(f"each {name} row must be an object")
+    return value
+
+
+def _allocated(size: int) -> int:
+    """Bytes an object of ``size`` really occupies: pymalloc serves small
+    objects from 16-byte size classes (and malloc aligns to 16 too)."""
+    return (size + 15) & ~15
+
+
+def _value_bytes(value: Any) -> int:
+    """Heap bytes retained by one JSON-derived value, deep for containers.
+    Interpreter singletons cost nothing (None, booleans, the empty string and
+    1-character latin-1 strings, small ints): counting them would overstate
+    rows made of empty or 1-character fields."""
+    if isinstance(value, str):
+        if len(value) <= 1 and (not value or ord(value) < 256):
+            return 0
+        return _allocated(sys.getsizeof(value))
+    if isinstance(value, float):
+        return _allocated(sys.getsizeof(value))
+    total = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if item is None or isinstance(item, bool):
+            continue
+        if isinstance(item, str):
+            total += _value_bytes(item)
+            continue
+        if isinstance(item, int) and -5 <= item <= 256:
+            continue
+        if isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+        total += _allocated(sys.getsizeof(item))
+    return total
+
+
+def _prepared_row_bytes(row: _PreparedInteraction) -> int:
+    """What one prepared row keeps alive. By construction the normalized
+    dict shares ``video_id``, ``user_id`` and ``weight`` with the row; every
+    other string or float is its own object (the raw event type and
+    ``created_at`` come straight from the request payload)."""
+    normalized = row.normalized
+    return (
+        _allocated(sys.getsizeof(row)) + _allocated(sys.getsizeof(normalized))
+        + _value_bytes(row.video_id) + _value_bytes(row.user_id) + _value_bytes(row.event_type)
+        + _value_bytes(row.weight) + _value_bytes(row.metadata)
+        + _value_bytes(normalized["event_type"]) + _value_bytes(normalized["watch_time_ms"])
+        + _value_bytes(normalized["rating"]) + _value_bytes(normalized["created_at"])
+    )
+
+
+# The PreparedDataset object and its cache entry.
+DATASET_ENTRY_OVERHEAD_BYTES = 1024
+
+
+@dataclass(frozen=True)
+class PreparedDataset:
+    """A researcher-imported interaction history (oldest first), prepared
+    once and shared read-only by every ranking that references it."""
+
+    rows: tuple[_PreparedInteraction, ...]
+    # An upper bound of the heap the dataset keeps alive, within ~10 % of
+    # what tracemalloc measures once the request payload is freed (sizes
+    # rounded to allocator size classes): RESEARCH_DATASET_CACHE_MB, which
+    # main.py's memory self-check treats as a hard ceiling, holds.
+    approx_bytes: int
+
+    @staticmethod
+    def build(raw_rows: Sequence[Mapping[str, Any]]) -> "PreparedDataset":
+        rows = tuple(_prepare_interaction(row) for row in raw_rows)
+        approx = (DATASET_ENTRY_OVERHEAD_BYTES + _allocated(sys.getsizeof(rows))
+                  + sum(_prepared_row_bytes(row) for row in rows))
+        return PreparedDataset(rows, approx)
+
+
+class DatasetColdError(Exception):
+    """409 DATASET_COLD: the request references a dataset this process does
+    not hold; the caller resends once with ``datasetInteractions``."""
+
+
+# An experiment's imported interaction history (its dataset) is kept here,
+# keyed by (tenantId, experimentId, datasetKey). The API's datasetKey embeds
+# the experiment's server-generated incarnation token (dataEpoch, a new one
+# whenever an experiment row is created, e.g. an id reused after a delete)
+# and its syncVersion, so a new version is simply a new key and a recreated
+# experiment never matches the previous incarnation's entries; the tenant
+# (owner) in the key keeps one researcher's history out of every other
+# researcher's rankings even if a key ever collided. Bounded by entries,
+# bytes (see PreparedDataset.approx_bytes) and age: an entry is dropped
+# RESEARCH_DATASET_CACHE_TTL_SECONDS after it was stored (the next ranking
+# answers 409 DATASET_COLD once and the API resends it), so the history of a
+# deleted or abandoned experiment does not stay in memory indefinitely.
+# Counted in main.py's memory self-check.
+RESEARCH_DATASET_CACHE_MB = _bounded_int_env("RESEARCH_DATASET_CACHE_MB", 128, 0, 8192)
+RESEARCH_DATASET_CACHE_ENTRIES = _bounded_int_env("RESEARCH_DATASET_CACHE_ENTRIES", 32, 1, 4096)
+RESEARCH_DATASET_CACHE_TTL_SECONDS = _bounded_float_env("RESEARCH_DATASET_CACHE_TTL_SECONDS", 3600.0, 60.0, 86400.0)
+MAX_DATASET_KEY_CHARS = 200
+MAX_TENANT_ID_CHARS = 200
+
+DatasetCacheKey = tuple[str, str, str]  # (tenantId, experimentId, datasetKey)
+
+
+class DatasetCache:
+    def __init__(self, max_entries: int, max_bytes: int, ttl_seconds: float = RESEARCH_DATASET_CACHE_TTL_SECONDS,
+                 clock: Any = time.monotonic):
+        self.max_entries = max_entries
+        self.max_bytes = max_bytes
+        self.ttl_seconds = ttl_seconds
+        self.clock = clock
+        self._entries: "OrderedDict[DatasetCacheKey, tuple[PreparedDataset, float]]" = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+        self.expired = 0
+
+    def _drop(self, key: DatasetCacheKey) -> None:
+        dataset, _expires = self._entries.pop(key)
+        self._bytes -= dataset.approx_bytes
+
+    def _drop_expired(self, now: float) -> None:
+        for key in [key for key, (_dataset, expires) in self._entries.items() if expires <= now]:
+            self._drop(key)
+            self.expired += 1
+
+    def get(self, key: DatasetCacheKey) -> PreparedDataset | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None and entry[1] <= self.clock():
+                self._drop(key)
+                self.expired += 1
+                entry = None
+            if entry is None:
+                self.misses += 1
+                return None
+            self._entries.move_to_end(key)
+            self.hits += 1
+            return entry[0]
+
+    def put(self, key: DatasetCacheKey, dataset: PreparedDataset) -> None:
+        with self._lock:
+            now = self.clock()
+            if key in self._entries:
+                self._drop(key)
+            self._drop_expired(now)
+            if dataset.approx_bytes > self.max_bytes:
+                return  # served for this request, never kept
+            self._entries[key] = (dataset, now + self.ttl_seconds)
+            self._bytes += dataset.approx_bytes
+            while len(self._entries) > self.max_entries or self._bytes > self.max_bytes:
+                self._drop(next(iter(self._entries)))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {"entries": len(self._entries), "approxMb": round(self._bytes / (1024 * 1024), 1),
+                    "maxEntries": self.max_entries, "maxMb": round(self.max_bytes / (1024 * 1024), 1),
+                    "ttlSeconds": self.ttl_seconds, "hits": self.hits, "misses": self.misses,
+                    "expired": self.expired}
+
+
+DATASET_CACHE = DatasetCache(RESEARCH_DATASET_CACHE_ENTRIES, RESEARCH_DATASET_CACHE_MB * 1024 * 1024)
+
+
+def _ranking_history(payload: Mapping[str, Any], tenant_id: str, experiment_id: str) -> list[_PreparedInteraction]:
+    """The interactions a ranking sees: the newest imported rows that fit
+    beside the participant's own rows (MAX_INTERACTIONS in total), then the
+    participant's own rows — oldest first."""
+    dataset_key = payload.get("datasetKey")
+    if not isinstance(dataset_key, str) or not dataset_key.strip() or len(dataset_key) > MAX_DATASET_KEY_CHARS:
+        raise RequestValidationError(f"datasetKey must be a non-empty string of at most {MAX_DATASET_KEY_CHARS} characters")
+    own_rows = _interaction_rows(payload.get("ownInteractions"), "ownInteractions")
+    cache_key = (tenant_id, experiment_id, dataset_key)
+    if "datasetInteractions" in payload:
+        dataset = PreparedDataset.build(_interaction_rows(payload["datasetInteractions"], "datasetInteractions"))
+        partial = payload.get("datasetPartial", False)
+        if not isinstance(partial, bool):
+            raise RequestValidationError("datasetPartial must be a boolean")
+        if not partial:
+            DATASET_CACHE.put(cache_key, dataset)
+    else:
+        if "datasetPartial" in payload:
+            raise RequestValidationError("datasetPartial requires datasetInteractions")
+        cached = DATASET_CACHE.get(cache_key)
+        if cached is None:
+            raise DatasetColdError(f"Dataset {dataset_key[:80]!r} of this experiment is not cached here; resend it once.")
+        dataset = cached
+    own = [_prepare_interaction(row) for row in own_rows]
+    room = MAX_INTERACTIONS - len(own)
+    imported = list(dataset.rows[-room:]) if room > 0 else []
+    return imported + own
+
+
 def _tokens(value: Any) -> set[str]:
     if isinstance(value, list):
         value = " ".join(str(item) for item in value)
@@ -1305,16 +1663,10 @@ def _bounded_warning(message: str) -> str:
     return message.strip()[:MAX_WARNING_CHARS]
 
 
-def _custom_source(
-    payload: Mapping[str, Any],
-    key: str,
-    legacy_key: str,
-    default_name: str,
-) -> tuple[str, str]:
+def _custom_source(payload: Mapping[str, Any], key: str) -> tuple[str, str]:
     value = payload.get(key)
     if value is None:
-        legacy = payload.get(legacy_key, "")
-        return (default_name, legacy) if isinstance(legacy, str) and legacy.strip() else ("", "")
+        return "", ""
     if not isinstance(value, dict):
         raise RequestValidationError(f"{key} must be an object or null")
     name = value.get("name")
@@ -1327,20 +1679,21 @@ def _custom_source(
 
 
 def _validate_ranking_request(payload: Mapping[str, Any]) -> None:
-    required_strings = ("experimentId", "participantId", "algorithmId")
+    required_strings = ("tenantId", "experimentId", "participantId", "algorithmId")
     for key in required_strings:
         if not isinstance(payload.get(key), str) or not str(payload[key]).strip():
             raise RequestValidationError(f"{key} must be a non-empty string")
+    if len(payload["tenantId"]) > MAX_TENANT_ID_CHARS:
+        raise RequestValidationError(f"tenantId must be at most {MAX_TENANT_ID_CHARS} characters")
     candidates = payload.get("candidates")
-    interactions = payload.get("interactions")
     if not isinstance(candidates, list) or not 1 <= len(candidates) <= MAX_CANDIDATES:
         raise RequestValidationError(f"candidates must contain 1 to {MAX_CANDIDATES} rows")
-    if not isinstance(interactions, list) or len(interactions) > MAX_INTERACTIONS:
-        raise RequestValidationError(f"interactions must contain at most {MAX_INTERACTIONS} rows")
     if any(not isinstance(candidate, dict) for candidate in candidates):
         raise RequestValidationError("each candidate must be an object")
-    if any(not isinstance(interaction, dict) for interaction in interactions):
-        raise RequestValidationError("each interaction must be an object")
+    if "interactions" in payload:
+        raise RequestValidationError(
+            "interactions is not accepted; send datasetKey + ownInteractions (and datasetInteractions after 409 DATASET_COLD)"
+        )
     limit = payload.get("limit")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_CANDIDATES:
         raise RequestValidationError(f"limit must be an integer from 1 to {MAX_CANDIDATES}")
@@ -1366,30 +1719,15 @@ class _RankedCandidate:
 def rank_experiment(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Run all selected research stages in Python and return ranked IDs."""
     _validate_ranking_request(payload)
+    tenant_id = str(payload["tenantId"])
     experiment_id = str(payload["experimentId"])
     participant_id = str(payload["participantId"])
     algorithm_id = str(payload["algorithmId"])
     source_video_id = str(payload.get("sourceVideoId", ""))
     candidates = [dict(candidate) for candidate in payload["candidates"]]
-    interactions = [dict(interaction) for interaction in payload["interactions"]]
-    custom_pre_name, custom_pre_source = _custom_source(
-        payload,
-        "customPreFilter",
-        "customPreFilterCode",
-        "Researcher-defined pre-filter",
-    )
-    custom_algorithm_name, custom_algorithm_source = _custom_source(
-        payload,
-        "customAlgorithm",
-        "customAlgorithmCode",
-        "Researcher-defined algorithm",
-    )
-    custom_post_name, custom_post_source = _custom_source(
-        payload,
-        "customPostFilter",
-        "customPostFilterCode",
-        "Researcher-defined post-filter",
-    )
+    custom_pre_name, custom_pre_source = _custom_source(payload, "customPreFilter")
+    custom_algorithm_name, custom_algorithm_source = _custom_source(payload, "customAlgorithm")
+    custom_post_name, custom_post_source = _custom_source(payload, "customPostFilter")
     if custom_algorithm_source and custom_algorithm_name != algorithm_id:
         raise RequestValidationError("customAlgorithm.name must match algorithmId")
     if custom_algorithm_source and custom_algorithm_name in BUILTIN_ALGORITHM_IDS:
@@ -1425,6 +1763,9 @@ def rank_experiment(payload: Mapping[str, Any]) -> dict[str, Any]:
         candidate["tags"] = [str(tag) for tag in tags] if isinstance(tags, list) else []
         normalized_candidates.append(candidate)
     candidates = normalized_candidates
+    # Resolved after every other check: 409 DATASET_COLD is only ever the
+    # answer to an otherwise valid request.
+    history = _ranking_history(payload, tenant_id, experiment_id)
     candidate_tokens_by_id = {
         candidate["videoId"]: _candidate_tokens(candidate)
         for candidate in candidates
@@ -1441,28 +1782,24 @@ def rank_experiment(payload: Mapping[str, Any]) -> dict[str, Any]:
     # Built once per request and shared by reference across every sandbox row
     # (context["interactions"]) so pickle memoization keeps large batches cheap.
     normalized_interactions: list[dict[str, Any]] = []
-    for interaction in interactions:
-        video_id = str(interaction.get("videoId", ""))
-        user_id = str(interaction.get("userId", interaction.get("participantId", "")))
-        weight = _interaction_weight(interaction)
-        normalized_interactions.append(_normalized_interaction(interaction, weight))
-        popularity[video_id] = popularity.get(video_id, 0.0) + weight
-        if weight > 0 and video_id and user_id:
-            positive_users_by_video.setdefault(video_id, set()).add(user_id)
-        if user_id != participant_id or not video_id:
+    for row in history:
+        normalized_interactions.append(row.normalized)
+        popularity[row.video_id] = popularity.get(row.video_id, 0.0) + row.weight
+        if row.weight > 0 and row.video_id and row.user_id:
+            positive_users_by_video.setdefault(row.video_id, set()).add(row.user_id)
+        if row.user_id != participant_id or not row.video_id:
             continue
         participant_interaction_count += 1
-        event_type = re.sub(r"[^a-z0-9]+", "", str(interaction.get("eventType", "")).lower())
-        if event_type not in {"impression", "videounavailable"}:
-            participant_seen.add(video_id)
-        if weight > 0:
+        if row.event_type not in {"impression", "videounavailable"}:
+            participant_seen.add(row.video_id)
+        if row.weight > 0:
             participant_positive_interaction_count += 1
-            participant_positive.add(video_id)
-            metadata = _parse_metadata(interaction.get("metadata"))
+            participant_positive.add(row.video_id)
+            metadata = _parse_metadata(row.metadata)
             if isinstance(metadata.get("title"), str):
                 history_titles.append(metadata["title"])
-        elif weight < 0:
-            participant_disliked.add(video_id)
+        elif row.weight < 0:
+            participant_disliked.add(row.video_id)
 
     title_by_id = {candidate["videoId"]: str(candidate.get("title", "")) for candidate in candidates}
     history_titles.extend(title_by_id.get(video_id, "") for video_id in participant_positive)
@@ -1592,12 +1929,7 @@ def rank_experiment(payload: Mapping[str, Any]) -> dict[str, Any]:
         ) / 1000.0
 
     latest_positive_id = next(
-        (
-            str(interaction.get("videoId", ""))
-            for interaction in reversed(interactions)
-            if str(interaction.get("userId", interaction.get("participantId", ""))) == participant_id
-            and _interaction_weight(interaction) > 0
-        ),
+        (row.video_id for row in reversed(history) if row.user_id == participant_id and row.weight > 0),
         "",
     )
     latest_users = positive_users_by_video.get(latest_positive_id, set())

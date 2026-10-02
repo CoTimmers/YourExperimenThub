@@ -118,28 +118,28 @@ export default function SubscriptionsPage() {
   const [feedError, setFeedError] = useState<string | null>(null)
   const feedSeq = useRef(0)
 
-  const loadChannels = useCallback(async () => {
+  const loadChannels = useCallback(async (signal?: AbortSignal) => {
     setChannelsError(false)
     setChannels(null)
     try {
-      const page = await getSubscriptions({ limit: 50 })
+      const page = await getSubscriptions({ limit: 50 }, { signal })
       setChannels(page.items)
     } catch {
-      setChannelsError(true)
+      if (!signal?.aborted) setChannelsError(true)
     }
   }, [])
 
-  const loadFeed = useCallback(async (fromCursor: string | null) => {
+  const loadFeed = useCallback(async (fromCursor: string | null, signal?: AbortSignal) => {
     const id = ++feedSeq.current
     setFeedLoading(true)
     setFeedError(null)
     try {
-      const page = await getSubscriptionsFeed({ cursor: fromCursor, limit: 24 })
+      const page = await getSubscriptionsFeed({ cursor: fromCursor, limit: 24 }, { signal })
       if (feedSeq.current !== id) return
       setVideos((prev) => (fromCursor ? prev.concat(page.items) : page.items))
       setCursor(page.nextCursor)
     } catch (err) {
-      if (feedSeq.current !== id) return
+      if (signal?.aborted || feedSeq.current !== id) return
       setFeedError(err instanceof Error ? err.message : 'Failed to load your feed.')
     } finally {
       if (feedSeq.current === id) setFeedLoading(false)
@@ -147,8 +147,10 @@ export default function SubscriptionsPage() {
   }, [])
 
   useEffect(() => {
-    void loadChannels()
-    void loadFeed(null)
+    const controller = new AbortController()
+    void loadChannels(controller.signal)
+    void loadFeed(null, controller.signal)
+    return () => controller.abort()
   }, [loadChannels, loadFeed])
 
   const noSubscriptions = channels !== null && channels.length === 0

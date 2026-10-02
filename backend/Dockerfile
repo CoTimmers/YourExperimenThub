@@ -1,51 +1,64 @@
 # YourExperimenThub API — multi-stage build.
 #
-# Stage 1 (build):  full deps, generate the *Postgres* Prisma client, compile TS.
-#   Prisma's datasource provider is a static literal, so the build derives
-#   prisma/schema.postgres.prisma from the dev (SQLite) schema and generates
-#   the client against it — a client generated for sqlite cannot open a
-#   postgresql:// URL (see ARCHITECTURE.md "Database portability").
-# Stage 2 (runtime): node:22-alpine + ffmpeg, production deps + the Prisma CLI
-#   (pinned to the lockfile version — needed at container start for
-#   `prisma db push`), non-root, exec-form entrypoint so SIGTERM reaches node.
+# Stage 1 (build):  full deps, generate the Prisma client from
+#   prisma/schema.prisma (PostgreSQL, the same schema as development and CI),
+#   compile TS.
+# Stage 2 (runtime): node:22-alpine + ffmpeg, production deps — including the
+#   Prisma CLI, a production dependency because the container runs
+#   `prisma migrate deploy` of prisma/migrations/ at start — non-root,
+#   exec-form entrypoint so SIGTERM reaches node.
+#
+# Base images are pinned by digest (tag kept for readability); Dependabot
+# proposes updates. Dependencies come from package-lock.json only (`npm ci`).
+# The Alpine packages below are NOT pinned: they are whatever Alpine's
+# repository serves at build time. CONTRIBUTING.md "Dependencies and pins".
 
 # --- Stage 1: build ----------------------------------------------------------
-FROM node:22-alpine AS build
+FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY prisma ./prisma
-# Provider swap (sqlite -> postgresql) + generate the client used in production.
-RUN sed 's/provider *= *"sqlite"/provider = "postgresql"/' prisma/schema.prisma > prisma/schema.postgres.prisma \
-    && npx prisma generate --schema=prisma/schema.postgres.prisma
+RUN npm run db:generate
 
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
 
 # --- Stage 2: runtime --------------------------------------------------------
-FROM node:22-alpine
-ENV NODE_ENV=production
+FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402
+# CHECKPOINT_DISABLE: the Prisma CLI's update check would try to reach the
+# network and write a cache file — pointless on a read-only, egress-less root.
+ENV NODE_ENV=production \
+    CHECKPOINT_DISABLE=1
 WORKDIR /app
 
 # ffmpeg/ffprobe for thumbnails + duration probing; openssl for Prisma's
 # musl engine (alpine ships libssl3, this keeps it explicit and future-proof).
+# Resolved at build time, deliberately unpinned: Alpine removes a superseded
+# package version from its repository, so a pinned `ffmpeg=<version>` would
+# break the build at the next security fix. An image rebuilt later than CI's
+# scan may therefore carry newer versions of these packages.
 RUN apk add --no-cache ffmpeg openssl
 
-# Production dependencies, plus the Prisma CLI pinned to the exact version the
-# lockfile resolved (it is a devDependency, but the entrypoint needs it for
-# `prisma db push` — see docker-entrypoint.sh).
+# Production dependencies exactly as locked, the Prisma CLI among them (the
+# entrypoint runs `prisma migrate deploy` — see docker-entrypoint.sh). Then
+# the package managers the base image ships (npm, corepack, yarn) go: nothing
+# installs packages at run time, and their own dependency trees would only add
+# attack surface (and image-scan findings).
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev \
-    && npm install --no-save --no-audit --no-fund \
-       "prisma@$(node -p "require('./package-lock.json').packages['node_modules/prisma'].version")" \
-    && npm cache clean --force
+RUN npm ci --omit=dev --no-audit --no-fund \
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
+       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+       /root/.npm
 
-# Generated Prisma client (postgres provider + musl query engine) from build.
+# Generated Prisma client (musl query engine) from build.
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
-# Compiled app + schema sources (entrypoint re-derives the postgres variant).
+# Compiled app, the schema and the committed prisma/migrations/ history the
+# entrypoint deploys.
 COPY --from=build /app/dist ./dist
 COPY prisma ./prisma
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
@@ -56,6 +69,13 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
     && mkdir -p /app/uploads \
     && chown -R node:node /app/uploads /app/prisma
 USER node
+
+# The git commit the image was built from, named by study exports (`meta`;
+# lib/app-version.ts): `APP_COMMIT=$(git rev-parse --short HEAD) docker
+# compose build` (docker-compose.yml passes it through). Empty = unknown.
+# Last, so a new commit only rebuilds this layer.
+ARG APP_COMMIT=""
+ENV APP_COMMIT=${APP_COMMIT}
 
 EXPOSE 3001
 
