@@ -25,3 +25,10 @@ condition = "AND"
 paths = ['''^backend/test/account-deletion\.test\.ts$''']
 regexTarget = "match"
 regexes = ['''questionnaire-secret-1''']
+
+[[allowlists]]
+description = "Test fixture, not a credential: a made-up YouTube Data API key (\"AIzaSyTestKey_…\") the playlist-import tests send to a mocked YouTube API and then prove never appears in responses or logs"
+condition = "AND"
+paths = ['''^backend/test/research-youtube-playlist\.test\.ts$''']
+regexTarget = "match"
+regexes = ['''AIzaSyTestKey_0123456789-abcdefghijklmn''']
