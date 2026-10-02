@@ -41,6 +41,8 @@ fi
 # Vite config does the same on its own).
 if [[ "$repo_root" == /mnt/* ]] && grep -qi microsoft /proc/version 2>/dev/null; then
   export CHOKIDAR_USEPOLLING="${CHOKIDAR_USEPOLLING:-1}"
+  # Polling a Windows drive is costly: once a second is plenty for a reload.
+  export CHOKIDAR_INTERVAL="${CHOKIDAR_INTERVAL:-1000}"
 fi
 pids=()
 names=()

@@ -249,7 +249,9 @@ bypassing a researcher's configured method.
 - Video metadata enrichment resolves public oEmbed fields (title, channel,
   thumbnail) without any key. Full YouTube metadata (views, duration, publish
   date, likes, comments) uses the researcher's own YouTube Data API key,
-  entered in the dashboard for that enrichment; the platform has no key.
+  entered in the dashboard for that enrichment; the platform has no key. The
+  same key imports a YouTube playlist into a study's video list in the
+  builder (sent with that import only, never stored).
 - Synthetic training runs use one LLM request per selected video and collect
   only the configured ratings or other feedback signals. Synthetic recommender
   runs first ask the persona to choose one video from each algorithm-ranked

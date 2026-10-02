@@ -36,6 +36,11 @@ export const BUILDER_HELP = {
     summary: 'YouTube ids or URLs and direct MP4/WebM links, videos hosted on this platform, an interaction log in CSV, or a dataset another researcher shared, copied into your study as imports.',
     guideAnchor: 'videos-where-they-come-from',
   },
+  youtubePlaylist: {
+    title: 'Import a YouTube playlist',
+    summary: 'Adds a playlist’s public and unlisted videos to the end of your list, in playlist order, with your own YouTube Data API key (sent once, never stored). Each page of 50 videos costs 1 unit of the key’s daily quota.',
+    guideAnchor: 'import-a-youtube-playlist',
+  },
   preFilters: {
     title: 'Pre-filters',
     summary: 'Remove candidates before the algorithms score them, for example videos the participant already saw. They apply to every arm except Python projects.',

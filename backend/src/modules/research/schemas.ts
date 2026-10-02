@@ -126,6 +126,15 @@ export const RESEARCH_ERROR_CODES = {
   // `POST …/assignment`: the agreed consent text is not the study's current
   // one (409): reload the study and ask again. Nothing is written.
   consentChanged: 'CONSENT_CHANGED',
+  // `POST /research/youtube/playlist-items` (the researcher's own YouTube key):
+  // the key is missing or refused, or the YouTube Data API is not enabled for
+  // it (400); the playlist does not exist, is private or cannot be listed
+  // (mixes, Watch later) (404); the key's daily quota is spent (429); YouTube
+  // did not answer in time or answered something unexpected (503).
+  youtubeKeyInvalid: 'YOUTUBE_KEY_INVALID',
+  playlistNotFound: 'PLAYLIST_NOT_FOUND',
+  youtubeQuotaExceeded: 'YOUTUBE_QUOTA_EXCEEDED',
+  youtubeUnavailable: 'YOUTUBE_UNAVAILABLE',
 } as const;
 
 /**

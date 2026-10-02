@@ -105,7 +105,7 @@ export const PAGE_CSS = `
 .builder-review__row strong { max-width: 62%; text-align: right; font-weight: 600; }
 .builder-file { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); }
 .builder-file strong { font-weight: 600; }
-.builder-file span { color: var(--text-2); font-size: 12px; line-height: 1.35; }
+.builder-file > span { color: var(--text-2); font-size: 12px; line-height: 1.35; }
 .builder-format { grid-column: 1 / -1; padding: 14px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .builder-format__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .builder-format__head strong { display: block; font-weight: 600; }
@@ -115,6 +115,18 @@ export const PAGE_CSS = `
 .builder-format th, .builder-format td { padding: 8px 10px; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
 .builder-format th { color: var(--text-2); font-weight: 500; }
 .builder-format code { overflow-wrap: anywhere; }
+.builder-video-sources { display: grid; gap: 14px; align-content: start; min-width: 0; margin-bottom: 16px; }
+.builder-file .help-tip { vertical-align: middle; }
+.builder-playlist-open { justify-self: start; }
+.builder-playlist-dialog { width: min(520px, 100%); max-height: calc(100vh - 36px); overflow-y: auto; }
+.builder-playlist-dialog .field { margin: 14px 0 0; }
+.builder-playlist-dialog .input[aria-invalid='true'] { border-color: var(--danger); }
+.builder-playlist-note { color: var(--text-2); font-size: 12px; line-height: 1.45; }
+.builder-playlist-note a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+.builder-playlist-status { display: flex; align-items: center; gap: 10px; margin-top: 14px; color: var(--text-2); font-size: 13px; line-height: 1.45; }
+.builder-playlist-problem { margin-top: 14px; line-height: 1.45; }
+.builder-playlist-summary { display: grid; gap: 4px; margin-top: 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); font-size: 13px; line-height: 1.45; }
+.builder-playlist-dialog .builder-playlist-summary p { color: var(--text); }
 .builder-import-status { display: block; margin-top: 6px; color: #15803d; font-size: 12px; line-height: 1.4; }
 .builder-import-status.error { color: var(--danger); }
 .builder-datasets { margin-top: 16px; }

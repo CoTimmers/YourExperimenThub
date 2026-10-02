@@ -21,7 +21,7 @@ const usePolling = process.env.VITE_USE_POLLING ? process.env.VITE_USE_POLLING =
 export default defineConfig({
   plugins: [react()],
   server: {
-    watch: usePolling ? { usePolling: true, interval: 300 } : undefined,
+    watch: usePolling ? { usePolling: true, interval: 1000, binaryInterval: 3000 } : undefined,
     proxy: {
       '/api': 'http://localhost:3001',
       '/media': 'http://localhost:3001',

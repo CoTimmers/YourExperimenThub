@@ -548,6 +548,29 @@ fieldset.field {
   flex-shrink: 0;
 }
 
+/* A phone has no room for the labelled button next to the logo and the avatar. */
+@media (max-width: 480px) {
+  .navbar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .navbar__create {
+    width: 36px;
+    padding: 0;
+  }
+
+  .navbar__create-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;

@@ -20,8 +20,9 @@ export function requireParticipantOrOwner(
 }
 
 /**
- * Creating or publishing a study, sending invitations, uploading a video and
- * building a Python environment need a confirmed email address
+ * Creating or publishing a study, sending invitations, uploading a video,
+ * building a Python environment and importing a YouTube playlist need a
+ * confirmed email address
  * (API-CONTRACT.md "Auth"): `403 EMAIL_NOT_VERIFIED` until the owner opened
  * the confirmation link, unless the operator turned the requirement off
  * (EMAIL_VERIFICATION_REQUIRED=false). Taking part in a study never needs one.

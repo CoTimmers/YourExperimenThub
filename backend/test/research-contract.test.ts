@@ -112,6 +112,7 @@ import {
   MAX_SYNTHETIC_PERSONA_RUN_COUNT,
 } from '../src/modules/research/synthetic-preconditions.js';
 import { YOUTUBE_VIDEO_ID_PATTERN } from '../src/modules/research/video-ids.js';
+import { PLAYLIST_IMPORT_LIMITS, PlaylistImportSchema } from '../src/modules/research/youtube-playlist.js';
 
 // The frontend mirrors the backend Zod limits in one dependency-free module.
 // This test reads the limits straight out of the schemas so any drift between
@@ -451,6 +452,12 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     });
     expect(contract.ENRICHMENT_LIMITS.batchLimit.max).toBe(MAX_ENRICHMENT_BATCH_SIZE);
     expect(contract.ENRICHMENT_LIMITS.youtubeApiKeyMaxLength).toBe(max(field(EnrichVideosSchema, 'youtubeApiKey')));
+    // YouTube playlist import: one study's worth of videos at most, the enrichment key bound.
+    expect(contract.PLAYLIST_IMPORT_LIMITS).toEqual(PLAYLIST_IMPORT_LIMITS);
+    expect(PLAYLIST_IMPORT_LIMITS.maxItems).toBe(MAX_ROWS);
+    expect(max(field(PlaylistImportSchema, 'playlist'))).toBe(PLAYLIST_IMPORT_LIMITS.playlistMaxLength);
+    expect(max(field(PlaylistImportSchema, 'youtubeApiKey'))).toBe(PLAYLIST_IMPORT_LIMITS.youtubeApiKeyMaxLength);
+    expect(PLAYLIST_IMPORT_LIMITS.youtubeApiKeyMaxLength).toBe(contract.ENRICHMENT_LIMITS.youtubeApiKeyMaxLength);
 
     expect(contract.MY_EXPERIMENTS_PAGE_LIMIT).toEqual({
       ...range(field(PageQuery, 'limit')),

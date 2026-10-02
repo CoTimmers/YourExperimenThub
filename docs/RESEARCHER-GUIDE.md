@@ -119,7 +119,8 @@ are told instead of overwriting it.
 
 Choose where the study's videos come from (details in [Videos: where they
 come from](#videos-where-they-come-from)): *Choose existing dataset* (a
-shared dataset), *Videos on this platform*, *Import video IDs*, or *Import
+shared dataset), *Videos on this platform*, *Import video IDs* (typed, from
+a CSV, or [from a YouTube playlist](#import-a-youtube-playlist)), or *Import
 users, videos, and feedback* (an interaction log). The dataset name is
 yours; it is stored with every video row.
 
@@ -187,7 +188,7 @@ keeps it private.
 
 | Source | How to add | Notes |
 |---|---|---|
-| YouTube | *Import video IDs*: one id (`dQw4w9WgXcQ`) or URL per line, optionally followed by `\| title`; or a CSV with a `video_id`/`url` column and an optional `title` column | Embedded in YouTube's privacy-enhanced mode; YouTube receives the viewer's IP address. A video removed or blocked in a country is reported by the player and skipped for that participant. |
+| YouTube | *Import video IDs*: one id (`dQw4w9WgXcQ`) or URL per line, optionally followed by `\| title`; a CSV with a `video_id`/`url` column and an optional `title` column; or a [YouTube playlist](#import-a-youtube-playlist) | Embedded in YouTube's privacy-enhanced mode; YouTube receives the viewer's IP address. A video removed or blocked in a country is reported by the player and skipped for that participant. |
 | Direct media | *Import video IDs*: an `https://…/video.mp4` or `.webm` URL per line | Played by the browser from that server; the server sees the viewer's IP address. Use a host that allows streaming (range requests). |
 | This platform | *Videos on this platform*: pick public videos, or your own public or unlisted uploads | Uploads must be enabled by the operator. A video its owner deletes or makes private disappears from the study (its row stays, not playable). |
 | A shared dataset | *Choose existing dataset* | Copies the dataset's videos, participants and interactions into your study as **imports** (they shape the algorithms' history; they never count as your participants' data). |
@@ -216,6 +217,47 @@ duration matters: it caps watch-time requirements for short videos.
 
 Video warm-up and training lists also accept YouTube ids, YouTube URLs and
 direct URLs; a video only named there is added to the study.
+
+### Import a YouTube playlist
+
+With *Import video IDs*, **Import playlist…** adds the videos of a YouTube
+playlist to the end of the video list, in playlist order:
+
+1. Paste the playlist's link (`https://www.youtube.com/playlist?list=PL…`, or
+   a video link that contains `&list=…`) or its id. The playlist must be
+   public or unlisted. YouTube mixes (`list=RD…`) and your own *Watch later*
+   and *Liked videos* lists cannot be read with an API key: save their videos
+   to a playlist of your own first.
+2. Enter your own YouTube Data API key (see below). It is sent with that
+   import only and never stored, as for **Enrich videos**; it stays in the
+   dialog while it is open, so you can import several playlists in a row.
+
+Private and deleted videos, repeats and videos already in your list are left
+out, and the result says how many and why. Titles are added as labels
+(`id | title`); the list stays editable, and nothing is stored until you save
+the study. One import reads at most 25 000 videos (a study's limit) and
+stops after about 25 seconds; a longer playlist is cut there, and you are
+told.
+
+**Getting a YouTube Data API key** (free; no billing account needed):
+
+1. Sign in to the [Google Cloud console](https://console.cloud.google.com/)
+   and create a project (or choose one).
+2. In *APIs & Services → Library*, find **YouTube Data API v3** and choose
+   **Enable**.
+3. In *APIs & Services → Credentials*, choose **Create credentials → API
+   key** and copy the key (it starts with `AIza`).
+4. Recommended: edit the key and, under *API restrictions*, restrict it to
+   the YouTube Data API v3. Leave *Application restrictions* at *None*: the
+   platform's server reads the playlist, not your browser, so a website
+   restriction blocks the import.
+
+**Quota.** A key has 10 000 units per day by default (reset at midnight
+Pacific time). An import costs 1 unit per page of 50 playlist entries, plus 1
+for the playlist's title: 11 units for a 500-video playlist. Once the quota
+is spent the import answers *quota exceeded* (`YOUTUBE_QUOTA_EXCEEDED`): try
+again the next day or use another key. **Enrich videos** spends the same
+quota.
 
 ## Arms and algorithms
 
@@ -602,6 +644,7 @@ humans — to pilot a design or generate simulated data.
 | Environments | 3 per researcher, 500 MB each (operator setting; the dashboard shows the server's), 1 GB in total; 7 200 CPU-seconds per day |
 | Video uploads (when enabled) | 500 MB per file, 2 GB per account, 10 uploads per hour (operator settings) |
 | Participants' rankings | one at a time and at most 30 per minute per participant |
+| YouTube playlist import | 25 000 videos and about 25 seconds per import, 10 imports per minute; your key's YouTube quota |
 
 The operator may set other values for the configurable ones.
 
@@ -630,6 +673,12 @@ lists reported videos; replace them in a new study if many are affected.
 
 **"No more videos can be played".** The participant skipped too many
 videos to reach the target. Their data is kept; check `skippedVideoCount`.
+
+**A playlist import fails.** *YouTube rejected this API key* or *not
+enabled*: copy the whole key and enable the YouTube Data API v3 for its
+project ([how](#import-a-youtube-playlist)). *Not found, or private*: make
+the playlist public or unlisted (mixes and Watch later cannot be read).
+*Quota*: the key's daily quota is spent.
 
 **Invitations show "Email not configured — share the link".** The server
 sends no email: copy each link from the send result and send it yourself.

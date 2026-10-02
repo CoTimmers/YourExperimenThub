@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react'
 import type { ChangeEvent, Dispatch, SetStateAction } from 'react'
 import type { SharedResearchDatasetSummary } from '../../api/types.ts'
 import { downloadText } from '../../lib/download.ts'
@@ -14,6 +15,7 @@ import { DATASET_OPTIONS } from './options.ts'
 import PlatformVideoPicker from './PlatformVideoPicker.tsx'
 import TruncatedListNotice from '../../components/TruncatedListNotice.tsx'
 import HelpTip from '../../components/HelpTip.tsx'
+import YouTubePlaylistDialog from './YouTubePlaylistDialog.tsx'
 
 interface DataStepProps {
   datasetMode: DatasetMode
@@ -89,6 +91,8 @@ export default function DataStep({
   uploadsEnabled,
 }: DataStepProps) {
   const options = DATASET_OPTIONS.filter((option) => option.value !== 'platform' || platformAvailable || datasetMode === 'platform')
+  const [playlistDialogOpen, setPlaylistDialogOpen] = useState(false)
+  const closePlaylistDialog = useCallback(() => setPlaylistDialogOpen(false), [])
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 2 of 6</div>
@@ -172,15 +176,28 @@ export default function DataStep({
             </label>
             <textarea id="video-ids" className="input" value={videoIds} maxLength={EXPERIMENT_LIMITS.videoIdsMaxLength} onChange={(e) => setVideoIds(e.currentTarget.value)} placeholder="dQw4w9WgXcQ | Optional title" />
           </div>
-          <label className="builder-file" htmlFor="video-csv">
-            <strong>{datasetMode === 'interactions' ? 'Add video details from CSV' : 'Load video CSV'}</strong>
-            <span>
-              Accepted columns: video_id, youtube_id, url or id. Optional column: title.
-              {datasetMode === 'interactions' ? ' Video IDs are otherwise read from the feedback rows.' : ''}
-            </span>
-            <input id="video-csv" className="input" type="file" accept=".csv,text/csv" onChange={(e) => void loadVideoCsv(e)} />
-            {csvImportMessage && <span>{csvImportMessage}</span>}
-          </label>
+          <div className="builder-video-sources">
+            <label className="builder-file" htmlFor="video-csv">
+              <strong>{datasetMode === 'interactions' ? 'Add video details from CSV' : 'Load video CSV'}</strong>
+              <span>
+                Accepted columns: video_id, youtube_id, url or id. Optional column: title.
+                {datasetMode === 'interactions' ? ' Video IDs are otherwise read from the feedback rows.' : ''}
+              </span>
+              <input id="video-csv" className="input" type="file" accept=".csv,text/csv" onChange={(e) => void loadVideoCsv(e)} />
+              {csvImportMessage && <span>{csvImportMessage}</span>}
+            </label>
+            {datasetMode === 'videoIds' && (
+              <div className="builder-file">
+                <strong>Import a YouTube playlist<HelpTip topic="youtubePlaylist" /></strong>
+                <span>
+                  Adds the playlist&apos;s videos to the end of the list, with your own YouTube Data API key.
+                </span>
+                <button type="button" className="btn builder-playlist-open" onClick={() => setPlaylistDialogOpen(true)}>
+                  Import playlist…
+                </button>
+              </div>
+            )}
+          </div>
           {datasetMode === 'interactions' && (
             <>
               <div className="builder-format">
@@ -282,6 +299,9 @@ export default function DataStep({
         </div>
       )}
       </fieldset>
+      {playlistDialogOpen && datasetMode === 'videoIds' && !structureLocked && (
+        <YouTubePlaylistDialog videoIds={videoIds} setVideoIds={setVideoIds} onClose={closePlaylistDialog} />
+      )}
       <div className="field">
         <label htmlFor="metadata">Additional video metadata</label>
         <textarea id="metadata" className="input" disabled={structureLocked} value={metadata} maxLength={EXPERIMENT_LIMITS.importedMetadataMaxLength} onChange={(e) => setMetadata(e.currentTarget.value)} placeholder="JSON, CSV columns, tags, creator labels, duration, topic, language" />

@@ -5,7 +5,8 @@ import { AUTH_ERROR_CODES } from './accountLinks.ts'
 /*
  * Researcher actions the server gates on a confirmed email address — creating
  * or publishing a study, sending invitations, publishing an algorithm,
- * uploading a video, building a Python environment: `403 EMAIL_NOT_VERIFIED`
+ * uploading a video, building a Python environment, importing a YouTube
+ * playlist: `403 EMAIL_NOT_VERIFIED`
  * (backend lib/authz.ts `requireConfirmedEmail`). Pages ask this gate before
  * such an action (no request is sent when the account is known to be
  * unconfirmed) and hand it the server's answer when it was that 403 anyway;

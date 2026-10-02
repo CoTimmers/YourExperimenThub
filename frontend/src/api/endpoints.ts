@@ -514,6 +514,26 @@ export interface ResearchVideoEnrichmentPayload {
   videos: ExperimentVideoRow[]
 }
 
+/** One video of an imported YouTube playlist: its bare YouTube id, its title and its 0-based playlist position. */
+export interface YouTubePlaylistItem {
+  videoId: string
+  title: string
+  position: number
+}
+
+/** `POST /research/youtube/playlist-items`: the playlist's playable videos, in playlist order. */
+export interface YouTubePlaylistImport {
+  playlistId: string
+  title?: string
+  items: YouTubePlaylistItem[]
+  /** Entries left out: private or deleted videos, and repeats of a video already listed. */
+  skipped: { private: number; deleted: number; duplicate: number }
+  /** The playlist has more videos than one import returns (the study limit, or the import's time limit). */
+  truncated: boolean
+  /** Entries in the playlist as YouTube counts them. */
+  total: number
+}
+
 export interface ResearchSyntheticActivityCall {
   callId: string
   participantId: string
@@ -1149,6 +1169,23 @@ export function enrichResearchExperimentVideos(
   payload: { force?: boolean; limit?: number; youtubeApiKey?: string } = {},
 ): Promise<ResearchVideoEnrichmentPayload> {
   return api.post<ResearchVideoEnrichmentPayload>(apiPath`/research/experiments/${id}/videos/enrich`, payload)
+}
+
+/**
+ * Reads a YouTube playlist with the researcher's own YouTube Data API key
+ * (sent with this request only; the server never stores it). Errors:
+ * `400 YOUTUBE_KEY_INVALID`, `404 PLAYLIST_NOT_FOUND`, `429 YOUTUBE_QUOTA_EXCEEDED`,
+ * `503 YOUTUBE_UNAVAILABLE`, `403 EMAIL_NOT_VERIFIED`, `400 VALIDATION` (the link).
+ */
+export function importYouTubePlaylist(
+  input: { playlist: string; youtubeApiKey: string },
+  options?: RequestOptions,
+): Promise<YouTubePlaylistImport> {
+  return api.post<YouTubePlaylistImport>(
+    '/research/youtube/playlist-items',
+    { playlist: input.playlist.trim(), youtubeApiKey: input.youtubeApiKey.trim() },
+    options,
+  )
 }
 
 /** `PATCH /research/experiments/:id` (strict body) → the updated draft summary (no raw import fields). */

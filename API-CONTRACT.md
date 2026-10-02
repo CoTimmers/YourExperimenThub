@@ -161,9 +161,10 @@ job deletes expired rows.
 - **What needs a confirmed address**: for researchers (and anyone uploading),
   creating a study (`PUT …/database` of a new id, including a copy of a shared
   dataset), publishing one (`PATCH` to `published`), sending invitations,
-  uploading a video, building or rebuilding a Python environment and
+  uploading a video, building or rebuilding a Python environment,
   publishing an algorithm to the catalog (`POST
-  /research/published-algorithms`) answer `403 EMAIL_NOT_VERIFIED` until
+  /research/published-algorithms`) and importing a YouTube playlist (`POST
+  /research/youtube/playlist-items`) answer `403 EMAIL_NOT_VERIFIED` until
   then. Editing, archiving, exporting and
   deleting never need it. **Participants are never blocked**: joining and
   taking part in a study never need a confirmed address (recruitment links
@@ -472,6 +473,7 @@ owner routes (existence is not revealed).
 | PATCH | /research/experiments/:id | owner | `{ status?, shareData?, shareAlgorithm? }` (any other field → `400`) → `{ experiment: draftSummary }` (bumps `syncVersion`; raw import fields left out like `mine`). Publishing a study that is not published needs a confirmed email address (`403 EMAIL_NOT_VERIFIED`). The only way to change the sharing flags (a save keeps them): `shareData` requires the resulting status to be `published` (`400` otherwise); `shareAlgorithm` also sets `shared` on the built-in and researcher arm rows. **Publishing applies the draft's sharing choice**: a PATCH that makes a non-published study `published` without `shareData` sets `shareData` to the stored `shareDataOnPublish` (saved with the draft) in the same update, whichever client publishes; an explicit `shareData` wins. An explicit `shareData` on a study that stays published also becomes its `shareDataOnPublish` (the researcher's current choice); leaving `published` (unpublish, archive — which must withdraw a shared dataset with `shareData: false`) keeps the choice for the next publication. These rules and `shareData ⇒ published` are checked on the locked row, so concurrent PATCHes (archive + share) cannot both pass |
 | DELETE | /research/experiments/:id | owner | `204` |
 | POST | /research/experiments/:id/videos/enrich | owner | `{ force? = false, limit? 1–25 (25), youtubeApiKey? }` (any other field → `400`) → `{ summary: { scanned, enriched, partial, skipped, failed, remaining }, videos: [videoRow] }` where `videos` are the full rows (≤ 200) this call enriched plus rows another claimant finished while it waited. One bounded batch per request; `force: true` first re-marks every video for enrichment. When another claimant (the batch started by a save, the worker, another replica) holds the videos, the call waits for it (≤ 20 s) and `remaining` counts every video not enriched yet, including those in flight. Clients loop with `force: false` until `remaining === 0` or a batch makes no progress. Without the researcher's `youtubeApiKey` only public oEmbed fields are resolved |
+| POST | /research/youtube/playlist-items | researcher | `{ playlist, youtubeApiKey }` (strict: any other field → `400 VALIDATION`) → `{ playlistId, title?, items: [{ videoId, title, position }], skipped: { private, deleted, duplicate }, truncated, total }` — see [Importing a YouTube playlist](#importing-a-youtube-playlist). Needs a confirmed email address (`403 EMAIL_NOT_VERIFIED`), like creating a study. Nothing is stored |
 
 Experiment `status` is `draft | published | archived`. It is set when the
 experiment is created (`PUT …/database` of a new id, `draft` or `published`)
@@ -493,6 +495,52 @@ are not applied to that arm (the project controls the whole pipeline).
 Publishing requires a `ready` environment (or the base). Participant and public
 payloads always carry `customProjectFiles: {}` and
 `customProjectEnvironmentId: ""`.
+
+#### Importing a YouTube playlist
+
+`POST /research/youtube/playlist-items` reads a YouTube playlist for the
+builder, which appends the videos to the study's video list (`videoIds`; a
+save stores them as usual). It reads with the researcher's own YouTube Data
+API key, sent with this request only: the server never stores it, and the
+logs redact it (`youtubeApiKey` bodies and `key=` query parameters).
+
+- `playlist` (trimmed, 1–2 000 characters): a bare playlist id
+  (`[A-Za-z0-9_-]{10,100}`) or a link on youtube.com, m.youtube.com,
+  music.youtube.com, youtu.be or youtube-nocookie.com with a `list`
+  parameter (`/playlist?list=`, `/watch?v=…&list=`, `youtu.be/…?list=`; the
+  scheme may be left out). Anything else, a link without `list`, and the
+  account-only lists `WL`, `LL`, `HL`, `LM` are `400 VALIDATION` with a
+  message saying what to paste. Mixes (`RD…`) are passed to YouTube, which
+  cannot list most of them (`404 PLAYLIST_NOT_FOUND` explaining mixes).
+- `youtubeApiKey` (trimmed, ≤ 300 characters): missing, empty or not a
+  single word of `[A-Za-z0-9_-]` → `400 YOUTUBE_KEY_INVALID` without calling
+  YouTube.
+- The playlist is read with `playlistItems.list`
+  (`part=snippet,contentDetails,status`, 50 entries per page, 1 quota unit
+  each, following `nextPageToken`) plus one `playlists.list` call for `title`
+  (left out when YouTube does not give one). `items` are the playable
+  entries in playlist order: `videoId` is the bare YouTube id ([Video
+  ids](#video-ids)), `title` YouTube's title (≤ 1 000 characters, may be
+  empty), `position` the 0-based position in the playlist. Entries whose
+  `status.privacyStatus` is `private` (or titled "Private video") count as
+  `skipped.private`; `privacyStatusUnspecified`, "Deleted video" or no
+  usable id as `skipped.deleted`; a video already returned as
+  `skipped.duplicate`. `total` is YouTube's entry count for the playlist
+  (private and deleted entries included).
+- Bounds: at most 25 000 videos (the video table's row limit), 500 pages, 8 s
+  per YouTube request and about 25 s per import. `truncated: true` when the
+  import stopped before the end of the playlist (limit, page cap or
+  deadline; what was read is returned). The deadline passing before the
+  first page is a `503`.
+- Errors (YouTube's own messages are not passed on; ours say what to do):
+  key refused, expired, restricted to other callers, or the YouTube Data
+  API not enabled for its project → `400 YOUTUBE_KEY_INVALID`; playlist
+  missing, private or not listable (mixes, Watch later) →
+  `404 PLAYLIST_NOT_FOUND`; the key's daily quota spent →
+  `429 YOUTUBE_QUOTA_EXCEEDED` (no `retry-after`: quotas reset daily);
+  YouTube unreachable, too slow, failing or answering unexpectedly →
+  `503 YOUTUBE_UNAVAILABLE`.
+- Rate limit 10/min per user (and the research authoring bound at nginx).
 
 #### Participant events
 
@@ -1328,7 +1376,7 @@ client stops reading Python responses after 2 MiB.
     experiment one ranking in flight and 30/min · interactions 120/min ·
     questionnaire 10/min · assignment 30/min · PUT database 30/min · PATCH 60/min ·
     clear synthetic results 60/min · DELETE 30/min · enrich 30/min · tables and ranking summary 120/min · export 20/min · shared
-    dataset summary/tables 60/min, export 10/min · invitations send 5/hour
+    dataset summary/tables 60/min, export 10/min · YouTube playlist import 10/min · invitations send 5/hour
     (plus `RESEARCH_MAX_INVITATION_EMAILS_PER_DAY` emails per researcher and
     UTC day) · invitation accept 10/min · synthetic start 3/hour
   - `429 RATE_LIMITED` + `retry-after`.
@@ -1353,5 +1401,7 @@ client stops reading Python responses after 2 MiB.
   `413 PAYLOAD_TOO_LARGE` / `QUOTA_EXCEEDED` · rate `429 RATE_LIMITED` · search
   `400 SEARCH_TERMS_TOO_SHORT`, `503 SEARCH_TIMEOUT` · study save `503 SAVE_BUSY` ·
   study join `503 STUDY_BUSY` ·
+  YouTube playlist import `400 YOUTUBE_KEY_INVALID`, `404 PLAYLIST_NOT_FOUND`,
+  `429 YOUTUBE_QUOTA_EXCEEDED`, `503 YOUTUBE_UNAVAILABLE` ·
   media store `507 STORAGE_FULL` · executor `503 EXECUTOR_BUSY` /
   `RUNTIME_UNVERIFIED` / `EXECUTOR_UNAVAILABLE`, `507 ENV_STORAGE_FULL`.

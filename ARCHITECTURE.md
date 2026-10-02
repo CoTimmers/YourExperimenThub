@@ -374,9 +374,10 @@ production behaviour.
   agent (≤ 24 h). The account-deletion audit line carries a random id, the
   account type, the choice and counts only.
 - Third-party keys belong to the researcher: the platform has no OpenRouter or
-  YouTube Data API key. A researcher's key is sent with the synthetic run or
-  enrichment request that uses it, kept in memory for that work only, and never
-  stored or logged; keyless enrichment falls back to public oEmbed fields.
+  YouTube Data API key. A researcher's key is sent with the synthetic run,
+  enrichment or playlist import request that uses it, kept in memory for that
+  work only, and never stored or logged; keyless enrichment falls back to
+  public oEmbed fields.
   Email delivery (Resend: invitations, password reset, email confirmation) is
   the only operator-provided integration.
 - React escaping + no `dangerouslySetInnerHTML`; embedded players are built

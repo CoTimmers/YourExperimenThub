@@ -27,6 +27,8 @@ export const databaseSyncLimit = rateLimited(30, '1 minute');
 export const experimentPatchLimit = rateLimited(60, '1 minute');
 export const experimentDeleteLimit = rateLimited(30, '1 minute');
 export const enrichmentLimit = rateLimited(30, '1 minute');
+// Each playlist import makes up to 500 YouTube requests on the researcher's key.
+export const playlistImportLimit = rateLimited(10, '1 minute');
 export const participantAssignmentLimit = rateLimited(30, '1 minute');
 // Participants emit several events per watched video; keep headroom above the
 // generic mutation budget without allowing floods.

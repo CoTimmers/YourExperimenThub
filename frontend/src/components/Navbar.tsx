@@ -146,8 +146,12 @@ export default function Navbar() {
 
       <div className="navbar__actions">
         {!videoSurface && isResearcher ? (
-          <Link to="/researcher/experiments/new" className="btn btn-primary">
-            Create experiment
+          <Link to="/researcher/experiments/new" className="btn btn-primary navbar__create">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" strokeLinecap="round" />
+            </svg>
+            {/* Visually hidden on a phone (the icon remains); always the link's accessible name. */}
+            <span className="navbar__create-label">Create experiment</span>
           </Link>
         ) : null}
 

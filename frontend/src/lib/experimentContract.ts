@@ -478,6 +478,17 @@ export const ENRICHMENT_LIMITS = {
   youtubeApiKeyMaxLength: 300,
 } as const
 
+/**
+ * `POST /research/youtube/playlist-items`: a YouTube playlist read with the
+ * researcher's own YouTube Data API key (sent with that request only, never
+ * stored). At most one study's worth of videos (`maxItems`) comes back.
+ */
+export const PLAYLIST_IMPORT_LIMITS = {
+  maxItems: 25_000,
+  playlistMaxLength: 2_000,
+  youtubeApiKeyMaxLength: 300,
+} as const
+
 /** `GET /research/experiments/mine?limit&cursor` (contract C2). */
 export const MY_EXPERIMENTS_PAGE_LIMIT = { min: 1, max: 50, default: 50 } as const
 
@@ -545,6 +556,14 @@ export const RESEARCH_ERROR_CODES = {
   consentRequired: 'CONSENT_REQUIRED',
   /** 409 on `POST …/assignment`: the consent text changed since the page loaded; reload the study and ask again. */
   consentChanged: 'CONSENT_CHANGED',
+  /** 400 on `POST /research/youtube/playlist-items`: the YouTube key is missing, refused, restricted, or the YouTube Data API is not enabled for it. */
+  youtubeKeyInvalid: 'YOUTUBE_KEY_INVALID',
+  /** 404 on `POST /research/youtube/playlist-items`: no such playlist, a private one, or one the API cannot list (mixes, Watch later). */
+  playlistNotFound: 'PLAYLIST_NOT_FOUND',
+  /** 429 on `POST /research/youtube/playlist-items`: the key's daily YouTube quota is spent. */
+  youtubeQuotaExceeded: 'YOUTUBE_QUOTA_EXCEEDED',
+  /** 503 on `POST /research/youtube/playlist-items`: YouTube did not answer in time or answered unexpectedly. */
+  youtubeUnavailable: 'YOUTUBE_UNAVAILABLE',
 } as const
 
 /**
