@@ -70,8 +70,9 @@ names+=("recommender")
 #   docker network create --internal yeh_build
 #   docker run -d --name egress-proxy --label yeh.role=egress-proxy --network yeh_build --restart unless-stopped \
 #     $(docker build -q infra/egress-proxy) && docker network connect bridge egress-proxy
-# The backend picks the executor up through EXECUTOR_URL/EXECUTOR_TOKEN in
-# backend/.env (defaults: http://127.0.0.1:7020 and the token below).
+# The backend reaches it through EXECUTOR_URL/EXECUTOR_TOKEN: this script
+# passes the local executor's address and token to the backend unless the
+# shell or backend/.env sets a non-empty EXECUTOR_URL.
 executor_enabled=false
 if [[ "${DEV_EXECUTOR:-0}" == "1" ]]; then
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
@@ -107,6 +108,13 @@ fi
 backend_env=(NODE_ENV="${NODE_ENV:-development}")
 if [[ -z "${VIDEO_UPLOADS_ENABLED:-}" ]] && ! grep -qE '^[[:space:]]*VIDEO_UPLOADS_ENABLED[[:space:]]*=' "$repo_root/backend/.env"; then
   backend_env+=(VIDEO_UPLOADS_ENABLED=true)
+fi
+if [[ "$executor_enabled" == true && -z "${EXECUTOR_URL:-}" ]] \
+  && ! grep -qE '^[[:space:]]*EXECUTOR_URL[[:space:]]*=[[:space:]]*[^[:space:]#]' "$repo_root/backend/.env"; then
+  backend_env+=(
+    EXECUTOR_URL="http://127.0.0.1:${EXECUTOR_PORT:-7020}"
+    EXECUTOR_TOKEN="${EXECUTOR_TOKEN:-dev-executor-token-dev-executor-token-0000}"
+  )
 fi
 (
   cd "$repo_root/backend"
