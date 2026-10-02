@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { EXPERIMENT_LIMITS, PARTICIPANT_LANGUAGES, isParticipantLanguage, type ParticipantLanguage } from '../../lib/experimentContract.ts'
 import type { ExperimentPurpose, VideoFormat } from '../../lib/experiments.ts'
 import { FORMAT_OPTIONS, PURPOSE_OPTIONS } from './options.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 /** Endonyms of the participant interface languages (contract C20). */
 const LANGUAGE_LABELS: Record<ParticipantLanguage, string> = {
@@ -61,7 +62,7 @@ export default function StudyStep({
           <input id="experiment-code" className="input" value={code} readOnly />
         </div>
       </div>
-      <div className="builder-section__label" style={{ marginTop: 16 }}>Study purpose</div>
+      <div className="builder-section__label" style={{ marginTop: 16 }}>Study purpose<HelpTip topic="studyPurpose" /></div>
       <fieldset className="builder-lock builder-options" disabled={structureLocked}>
         {PURPOSE_OPTIONS.map((option) => (
           <label className="builder-option" key={option.value}>
@@ -96,7 +97,10 @@ export default function StudyStep({
         ))}
       </div>
       <div className="field" style={{ marginTop: 16 }}>
-        <label htmlFor="participant-language">Participant interface language</label>
+        <div className="field__label">
+          <label htmlFor="participant-language">Participant interface language</label>
+          <HelpTip topic="participantLanguage" />
+        </div>
         <select
           id="participant-language"
           className="input"
@@ -126,7 +130,10 @@ export default function StudyStep({
         />
       </div>
       <div className="field" style={{ marginTop: 16 }}>
-        <label htmlFor="consent-text">Informed consent (optional)</label>
+        <div className="field__label">
+          <label htmlFor="consent-text">Informed consent (optional)</label>
+          <HelpTip topic="consent" />
+        </div>
         <textarea
           id="consent-text"
           className="input"

@@ -15,11 +15,16 @@ function focusableElements(container: HTMLElement): HTMLElement[] {
     .filter((element) => !element.hasAttribute('aria-hidden') && element.offsetParent !== null)
 }
 
+/** The open dialogs, innermost last: only the innermost one handles Tab and Escape. */
+const openDialogs: HTMLElement[] = []
+
 /**
  * Accessible modal behaviour for an already-rendered dialog element: moves
  * focus inside on open (to `[data-autofocus]` or the first focusable control),
  * keeps Tab/Shift+Tab inside, closes on Escape, and restores focus to the
- * previously focused element on close.
+ * previously focused element on close. A dialog opened over another one (the
+ * email-confirmation dialog over a dashboard dialog) takes the keyboard until
+ * it closes.
  */
 export function useModalFocus(
   dialogRef: RefObject<HTMLElement | null>,
@@ -34,8 +39,10 @@ export function useModalFocus(
     const initial = dialog.querySelector<HTMLElement>('[data-autofocus]') ?? focusableElements(dialog)[0] ?? dialog
     if (initial === dialog && !dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1')
     window.requestAnimationFrame(() => initial.focus())
+    openDialogs.push(dialog)
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (openDialogs[openDialogs.length - 1] !== dialog) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onClose()
@@ -62,6 +69,8 @@ export function useModalFocus(
     document.addEventListener('keydown', onKeyDown)
     return () => {
       document.removeEventListener('keydown', onKeyDown)
+      const index = openDialogs.lastIndexOf(dialog)
+      if (index >= 0) openDialogs.splice(index, 1)
       previouslyFocused?.focus()
     }
   }, [dialogRef, onClose, open])

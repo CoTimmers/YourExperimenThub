@@ -20,6 +20,7 @@ import {
 } from '../../lib/environments.ts'
 import { DEFAULT_ENVIRONMENT_BASE_ID, RESEARCH_ERROR_CODES, type EnvironmentStatus } from '../../lib/experimentContract.ts'
 import type { ExperimentDraft } from '../../lib/experiments.ts'
+import { useEmailVerificationGate } from '../../lib/emailVerificationGate.ts'
 import { usePolling } from '../../lib/polling.ts'
 import { PYTHON_PROJECTS_UNAVAILABLE_MESSAGE, type ResearchCapabilities } from '../../lib/researchCapabilities.ts'
 import EnvironmentCreateDialog from './EnvironmentCreateDialog.tsx'
@@ -94,6 +95,7 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
   const [busyId, setBusyId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const emailGate = useEmailVerificationGate()
 
   // The list, then polled while a build runs (sequential, paused in a hidden
   // tab, backing off after failures); any action bumps `refreshTick`.
@@ -153,6 +155,8 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
 
   async function rebuild(environment: ResearchEnvironment) {
     if (busyId) return
+    const retry = () => void rebuild(environment)
+    if (!emailGate.ensureVerified({ actionLabel: 'Rebuild', retry })) return
     setBusyId(environment.id)
     setActionError(null)
     setNotice(null)
@@ -162,6 +166,7 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
       setNotice(`Rebuilding “${environment.name}”.`)
       setRefreshTick((value) => value + 1)
     } catch (reason) {
+      if (emailGate.handleError(reason, { actionLabel: 'Rebuild', retry })) return
       setActionError(`“${environment.name}” could not be rebuilt: ${sandboxRequestErrorMessage(reason, 'the request failed.')}`)
     } finally {
       setBusyId(null)
@@ -223,7 +228,9 @@ export default function EnvironmentsSection({ capabilities, experiments }: Envir
           className="btn btn-primary"
           disabled={createDisabledReason !== null}
           title={createDisabledReason ?? undefined}
-          onClick={() => setCreateOpen(true)}
+          onClick={() => {
+            if (emailGate.ensureVerified({ actionLabel: 'New environment', retry: () => setCreateOpen(true) })) setCreateOpen(true)
+          }}
         >
           New environment
         </button>

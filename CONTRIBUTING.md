@@ -175,7 +175,10 @@ bundled into the web app at build time (`frontend/src/pages/GuidePage.tsx`;
 the frontend image gets `docs/` as the named build context `docs`); links
 between them and to their anchors are tested (`frontend/src/lib/markdown.test.tsx`).
 The renderer (`frontend/src/lib/markdown.tsx`) covers the Markdown subset the
-documents use and never renders raw HTML.
+documents use and never renders raw HTML. The builder's "?" help tips take
+their text and guide anchors from one registry (`frontend/src/lib/builderHelp.ts`);
+a test fails when an anchor is no longer a heading of the guide, so rename a
+heading together with the entries that link to it.
 
 Terms of Use: the texts are in `frontend/src/lib/i18n/terms/` (four
 languages, same structure, tested). A change in substance bumps

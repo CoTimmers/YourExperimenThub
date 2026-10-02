@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ApiError } from '../api/client.ts'
 import { sendEmailVerification } from '../api/endpoints.ts'
 import { useAuth } from '../context/useAuth.ts'
@@ -10,21 +10,15 @@ type SendState = 'idle' | 'sending' | 'sent' | 'tooMany' | 'failed'
  * A researcher whose email address is not confirmed yet, on a server that
  * requires it: what is blocked (the API answers `403 EMAIL_NOT_VERIFIED`)
  * and a button for a new link. Researcher workspace text, in English. The
- * account is reloaded when the window regains focus, so confirming in another
- * tab or on the phone makes the banner go away.
+ * account is reloaded when the window regains focus or visibility
+ * (EmailVerificationProvider), so confirming in another tab or on the phone
+ * makes the banner go away.
  */
 export default function EmailVerificationBanner() {
   const { user, refreshUser } = useAuth()
   const { capabilities } = usePlatformCapabilities()
   const [sendState, setSendState] = useState<SendState>('idle')
   const pending = Boolean(user && user.accountType === 'researcher' && !user.emailVerified && capabilities?.emailVerificationRequired)
-
-  useEffect(() => {
-    if (!pending) return
-    const onFocus = () => void refreshUser()
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [pending, refreshUser])
 
   if (!pending || !user || !capabilities) return null
 

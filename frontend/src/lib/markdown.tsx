@@ -1,6 +1,7 @@
 import { Fragment } from 'react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { CodeBlock, HeadingAnchor } from '../components/MarkdownBlocks.tsx'
 
 /*
  * A small Markdown renderer for the documentation the app shows (`/guide`,
@@ -15,11 +16,21 @@ import { Link } from 'react-router-dom'
  * and the documents' links to each other (`CODEBOOK.md#users`, mapped by
  * `options.documentLinks`). Any other target — `javascript:`, `data:`,
  * protocol-relative or repository-relative paths — renders as plain text.
+ *
+ * Reading aids: every heading below the title has an anchor link that also
+ * copies the section's address, and every code block a copy button.
+ * `markdownOutline` lists the h2/h3 headings with the same anchors (a table
+ * of contents).
  */
 
 export interface MarkdownOptions {
   /** Relative document links (`CODEBOOK.md`) and the app paths they open (`/guide/codebook`). */
   documentLinks?: Readonly<Record<string, string>>
+  /**
+   * Leave out the document's own contents list — a `**Contents**` paragraph
+   * and the list right after it — where the page shows a table of contents.
+   */
+  omitContentsList?: boolean
 }
 
 type Inline = ReactNode
@@ -299,27 +310,32 @@ function renderInline(text: string, options: MarkdownOptions, keyPrefix: string)
 
 /* ---------- blocks ---------- */
 
+/** The heading ids of a document, in document order: GitHub's anchors, `-1`, `-2`… for repeated titles. */
+function headingIdFor(text: string, slugs: Map<string, number>): string {
+  const base = headingSlug(text) || 'section'
+  const seen = slugs.get(base) ?? 0
+  slugs.set(base, seen + 1)
+  return seen === 0 ? base : `${base}-${seen}`
+}
+
 function renderBlocks(blocks: Block[], options: MarkdownOptions, slugs: Map<string, number>, keyPrefix: string): ReactNode[] {
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-${index}`
     switch (block.kind) {
       case 'heading': {
-        const base = headingSlug(block.text) || 'section'
-        const seen = slugs.get(base) ?? 0
-        slugs.set(base, seen + 1)
-        const id = seen === 0 ? base : `${base}-${seen}`
+        const id = headingIdFor(block.text, slugs)
         const Tag = `h${block.level}` as 'h1'
         return (
           <Tag key={key} id={id}>
             {renderInline(block.text, options, key)}
-            {block.level > 1 && <a className="markdown__anchor" href={`#${id}`} aria-label="Link to this section">#</a>}
+            {block.level > 1 && <HeadingAnchor id={id} title={plainText(block.text)} />}
           </Tag>
         )
       }
       case 'paragraph':
         return <p key={key}>{renderInline(block.text, options, key)}</p>
       case 'code':
-        return <pre key={key}><code data-language={block.language || undefined}>{block.text}</code></pre>
+        return <CodeBlock key={key} text={block.text} language={block.language} />
       case 'quote':
         return <blockquote key={key}>{renderBlocks(block.blocks, options, slugs, key)}</blockquote>
       case 'rule':
@@ -342,7 +358,7 @@ function renderBlocks(blocks: Block[], options: MarkdownOptions, slugs: Map<stri
               <thead>
                 <tr>
                   {block.header.map((cell, cellIndex) => (
-                    <th key={cellIndex} style={block.align[cellIndex] ? { textAlign: block.align[cellIndex]! } : undefined}>
+                    <th key={cellIndex} scope="col" style={block.align[cellIndex] ? { textAlign: block.align[cellIndex]! } : undefined}>
                       {renderInline(cell, options, `${key}-h${cellIndex}`)}
                     </th>
                   ))}
@@ -366,22 +382,59 @@ function renderBlocks(blocks: Block[], options: MarkdownOptions, slugs: Map<stri
   })
 }
 
-/** The document as React elements. */
-export function renderMarkdown(source: string, options: MarkdownOptions = {}): ReactNode[] {
-  return renderBlocks(parseMarkdown(source), options, new Map(), 'md')
+/** The document's blocks without its own contents list (a `**Contents**` paragraph and the list after it). */
+function withoutContentsList(blocks: Block[]): Block[] {
+  const at = blocks.findIndex((block, index) =>
+    block.kind === 'paragraph' && /^\*\*Contents\*\*:?$/.test(block.text.trim()) && blocks[index + 1]?.kind === 'list')
+  return at < 0 ? blocks : [...blocks.slice(0, at), ...blocks.slice(at + 2)]
 }
 
-/** The level-2 headings of a document (a table of contents), with their anchors. */
-export function markdownSections(source: string): Array<{ id: string; title: string }> {
+/** The document as React elements. */
+export function renderMarkdown(source: string, options: MarkdownOptions = {}): ReactNode[] {
+  const blocks = parseMarkdown(source)
+  return renderBlocks(options.omitContentsList ? withoutContentsList(blocks) : blocks, options, new Map(), 'md')
+}
+
+/** Every heading anchor of a document (all levels), as `renderMarkdown` gives them: what `#anchor` links can reach. */
+export function markdownAnchors(source: string): Set<string> {
   const slugs = new Map<string, number>()
-  const sections: Array<{ id: string; title: string }> = []
+  const anchors = new Set<string>()
+  const walk = (blocks: Block[]) => {
+    for (const block of blocks) {
+      if (block.kind === 'heading') anchors.add(headingIdFor(block.text, slugs))
+      else if (block.kind === 'quote') walk(block.blocks)
+      else if (block.kind === 'list') for (const item of block.items) walk(item.children)
+    }
+  }
+  walk(parseMarkdown(source))
+  return anchors
+}
+
+/** A section of a document's table of contents: an h2 and its h3 subsections. */
+export interface OutlineSection {
+  id: string
+  title: string
+  children: Array<{ id: string; title: string }>
+}
+
+/**
+ * The document's table of contents: its h2 headings with their h3
+ * subsections, with the anchors `renderMarkdown` gives them.
+ */
+export function markdownOutline(source: string): OutlineSection[] {
+  const slugs = new Map<string, number>()
+  const outline: OutlineSection[] = []
   const walk = (blocks: Block[]) => {
     for (const block of blocks) {
       if (block.kind === 'heading') {
-        const base = headingSlug(block.text) || 'section'
-        const seen = slugs.get(base) ?? 0
-        slugs.set(base, seen + 1)
-        if (block.level === 2) sections.push({ id: seen === 0 ? base : `${base}-${seen}`, title: plainText(block.text) })
+        const id = headingIdFor(block.text, slugs)
+        const entry = { id, title: plainText(block.text) }
+        if (block.level === 2) outline.push({ ...entry, children: [] })
+        else if (block.level === 3) {
+          const parent = outline.at(-1)
+          if (parent) parent.children.push(entry)
+          else outline.push({ ...entry, children: [] })
+        }
       } else if (block.kind === 'quote') {
         walk(block.blocks)
       } else if (block.kind === 'list') {
@@ -390,5 +443,30 @@ export function markdownSections(source: string): Array<{ id: string; title: str
     }
   }
   walk(parseMarkdown(source))
-  return sections
+  return outline
+}
+
+/** Text compared without case or accents ("Réponses" matches "repon"). */
+function foldText(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+}
+
+/** The sections (and subsections) whose title matches every word of the filter. */
+export function filterOutline(outline: readonly OutlineSection[], query: string): OutlineSection[] {
+  const words = foldText(query).split(/\s+/).filter(Boolean)
+  if (words.length === 0) return [...outline]
+  const matches = (title: string) => {
+    const folded = foldText(title)
+    return words.every((word) => folded.includes(word))
+  }
+  const result: OutlineSection[] = []
+  for (const section of outline) {
+    if (matches(section.title)) {
+      result.push(section)
+      continue
+    }
+    const children = section.children.filter((child) => matches(child.title))
+    if (children.length > 0) result.push({ ...section, children })
+  }
+  return result
 }

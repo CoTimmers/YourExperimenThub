@@ -8,6 +8,7 @@ import {
 } from '../../api/endpoints.ts'
 import { RESEARCH_ERROR_CODES, type InvitationStatus } from '../../lib/experimentContract.ts'
 import type { ExperimentDraft } from '../../lib/experiments.ts'
+import { useEmailVerificationGate } from '../../lib/emailVerificationGate.ts'
 import { useModalFocus } from '../../lib/modalFocus.ts'
 import { usePolling } from '../../lib/polling.ts'
 
@@ -42,6 +43,7 @@ export default function InvitationStatusPanel({ target, onClose }: { target: Exp
   const [resending, setResending] = useState(false)
   const [resent, setResent] = useState<ResearchInvitationDelivery[]>([])
   const [refreshTick, setRefreshTick] = useState(0)
+  const emailGate = useEmailVerificationGate()
   const experimentId = target.id
 
   // Loads the list, then polls while an invitation is still queued (sequential,
@@ -64,6 +66,8 @@ export default function InvitationStatusPanel({ target, onClose }: { target: Exp
 
   async function resendPending() {
     if (resending) return
+    const retry = () => void resendRef.current()
+    if (!emailGate.ensureVerified({ actionLabel: 'Resend pending invitations', retry })) return
     setResending(true)
     setError(null)
     try {
@@ -72,6 +76,7 @@ export default function InvitationStatusPanel({ target, onClose }: { target: Exp
       setDeliveryConfigured(result.deliveryConfigured)
       setRefreshTick((value) => value + 1)
     } catch (reason) {
+      if (emailGate.handleError(reason, { actionLabel: 'Resend pending invitations', retry })) return
       if (reason instanceof ApiError && reason.code === RESEARCH_ERROR_CODES.invitationQuotaExceeded) {
         // Contract C16: nothing was issued; the daily cap is per researcher and UTC day.
         setError(`${reason.message} No invitation was re-issued. Try again after midnight UTC, or resend to fewer people.`)
@@ -84,6 +89,9 @@ export default function InvitationStatusPanel({ target, onClose }: { target: Exp
       setResending(false)
     }
   }
+
+  const resendRef = useRef(resendPending)
+  resendRef.current = resendPending
 
   const pendingCount = rows.filter((row) => row.status !== 'accepted').length
   const queuedCount = rows.filter((row) => row.status === 'queued').length

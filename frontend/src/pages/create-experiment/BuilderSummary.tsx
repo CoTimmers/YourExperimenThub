@@ -1,4 +1,3 @@
-import type { Dispatch, SetStateAction } from 'react'
 import { Link } from 'react-router-dom'
 import type { ExperimentStatus } from '../../lib/experimentContract.ts'
 import type {
@@ -32,7 +31,8 @@ interface BuilderSummaryProps {
   saving: boolean
   datasetMode: DatasetMode
   existingDatasetLoadingId: string | null
-  setPublishConfirmationOpen: Dispatch<SetStateAction<boolean>>
+  /** "Publish study" / "Run experiment": the page asks for confirmation (and a confirmed email address). */
+  onPublish: () => void
   editingExperimentId: string
   /** The stored status (null before the first save): saving keeps it, publishing is a separate action. */
   savedStatus: ExperimentStatus | null
@@ -68,7 +68,7 @@ export default function BuilderSummary({
   saving,
   datasetMode,
   existingDatasetLoadingId,
-  setPublishConfirmationOpen,
+  onPublish,
   editingExperimentId,
   savedStatus,
   dirty,
@@ -123,7 +123,7 @@ export default function BuilderSummary({
             type="button"
             className="btn"
             disabled={busy}
-            onClick={() => setPublishConfirmationOpen(true)}
+            onClick={onPublish}
           >
             {participantMode === 'synthetic' ? 'Run experiment' : 'Publish study'}
           </button>

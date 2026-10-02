@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import {
   getPublishedAlgorithm,
@@ -11,6 +11,7 @@ import {
 import type { PublishedAlgorithmDetail, PublishedAlgorithmSnapshot, PublishedAlgorithmSummary } from '../../api/types.ts'
 import { publishedAlgorithmSnapshot } from '../../lib/experiments/algorithms.ts'
 import { sampleAlgorithmRows } from '../../lib/algorithmConfiguration.ts'
+import { useEmailVerificationGate } from '../../lib/emailVerificationGate.ts'
 import { validatePythonMethodStructure } from '../../lib/pythonFilter.ts'
 
 export interface PublishedAlgorithmCatalogState {
@@ -62,6 +63,7 @@ export function usePublishedAlgorithmCatalog({
   const [catalogError, setCatalogError] = useState<string | null>(null)
   const [catalogMessage, setCatalogMessage] = useState<string | null>(null)
   const [publishingAlgorithm, setPublishingAlgorithm] = useState(false)
+  const emailGate = useEmailVerificationGate()
   const [publishAcknowledged, setPublishAcknowledged] = useState(false)
   const [publishFamilyId, setPublishFamilyId] = useState('')
   const [customAlgorithmDescription, setCustomAlgorithmDescription] = useState('')
@@ -128,6 +130,8 @@ export function usePublishedAlgorithmCatalog({
       setCatalogError('Add a short public description before publishing.')
       return
     }
+    const gateRequest = { actionLabel: 'Validate and publish', retry: () => void publishRef.current() }
+    if (!emailGate.ensureVerified(gateRequest)) return
     setPublishingAlgorithm(true)
     try {
       const validation = await validateResearchPythonFilter({
@@ -158,11 +162,16 @@ export function usePublishedAlgorithmCatalog({
         `Published ${published.name} v${published.version}. Its source is now publicly inspectable and reusable; experiments keep this immutable snapshot even if the catalog entry is later unpublished.`,
       )
     } catch (publishError) {
+      if (emailGate.handleError(publishError, gateRequest)) return
       setCatalogError(publishError instanceof Error ? publishError.message : 'Could not publish this algorithm.')
     } finally {
       setPublishingAlgorithm(false)
     }
   }
+
+  /** The latest publish action (a retry from the email-confirmation dialog uses the current form). */
+  const publishRef = useRef(publishCustomAlgorithmVersion)
+  publishRef.current = publishCustomAlgorithmVersion
 
   async function prepareNewPublishedVersion(summary: PublishedAlgorithmSummary) {
     const detail = await inspectPublishedAlgorithm(summary)

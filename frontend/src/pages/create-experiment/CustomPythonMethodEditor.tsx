@@ -19,6 +19,7 @@ import {
   validatePythonMethodStructure,
   type CustomPythonStage,
 } from '../../lib/pythonFilter.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 export default function CustomPythonMethodEditor({
   stage,
@@ -155,7 +156,10 @@ export default function CustomPythonMethodEditor({
 
       <div className="field">
         <div className="builder-python-editor-heading">
-          <label htmlFor={textareaId}>Python implementation</label>
+          <span className="builder-python-editor-title">
+            <label htmlFor={textareaId}>Python implementation</label>
+            <HelpTip topic="quickFunctions" />
+          </span>
           <div>
             <span>{code.length.toLocaleString()}/{MAX_PYTHON_FILTER_LENGTH.toLocaleString()} characters</span>
             <button type="button" className="btn btn-ghost" onClick={() => setExpanded((current) => !current)}>

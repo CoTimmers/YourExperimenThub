@@ -13,6 +13,7 @@ import {
 } from '../../lib/experiments.ts'
 import { DATASET_OPTIONS } from './options.ts'
 import { completionUrlHost } from '../../lib/completionUrl.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 interface ReviewStepProps {
   name: string
@@ -78,7 +79,7 @@ export default function ReviewStep({
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 6 of 6</div>
-      <h2>{participantMode === 'synthetic' ? 'Review and run' : 'Review and publish'}</h2>
+      <h2>{participantMode === 'synthetic' ? 'Review and run' : 'Review and publish'}<HelpTip topic="publishing" /></h2>
       <p>{participantMode === 'synthetic' ? 'Confirm the LLM experiment configuration before starting the run.' : 'Confirm the participant journey before saving the study.'}</p>
       <div className="builder-review">
         <div className="builder-review__row"><span>Study</span><strong>{name.trim() || 'Unnamed experiment'}</strong></div>

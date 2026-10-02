@@ -3,6 +3,7 @@ import { Link, Outlet, useLocation } from 'react-router-dom'
 import { participantStrings, useShellLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
 import { isStudyRoute } from '../lib/studyShell.ts'
 import EmailVerificationBanner from './EmailVerificationBanner.tsx'
+import { EmailVerificationProvider } from './EmailVerificationDialog.tsx'
 import Navbar from './Navbar.tsx'
 import Sidebar from './Sidebar.tsx'
 import Spinner from './Spinner.tsx'
@@ -59,7 +60,10 @@ export default function Layout() {
           >
             {/* A new version of the Terms of Use to accept replaces the page (TermsGate). */}
             <TermsGate>
-              <Outlet />
+              {/* Actions that need a confirmed email address ask first, or explain the server's refusal (a dialog). */}
+              <EmailVerificationProvider>
+                <Outlet />
+              </EmailVerificationProvider>
             </TermsGate>
           </Suspense>
           <SiteFooter />

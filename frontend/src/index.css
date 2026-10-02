@@ -845,3 +845,106 @@ fieldset.field {
   user-select: none;
   text-transform: uppercase;
 }
+
+/* ---------- Help tips (components/HelpTip.tsx) ---------- */
+
+.help-tip {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 6px;
+  line-height: 1;
+}
+
+.help-tip__button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-2);
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+/* A larger touch target than it looks. */
+.help-tip__button::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+}
+
+.help-tip__button:hover,
+.help-tip__button[aria-expanded='true'] {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--bg-input);
+}
+
+/* In a locked (disabled) fieldset the help stays out of the way. */
+.help-tip__button:disabled {
+  display: none;
+}
+
+.help-tip__popover {
+  position: fixed;
+  z-index: 300;
+  display: grid;
+  gap: 6px;
+  width: min(320px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  color: var(--text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+  animation: help-tip-in 0.12s ease-out;
+}
+
+.help-tip__popover[hidden] {
+  display: none;
+}
+
+.help-tip__title {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.help-tip__summary {
+  color: var(--text-2);
+}
+
+.help-tip__link {
+  justify-self: start;
+  margin-top: 2px;
+  color: var(--link);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* A field label with a help tip beside it. */
+.field > .field__label {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+@keyframes help-tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}

@@ -21,6 +21,7 @@ import {
 } from '../../lib/pythonProjects.ts'
 import type { PythonProjectAvailability } from '../../lib/researchCapabilities.ts'
 import type { ProjectEnvironmentsState } from '../../lib/useProjectEnvironments.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 const EDITOR_ID = 'custom-project-file-editor'
 const RANKING_PREVIEW_ROWS = 20
@@ -251,7 +252,10 @@ export default function PythonProjectEditor({
           />
         </div>
         <div className="field">
-          <label htmlFor="custom-project-environment">Environment</label>
+          <div className="field__label">
+            <label htmlFor="custom-project-environment">Environment</label>
+            <HelpTip topic="pythonProjects" />
+          </div>
           <select
             id="custom-project-environment"
             className="input"

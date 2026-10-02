@@ -13,6 +13,7 @@ import {
 import { DATASET_OPTIONS } from './options.ts'
 import PlatformVideoPicker from './PlatformVideoPicker.tsx'
 import TruncatedListNotice from '../../components/TruncatedListNotice.tsx'
+import HelpTip from '../../components/HelpTip.tsx'
 
 interface DataStepProps {
   datasetMode: DatasetMode
@@ -91,7 +92,7 @@ export default function DataStep({
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 2 of 6</div>
-      <h2>Dataset</h2>
+      <h2>Dataset<HelpTip topic="datasetSources" /></h2>
       <p>
         Use a shared dataset{platformAvailable ? ', pick videos hosted on this platform' : ''}, provide external video IDs,
         or import user-item feedback in any supported format.

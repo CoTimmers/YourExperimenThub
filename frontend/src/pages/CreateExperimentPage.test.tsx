@@ -10,6 +10,7 @@ import { AuthContext, type AuthContextValue } from '../context/auth-context'
 import type { ExperimentDraft } from '../lib/experiments'
 import { logoutGuardReasons } from '../lib/logoutGuards'
 import { resetPlatformCapabilitiesForTests } from '../lib/usePlatformCapabilities'
+import { EmailVerificationProvider } from '../components/EmailVerificationDialog'
 import CreateExperimentPage from './CreateExperimentPage'
 import { TERMS_VERSION } from '../lib/terms.ts'
 
@@ -44,9 +45,9 @@ const researcher: User = {
   id: 'researcher-1', email: 'r@example.com', handle: 'r', displayName: 'R', description: '', avatarColor: '#000', accountType: 'researcher', createdAt: 'x', contactAgain: false, contactAgainUpdatedAt: null, emailVerified: true, termsVersion: TERMS_VERSION, termsAcceptedAt: null,
 }
 
-function auth(): AuthContextValue {
+function auth(user: User = researcher): AuthContextValue {
   return {
-    user: researcher,
+    user,
     accountProfile: { accountType: 'researcher' },
     ready: true,
     login: vi.fn(),
@@ -145,7 +146,7 @@ async function settle() {
   }
 }
 
-async function renderEditor(url = '/researcher/experiments/exp-1/edit') {
+async function renderEditor(url = '/researcher/experiments/exp-1/edit', options: { user?: User; emailGate?: boolean } = {}) {
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -156,8 +157,10 @@ async function renderEditor(url = '/researcher/experiments/exp-1/edit') {
   ], { initialEntries: [url] })
   await act(async () => {
     root!.render(
-      <AuthContext.Provider value={auth()}>
-        <RouterProvider router={router!} />
+      <AuthContext.Provider value={auth(options.user)}>
+        {options.emailGate
+          ? <EmailVerificationProvider><RouterProvider router={router!} /></EmailVerificationProvider>
+          : <RouterProvider router={router!} />}
       </AuthContext.Provider>,
     )
   })
@@ -446,6 +449,64 @@ describe('a new experiment', () => {
   it('lets the researcher leave an untouched new experiment without a prompt', async () => {
     await renderEditor('/researcher/experiments/new')
     await click(link('Back to dashboard'))
+    expect(router!.state.location.pathname).toBe('/researcher')
+  })
+})
+
+describe('an email address that is not confirmed', () => {
+  const unconfirmed: User = { ...researcher, emailVerified: false }
+
+  function emailDialog(): HTMLElement | null {
+    return document.querySelector('.email-gate [role="dialog"]')
+  }
+
+  it('says so before creating a new study: nothing is sent and the edits stay', async () => {
+    await renderEditor('/researcher/experiments/new', { user: unconfirmed, emailGate: true })
+    await type('#experiment-name', 'Fresh study')
+    await click(button('Save draft'))
+    expect(savedBodies()).toEqual([])
+    const dialog = emailDialog()!
+    expect(dialog.textContent).toContain('Confirm your email address first')
+    expect(dialog.textContent).toContain('r@example.com')
+    expect(dialog.textContent).toContain('Your edits stay on this page')
+    await click(button('Close', dialog))
+    expect(emailDialog()).toBeNull()
+    expect(container!.querySelector<HTMLInputElement>('#experiment-name')!.value).toBe('Fresh study')
+    expect(container!.querySelector('.form-error')).toBeNull()
+  })
+
+  it('says so before the publish confirmation of a draft, but lets the draft itself be saved', async () => {
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ status: 'draft' }))
+    vi.mocked(endpoints.saveResearchExperimentDatabase).mockResolvedValue({ syncVersion: 6, status: 'draft', createdAt: 'x', updatedAt: 'x', warnings: [] })
+    await renderEditor(undefined, { user: unconfirmed, emailGate: true })
+    await click(button('Publish study'))
+    expect(container!.querySelector('.builder-publish-dialog')).toBeNull()
+    expect(emailDialog()?.textContent).toContain('Confirm your email address first')
+    await click(button('Close', emailDialog()!))
+
+    // Editing a saved draft needs no confirmed address.
+    await type('#experiment-name', 'Renamed study')
+    await click(button('Save draft'))
+    expect(savedBodies()).toHaveLength(1)
+    expect(emailDialog()).toBeNull()
+  })
+
+  it('opens on the server’s 403 when publishing, and publishes from the dialog once confirmed', async () => {
+    vi.mocked(endpoints.getResearchExperimentDatabase).mockResolvedValue(summaryPayload({ status: 'draft' }))
+    vi.mocked(endpoints.patchResearchExperiment)
+      .mockRejectedValueOnce(new ApiError(403, 'EMAIL_NOT_VERIFIED', 'Confirm your email address first: open the link we sent you.'))
+      .mockResolvedValueOnce({ experiment: experiment({ status: 'published', syncVersion: 7 }) })
+    // The page thinks the address is confirmed (another tab confirmed it meanwhile, say).
+    await renderEditor(undefined, { emailGate: true })
+    await click(button('Publish study'))
+    await click(button('Publish study', container!.querySelector<HTMLElement>('.builder-publish-dialog')!))
+    expect(endpoints.patchResearchExperiment).toHaveBeenCalledTimes(1)
+    expect(container!.querySelector('.form-error')).toBeNull()
+    const dialog = emailDialog()!
+    expect(dialog).not.toBeNull()
+    // The reloaded account is confirmed: the dialog offers the action again.
+    await click(button('Publish study', dialog))
+    expect(endpoints.patchResearchExperiment).toHaveBeenCalledTimes(2)
     expect(router!.state.location.pathname).toBe('/researcher')
   })
 })

@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import { EXPERIMENT_LIMITS } from '../../lib/experimentContract.ts'
 import type { DatasetMode, TrainingVideoSelection } from '../../lib/experiments.ts'
 import { TRAINING_SELECTION_OPTIONS } from './options.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 interface TrainingSelectionStepProps {
   trainingVideoSelection: TrainingVideoSelection
@@ -23,7 +24,7 @@ export default function TrainingSelectionStep({
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 3 of 6</div>
-      <h2>Training video selection</h2>
+      <h2>Training video selection<HelpTip topic="trainingSelection" /></h2>
       <p>Choose how videos are assigned for feedback collection. No recommender is run during this study.</p>
       <div className="builder-options">
         {TRAINING_SELECTION_OPTIONS.map((option) => (

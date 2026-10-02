@@ -14,6 +14,7 @@ import {
 } from '../../lib/experiments.ts'
 import ToggleOption from './ToggleOption.tsx'
 import { QUESTION_TYPES } from './options.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 interface ParticipantFlowStepProps {
   /** Data collection started: the warm-up videos (part of the video list) can no longer change (contract C14). */
@@ -90,7 +91,7 @@ export default function ParticipantFlowStep({
       {experimentPurpose === 'recommender' && (
       <fieldset className="builder-lock builder-section" disabled={structureLocked}>
         <div className="builder-section__label">Step 5 of 6</div>
-        <h2>Mandatory warmup phase</h2>
+        <h2>Mandatory warmup phase<HelpTip topic="warmup" /></h2>
         <p>Collect initial preferences before the recommender starts. Participants see these videos in the entered order.</p>
         <ToggleOption
           checked={warmupEnabled}
@@ -141,7 +142,7 @@ export default function ParticipantFlowStep({
       )}
 
       <section className="builder-section">
-        <h2>{experimentPurpose === 'training' ? 'Feedback collection' : 'Recommendations and feedback'}</h2>
+        <h2>{experimentPurpose === 'training' ? 'Feedback collection' : 'Recommendations and feedback'}<HelpTip topic="feedbackTypes" /></h2>
         <p>
           {experimentPurpose === 'training'
             ? 'Set the number of videos and choose the feedback participants must complete on every video.'
@@ -150,9 +151,12 @@ export default function ParticipantFlowStep({
         <div className="builder-grid">
           {(experimentPurpose === 'recommender' || trainingVideoSelection === 'random') ? (
           <fieldset className="builder-lock field" disabled={structureLocked} aria-describedby={structureLocked ? 'builder-lock-reason' : undefined} style={{ border: 0, padding: 0, margin: 0 }}>
-            <label htmlFor="depth">
-              {experimentPurpose === 'training' ? 'Videos per participant' : 'Recommended videos per participant'}
-            </label>
+            <div className="field__label">
+              <label htmlFor="depth">
+                {experimentPurpose === 'training' ? 'Videos per participant' : 'Recommended videos per participant'}
+              </label>
+              <HelpTip topic="interactionDepth" />
+            </div>
             <input
               id="depth"
               className="input"
@@ -189,6 +193,7 @@ export default function ParticipantFlowStep({
             checked={shareData}
             onChange={setShareData}
             disabled={shareDataTiming === 'archived'}
+            help="shareData"
             title="Share data after completion"
             hint={shareDataTiming === 'onPublish'
               ? 'Publish anonymized interaction logs and feedback for reuse. Saved with the draft and applied when the study is published, here or from the dashboard: a draft is never shared.'
@@ -211,7 +216,7 @@ export default function ParticipantFlowStep({
       </section>
 
       <section className="builder-section">
-        <h2>End feedback form</h2>
+        <h2>End feedback form<HelpTip topic="questionnaire" /></h2>
         <p>Add questions that appear after the participant reaches the configured interaction depth.</p>
         {structureLocked && (
           <p className="muted">The questionnaire structure is locked (data collection started): only the wording of the questions can change.</p>
@@ -284,7 +289,10 @@ function CompletionUrlSection({ completionUrl, setCompletionUrl }: { completionU
         answer).
       </p>
       <div className="field">
-        <label htmlFor="completion-url">Completion URL (optional)</label>
+        <div className="field__label">
+          <label htmlFor="completion-url">Completion URL (optional)</label>
+          <HelpTip topic="completionUrl" />
+        </div>
         <input
           id="completion-url"
           className="input"

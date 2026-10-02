@@ -20,6 +20,7 @@ import PythonMethodOption from './PythonMethodOption.tsx'
 import PythonProjectEditor from './PythonProjectEditor.tsx'
 import ToggleOption from './ToggleOption.tsx'
 import type { PublishedAlgorithmCatalogState } from './usePublishedAlgorithmCatalog.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 interface RecommenderStepProps {
   preFilteringEnabled: boolean
@@ -143,7 +144,7 @@ export default function RecommenderStep({
       <p>Configure the stages in execution order: optional pre-filtering, recommendation algorithms, then optional post-filtering.</p>
       <div className="builder-pipeline" aria-label="Recommendation pipeline">
         <div className="builder-filter-stage">
-          <div className="builder-section__label">Stage 1 · Before ranking</div>
+          <div className="builder-section__label">Stage 1 · Before ranking<HelpTip topic="preFilters" /></div>
           <ToggleOption
             checked={preFilteringEnabled}
             onChange={setPreFilteringEnabled}
@@ -188,7 +189,7 @@ export default function RecommenderStep({
 
         <div className="builder-filter-stage">
           <div className="builder-section__label">Stage 2 · Ranking</div>
-          <h3>Algorithms</h3>
+          <h3>Algorithms<HelpTip topic="algorithms" /></h3>
           <p>Choose one or more Python ranking methods to compare in this study.</p>
           <div className="builder-filter-composition">
             <strong>When several algorithms are checked:</strong> they become separate experimental arms. Each participant is assigned exactly one algorithm by the assignment method below; algorithms are not chained or blended. Numbered badges show assignment order.
@@ -317,7 +318,9 @@ export default function RecommenderStep({
             )}
           </div>
           {algorithmCount > 1 && participantMode === 'openCode' && (
-            <div className="builder-options" style={{ marginTop: 16 }}>
+            <>
+            <div className="builder-section__label" style={{ marginTop: 16 }}>Participant assignment<HelpTip topic="assignment" /></div>
+            <div className="builder-options">
               <label className="builder-option">
                 <input
                   type="radio"
@@ -343,11 +346,12 @@ export default function RecommenderStep({
                 </span>
               </label>
             </div>
+            </>
           )}
         </div>
 
         <div className="builder-filter-stage">
-          <div className="builder-section__label">Stage 3 · After ranking</div>
+          <div className="builder-section__label">Stage 3 · After ranking<HelpTip topic="postFilters" /></div>
           <ToggleOption
             checked={postFilteringEnabled}
             onChange={setPostFilteringEnabled}

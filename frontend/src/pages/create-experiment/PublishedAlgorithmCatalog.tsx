@@ -3,6 +3,7 @@ import type { PublishedAlgorithmSnapshot } from '../../api/types.ts'
 import { ALGORITHM_CONTEXT_VARIABLES, ALGORITHM_VARIABLES } from '../../lib/algorithmConfiguration.ts'
 import type { PublishedAlgorithmCatalogState } from './usePublishedAlgorithmCatalog.ts'
 import TruncatedListNotice from '../../components/TruncatedListNotice.tsx'
+import HelpTip from '../../components/HelpTip.tsx'
 
 interface PublishedAlgorithmCatalogProps {
   algorithms: string[]
@@ -34,7 +35,7 @@ export default function PublishedAlgorithmCatalog({
     <section className="builder-catalog" aria-labelledby="published-algorithm-title">
       <div className="builder-catalog__head">
         <div>
-          <h4 id="published-algorithm-title">Published researcher algorithms</h4>
+          <h4><span id="published-algorithm-title">Published researcher algorithms</span><HelpTip topic="publishedAlgorithms" /></h4>
           <p className="muted">Inspect public Python, its variable contract, author, and immutable version before adding it as an arm.</p>
         </div>
         {catalogLoading && <span role="status">Loading catalog…</span>}

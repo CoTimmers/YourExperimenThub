@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { uploadVideo } from '../api/endpoints.ts'
 import type { Visibility } from '../api/types.ts'
+import { useEmailVerificationGate } from '../lib/emailVerificationGate.ts'
 import { CLIENT_MAX_UPLOAD_MB, uploadErrorMessage } from '../lib/uploadErrors.ts'
 
 const MAX_UPLOAD_MB = CLIENT_MAX_UPLOAD_MB
@@ -82,8 +83,12 @@ function FileGlyph() {
   )
 }
 
+/** What the email-confirmation dialog says about the upload form. */
+const UPLOAD_KEPT_NOTE = 'Your file and its details stay selected on this page: upload once your address is confirmed.'
+
 export default function UploadPage() {
   const navigate = useNavigate()
+  const emailGate = useEmailVerificationGate()
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [file, setFile] = useState<File | null>(null)
@@ -134,6 +139,9 @@ export default function UploadPage() {
       setSubmitError(tagError)
       return
     }
+    // An unconfirmed address: say so before sending the file (it stays selected).
+    const retry = () => void submitRef.current({ preventDefault: () => {} })
+    if (!emailGate.ensureVerified({ actionLabel: 'Upload', retry, keptNote: UPLOAD_KEPT_NOTE })) return
     setSubmitError(null)
     setUploading(true)
     setProgress(0)
@@ -150,10 +158,13 @@ export default function UploadPage() {
       )
       navigate(`/watch/${video.id}`)
     } catch (err) {
-      setSubmitError(uploadErrorMessage(err))
       setUploading(false)
+      if (emailGate.handleError(err, { actionLabel: 'Upload', retry, keptNote: UPLOAD_KEPT_NOTE })) return
+      setSubmitError(uploadErrorMessage(err))
     }
   }
+  const submitRef = useRef(handleSubmit)
+  submitRef.current = handleSubmit
 
   return (
     <div className="up-wrap">

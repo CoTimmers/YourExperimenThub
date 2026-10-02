@@ -5,6 +5,7 @@ import type { ParticipantMode, SyntheticPersona } from '../../lib/experiments.ts
 import type { ApiKeyRequirement } from '../../lib/researchCapabilities.ts'
 import InvitationResults from './InvitationResults.tsx'
 import { PARTICIPANT_MODE_OPTIONS } from './options.ts'
+import HelpTip from '../../components/HelpTip.tsx'
 
 interface ParticipantsStepProps {
   participantMode: ParticipantMode
@@ -55,7 +56,7 @@ export default function ParticipantsStep({
   return (
     <section className="builder-section">
       <div className="builder-section__label">Step 4 of 6</div>
-      <h2>Participants</h2>
+      <h2>Participants<HelpTip topic="participantModes" /></h2>
       <p>Choose how participants enter the study and how their identity is recorded.</p>
       <fieldset className="builder-lock builder-options" disabled={structureLocked}>
         {PARTICIPANT_MODE_OPTIONS.map((option) => (
@@ -76,7 +77,7 @@ export default function ParticipantsStep({
 
       {participantMode !== 'synthetic' && (
         <div className="builder-format" style={{ marginTop: 16 }}>
-          <strong>Participant identifiers</strong>
+          <strong>Participant identifiers<HelpTip topic="recruitmentIds" /></strong>
           <span className="muted">
             Participants sign up with an email and a password only; the platform assigns each of them a study-specific
             participant id. To link a recruitment id (Prolific, SONA, a panel), append it to the study link as{' '}
@@ -90,7 +91,10 @@ export default function ParticipantsStep({
 
       {participantMode === 'openCode' && (
         <fieldset className="builder-lock field" style={{ marginTop: 16 }} disabled={structureLocked}>
-          <label htmlFor="user-ids">Preassigned participant IDs (optional)</label>
+          <div className="field__label">
+            <label htmlFor="user-ids">Preassigned participant IDs (optional)</label>
+            <HelpTip topic="preassignedIds" />
+          </div>
           <textarea
             id="user-ids"
             className="input"
@@ -138,7 +142,10 @@ export default function ParticipantsStep({
         <>
           <div className="builder-grid" style={{ marginTop: 16 }}>
             <div className="field">
-              <label htmlFor="openrouter-model">OpenRouter model ID</label>
+              <div className="field__label">
+                <label htmlFor="openrouter-model">OpenRouter model ID</label>
+                <HelpTip topic="syntheticParticipants" />
+              </div>
               <input
                 id="openrouter-model"
                 className="input"

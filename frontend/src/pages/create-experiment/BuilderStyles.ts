@@ -60,6 +60,10 @@ export const PAGE_CSS = `
 .builder-custom-filter-editor.expanded { position: fixed; inset: 18px; z-index: 350; overflow-y: auto; margin: 0; padding: 20px; box-shadow: 0 24px 80px rgba(0, 0, 0, .6); }
 .builder-python-editor-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 7px; }
 .builder-python-editor-heading label { margin: 0; }
+.builder-python-editor-title { display: inline-flex; align-items: center; }
+.builder-option-help { position: relative; }
+.builder-option-help > .builder-option { padding-right: 44px; }
+.builder-option-help > .help-tip { position: absolute; top: 11px; right: 12px; margin: 0; }
 .builder-python-editor-heading div { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 11px; }
 .builder-filter-custom .builder-python-editor { min-height: 420px; resize: vertical; tab-size: 4; white-space: pre; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.55; }
 .builder-custom-filter-editor.expanded .builder-python-editor { min-height: 58vh; }

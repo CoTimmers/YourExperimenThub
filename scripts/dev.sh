@@ -36,6 +36,12 @@ if ! bash "$repo_root/scripts/db-deploy.sh"; then
   exit 1
 fi
 
+# WSL delivers no file-change events for Windows drives (/mnt/c/...): the
+# backend's `tsx watch` would never reload there, so it polls (the frontend's
+# Vite config does the same on its own).
+if [[ "$repo_root" == /mnt/* ]] && grep -qi microsoft /proc/version 2>/dev/null; then
+  export CHOKIDAR_USEPOLLING="${CHOKIDAR_USEPOLLING:-1}"
+fi
 pids=()
 names=()
 

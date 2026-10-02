@@ -14,6 +14,7 @@ import {
   sandboxRequestErrorMessage,
 } from '../../lib/environments.ts'
 import { DEFAULT_ENVIRONMENT_BASE_ID, ENVIRONMENT_LIMITS } from '../../lib/experimentContract.ts'
+import { useEmailVerificationGate } from '../../lib/emailVerificationGate.ts'
 import { useModalFocus } from '../../lib/modalFocus.ts'
 import type { ResearchEnvironmentQuotas } from '../../lib/researchCapabilities.ts'
 
@@ -38,6 +39,7 @@ export default function EnvironmentCreateDialog({ bases, quotas, usage, onClose,
   const [attempted, setAttempted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const emailGate = useEmailVerificationGate()
 
   const nameError = validateEnvironmentName(name)
   const validation = useMemo(() => validateRequirements(requirements), [requirements])
@@ -62,6 +64,7 @@ export default function EnvironmentCreateDialog({ bases, quotas, usage, onClose,
       })
       onCreated(environment)
     } catch (reason) {
+      if (emailGate.handleError(reason, { keptNote: 'Your environment’s name and packages stay in this form: create it once your address is confirmed.' })) return
       setError(sandboxRequestErrorMessage(reason, 'The environment could not be created.'))
     } finally {
       setSubmitting(false)

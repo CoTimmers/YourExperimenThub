@@ -11,6 +11,7 @@ import {
 } from '../api/endpoints.ts'
 import type { PublishedAlgorithmSnapshot, SharedResearchDatasetSummary } from '../api/types.ts'
 import { useAuth } from '../context/useAuth.ts'
+import { useEmailVerificationGate } from '../lib/emailVerificationGate.ts'
 import { DEFAULT_ALGORITHM_PYTHON } from '../lib/algorithmConfiguration.ts'
 import {
   DEFAULT_ENVIRONMENT_BASE_ID,
@@ -104,8 +105,11 @@ interface SaveBase {
   savedShareData: boolean
 }
 
-/** The draft was saved but a follow-up PATCH (publishing, the sharing choice) failed. */
+/** The draft was saved but a follow-up PATCH (publishing, the sharing choice) failed (`cause`: the server's error). */
 class PublishAfterSaveError extends Error {}
+
+/** What the email-confirmation dialog says about the builder's edits while the address is unconfirmed. */
+const EDITS_KEPT_NOTE = 'Your edits stay on this page: nothing is lost. Keep this tab open, confirm your address, then come back.'
 
 const UNSAVED_EDITS_ON_SIGN_OUT = 'This experiment has changes that are not saved yet. If you sign out now, they are lost.'
 
@@ -113,6 +117,7 @@ export default function CreateExperimentPage() {
   const navigate = useNavigate()
   const { id: editingExperimentId = '' } = useParams<{ id: string }>()
   const { user } = useAuth()
+  const emailGate = useEmailVerificationGate()
   const [experimentId] = useState(() => editingExperimentId || createId())
   const [loadedCode, setLoadedCode] = useState('')
   const [regeneratedCode, setRegeneratedCode] = useState('')
@@ -764,11 +769,20 @@ export default function CreateExperimentPage() {
       const reason = publishError instanceof Error ? publishError.message : 'the server request failed'
       throw new PublishAfterSaveError(publishing
         ? `Your changes were saved, but the study could not be published: ${reason}`
-        : `Your changes were saved, but the data sharing choice could not be applied: ${reason}`)
+        : `Your changes were saved, but the data sharing choice could not be applied: ${reason}`, { cause: publishError })
     }
   }
 
   function reportSaveFailure(saveError: unknown, intent: SaveIntent, fallback: string) {
+    // The address is not confirmed after all (state from before another tab, an operator change): the dialog explains.
+    const serverError = saveError instanceof PublishAfterSaveError ? saveError.cause : saveError
+    if (emailGate.handleError(serverError, {
+      actionLabel: saveActionLabel(intent),
+      retry: () => void performSaveRef.current(intent),
+      keptNote: saveError instanceof PublishAfterSaveError
+        ? 'Your changes were saved as a draft; only publishing is waiting for your confirmed address.'
+        : EDITS_KEPT_NOTE,
+    })) return
     if (saveError instanceof ExperimentSyncConflictError && saveError.kind === 'version') {
       setConflict({ intent })
       return
@@ -859,6 +873,34 @@ export default function CreateExperimentPage() {
     }
   }
 
+  function saveActionLabel(intent: SaveIntent): string {
+    if (intent === 'save') return savedStatus === 'published' ? 'Save changes' : 'Save draft'
+    return participantMode === 'synthetic' ? 'Run experiment' : 'Publish study'
+  }
+
+  /**
+   * Whether this save needs a confirmed email address on the server (backend
+   * lib/authz.ts): creating the study, publishing it, or inviting new
+   * addresses to a published email study. Editing a saved draft never does.
+   */
+  function saveNeedsConfirmedEmail(intent: SaveIntent): boolean {
+    if (savedStatus === null) return true
+    if (intent === 'publish' && savedStatus !== 'published') return true
+    return participantMode === 'emailInvites'
+      && (intent === 'publish' || savedStatus === 'published')
+      && participantEmails.some((email) => !savedEmails.includes(email))
+  }
+
+  /** "Publish study": the confirmation dialog — or first the email confirmation, when the address is not confirmed. */
+  function requestPublish() {
+    if (saveNeedsConfirmedEmail('publish') && !emailGate.ensureVerified({
+      actionLabel: saveActionLabel('publish'),
+      retry: () => setPublishConfirmationOpen(true),
+      keptNote: EDITS_KEPT_NOTE,
+    })) return
+    setPublishConfirmationOpen(true)
+  }
+
   function saveExperiment(e: FormEvent) {
     e.preventDefault()
     const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
@@ -879,6 +921,12 @@ export default function CreateExperimentPage() {
     setInvitationDeliveries([])
     setSaveWarnings([])
     if (intent === 'publish') setPublishConfirmationOpen(false)
+    // An unconfirmed address: say so before the server refuses (nothing is sent, the edits stay).
+    if (!baseOverride && saveNeedsConfirmedEmail(intent) && !emailGate.ensureVerified({
+      actionLabel: saveActionLabel(intent),
+      retry: () => void performSaveRef.current(intent),
+      keptNote: EDITS_KEPT_NOTE,
+    })) return
     const base: SaveBase = baseOverride ?? { syncVersion, savedStatus, savedEmails, savedDraft, savedShareData }
     const willBePublished = intent === 'publish' || base.savedStatus === 'published'
     const issue = validateExperimentDraft({
@@ -998,6 +1046,9 @@ export default function CreateExperimentPage() {
         leavePage('/researcher')
       } catch (followUpError) {
         setActiveStep(3)
+        if (emailGate.handleError(followUpError, {
+          keptNote: 'The study was saved, but its invitations were not sent. Once your address is confirmed, send them from the dashboard (Invitations).',
+        })) return
         if (followUpError instanceof ApiError && followUpError.code === RESEARCH_ERROR_CODES.invitationQuotaExceeded) {
           setError(`The study was saved, but no invitation was sent: ${followUpError.message} Send them from the dashboard (Invitations) once your daily email allowance resets, or share fewer at a time.`)
         } else {
@@ -1009,6 +1060,10 @@ export default function CreateExperimentPage() {
       setSaving(false)
     }
   }
+
+  /** The latest save action (a retry from the email-confirmation dialog runs on the page's current state). */
+  const performSaveRef = useRef(performSave)
+  performSaveRef.current = performSave
 
   // ---- unsaved changes -------------------------------------------------------
   // The draft this page would save, compared with the one loaded or last saved.
@@ -1354,7 +1409,7 @@ export default function CreateExperimentPage() {
                   {saving ? 'Saving...' : 'Save changes'}
                 </button>
               ) : (
-                <button type="button" className="btn btn-primary" disabled={saving} onClick={() => setPublishConfirmationOpen(true)}>
+                <button type="button" className="btn btn-primary" disabled={saving} onClick={requestPublish}>
                   {participantMode === 'synthetic' ? 'Run experiment' : 'Publish study'}
                 </button>
               )
@@ -1388,7 +1443,7 @@ export default function CreateExperimentPage() {
           saving={saving}
           datasetMode={datasetMode}
           existingDatasetLoadingId={existingDatasetLoadingId}
-          setPublishConfirmationOpen={setPublishConfirmationOpen}
+          onPublish={requestPublish}
           editingExperimentId={editingExperimentId}
           savedStatus={savedStatus}
           dirty={dirty}
