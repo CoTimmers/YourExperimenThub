@@ -50,6 +50,12 @@ describe('log scrubbing', () => {
     expect(value.list).toEqual([{ mediaToken: REDACTED }, 'mail me at [email]']);
     expect(value.err).toMatchObject({ type: 'Error', message: 'Resend rejected [email]', code: 'E_MAIL', apiKey: REDACTED });
     expect(value.err.stack).not.toContain('participant@example.test');
+    // The optional reCAPTCHA: neither the visitor's token nor the operator's secret.
+    expect(scrubLogValue({ body: { captchaToken: 't1' }, RECAPTCHA_SECRET_KEY: 's1', secret: 's2' })).toEqual({
+      body: { captchaToken: REDACTED },
+      RECAPTCHA_SECRET_KEY: REDACTED,
+      secret: REDACTED,
+    });
     // A bare error becomes { err } with its scrubbed message.
     const [merged, message] = scrubLogArguments([new Error('no user a@b.example')]) as [Record<string, any>, string];
     expect(message).toBe('no user [email]');

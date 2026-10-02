@@ -5,10 +5,13 @@ import { ApiError } from '../api/client.ts'
 import { requestPasswordReset } from '../api/endpoints.ts'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import ParticipantLoading from '../components/ParticipantLoading.tsx'
+import RecaptchaNotice from '../components/RecaptchaNotice.tsx'
 import { AUTH_ERROR_CODES } from '../lib/accountLinks.ts'
+import { captchaErrorMessage } from '../lib/authErrors.ts'
 import { AUTH_LIMITS } from '../lib/authLimits.ts'
 import { languageFromSearch, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
-import { usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
+import { RECAPTCHA_ACTIONS, recaptchaToken, usePreloadRecaptcha } from '../lib/recaptcha.ts'
+import { loadPlatformCapabilities, usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -16,7 +19,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  * "Forgot your password?" (API-CONTRACT.md "Auth"): asks for a reset link.
  * The server answers the same whether or not an account has the address, so
  * the page always says "if an account exists". Speaks the language of the
- * link (`?lang=`, carried from the sign-in page), as the email will.
+ * link (`?lang=`, carried from the sign-in page), as the email will. With
+ * reCAPTCHA on, Google's script loads with this page and a token goes along.
  */
 export default function ForgotPasswordPage() {
   const location = useLocation()
@@ -24,6 +28,8 @@ export default function ForgotPasswordPage() {
   const t = useParticipantDictionary(language)
   useStudyLanguage(language)
   const { capabilities } = usePlatformCapabilities()
+  // Only where the form is shown (a server without email delivery has none).
+  usePreloadRecaptcha(capabilities?.accountEmails ? capabilities.recaptchaSiteKey : null)
   const initialEmail = (location.state as { email?: unknown } | null)?.email
   const [email, setEmail] = useState(typeof initialEmail === 'string' ? initialEmail : '')
   const [fieldError, setFieldError] = useState<string | null>(null)
@@ -46,12 +52,23 @@ export default function ForgotPasswordPage() {
     setFieldError(null)
     setSubmitting(true)
     try {
-      await requestPasswordReset({ email: address, ...(language ? { language } : {}) })
+      const siteKey = (capabilities ?? await loadPlatformCapabilities().catch(() => null))?.recaptchaSiteKey
+      let captchaToken: string | undefined
+      if (siteKey) {
+        try {
+          captchaToken = await recaptchaToken(siteKey, RECAPTCHA_ACTIONS.forgotPassword)
+        } catch {
+          setApiError(t.auth.captchaLoadFailed)
+          return
+        }
+      }
+      await requestPasswordReset({ email: address, ...(language ? { language } : {}), ...(captchaToken ? { captchaToken } : {}) })
       setSentTo(address)
     } catch (error) {
       setApiError(error instanceof ApiError && error.code === AUTH_ERROR_CODES.emailDeliveryUnavailable
         ? t.auth.emailUnavailable
-        : error instanceof ApiError && error.status === 429 ? t.auth.tooManyAttempts : t.auth.genericError)
+        : captchaErrorMessage(error, t.auth)
+          ?? (error instanceof ApiError && error.status === 429 ? t.auth.tooManyAttempts : t.auth.genericError))
     } finally {
       setSubmitting(false)
     }
@@ -95,6 +112,7 @@ export default function ForgotPasswordPage() {
             <button type="submit" className="btn btn-primary" disabled={submitting} style={{ width: '100%', marginTop: 8 }}>
               {submitting ? t.auth.sendingResetLink : t.auth.sendResetLink}
             </button>
+            {capabilities?.recaptchaSiteKey && <RecaptchaNotice strings={t.auth} />}
           </form>
         )}
 

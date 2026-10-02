@@ -16,6 +16,12 @@
 #      NGINX_TRUSTED_PROXY_GEO.
 #   3. Checks NGINX_HSTS (the Strict-Transport-Security value, empty = none)
 #      for 20-security.conf.template.
+#   4. Chooses the Content-Security-Policy additions of the optional Google
+#      services (NGINX_CSP_SCRIPT_EXTRA, NGINX_CSP_CONNECT_EXTRA,
+#      NGINX_CSP_FRAME_EXTRA, also for 20-security.conf.template) from
+#      whether RECAPTCHA_SITE_KEY and GA_MEASUREMENT_ID are set — the same
+#      variables the API reads, passed by docker-compose.yml. Unset (the
+#      default): all three are empty and the policy allows nothing of Google.
 #
 # Validation is strict on purpose: the values are spliced into nginx's
 # configuration, so anything else is refused and the container does NOT
@@ -23,10 +29,12 @@
 # onto the proxy's address (which is exactly the rate-limit bypass the setting
 # exists to prevent) or inject configuration.
 
-mkdir -p /tmp/nginx/conf.d || {
-  echo "$0: ERROR: cannot create /tmp/nginx/conf.d (is /tmp writable? docker-compose.yml mounts a tmpfs)" >&2
+yeh_conf_dir="${NGINX_ENVSUBST_OUTPUT_DIR:-/tmp/nginx/conf.d}"
+mkdir -p "$yeh_conf_dir" || {
+  echo "$0: ERROR: cannot create $yeh_conf_dir (is /tmp writable? docker-compose.yml mounts a tmpfs)" >&2
   exit 1
 }
+unset yeh_conf_dir
 
 NGINX_REAL_IP_DIRECTIVES=""
 NGINX_TRUSTED_PROXY_GEO=""
@@ -72,4 +80,23 @@ if [ -n "$NGINX_HSTS" ]; then
   echo "$0: Strict-Transport-Security: ${NGINX_HSTS}"
 fi
 
-export NGINX_REAL_IP_DIRECTIVES NGINX_TRUSTED_PROXY_GEO NGINX_HSTS
+# The optional Google services: only whether they are on matters here (the
+# values are the API's to validate); the origins are fixed strings, each with
+# a leading space, appended to the directives in infra/nginx.conf.
+NGINX_CSP_SCRIPT_EXTRA=""
+NGINX_CSP_CONNECT_EXTRA=""
+NGINX_CSP_FRAME_EXTRA=""
+if [ -n "${RECAPTCHA_SITE_KEY:-}" ]; then
+  NGINX_CSP_SCRIPT_EXTRA="$NGINX_CSP_SCRIPT_EXTRA https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/"
+  NGINX_CSP_CONNECT_EXTRA="$NGINX_CSP_CONNECT_EXTRA https://www.google.com/recaptcha/"
+  NGINX_CSP_FRAME_EXTRA="$NGINX_CSP_FRAME_EXTRA https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/"
+  echo "$0: Content-Security-Policy allows Google reCAPTCHA (RECAPTCHA_SITE_KEY is set)"
+fi
+if [ -n "${GA_MEASUREMENT_ID:-}" ]; then
+  NGINX_CSP_SCRIPT_EXTRA="$NGINX_CSP_SCRIPT_EXTRA https://www.googletagmanager.com"
+  NGINX_CSP_CONNECT_EXTRA="$NGINX_CSP_CONNECT_EXTRA https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com"
+  echo "$0: Content-Security-Policy allows Google Analytics (GA_MEASUREMENT_ID is set)"
+fi
+
+export NGINX_REAL_IP_DIRECTIVES NGINX_TRUSTED_PROXY_GEO NGINX_HSTS \
+  NGINX_CSP_SCRIPT_EXTRA NGINX_CSP_CONNECT_EXTRA NGINX_CSP_FRAME_EXTRA

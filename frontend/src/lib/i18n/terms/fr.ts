@@ -13,6 +13,13 @@ export const fr: TermsText = {
     missing: 'L’exploitant de cette installation n’a pas encore publié son nom ni son adresse de contact.',
   },
   privacyNote: 'Le traitement des données personnelles est expliqué dans la [politique de confidentialité].',
+  google: {
+    heading: 'Services de Google utilisés par cette plateforme',
+    recaptcha: 'L’inscription et la réinitialisation du mot de passe sont protégées contre les abus automatisés par Google reCAPTCHA ; les {privacy} et les {terms} de Google s’y appliquent.',
+    analytics: 'Uniquement avec votre consentement, l’exploitant mesure l’audience des pages publiques et des pages des chercheurs de la plateforme avec Google Analytics. Vous pouvez retirer votre consentement à tout moment avec « Cookie settings » en bas de ces pages. Les pages des études et les participants aux études ne sont jamais mesurés.',
+    privacy: 'Règles de confidentialité',
+    terms: 'Conditions d’utilisation',
+  },
   sections: [
     {
       heading: '1. À propos de ces conditions',

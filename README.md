@@ -84,6 +84,10 @@ development and tests, a Docker Compose stack in production.
   controllers of their studies' data, the operator processes it on their
   behalf, the service is provided "as is". A **template** to have reviewed
   by a lawyer ([Terms of Use](#terms-of-use)).
+- **Optional Google services, off by default** — reCAPTCHA v3 on
+  registration and "Forgot your password?", Google Analytics 4 on the public
+  and researcher pages after an explicit consent; never in studies or for
+  participants ([Optional Google services](#optional-google-services)).
 - **Researcher guide and export codebook** — rendered by the app at `/guide`
   and `/guide/codebook` from [docs/](docs/) (the repository can stay
   private); whole-study JSON exports carry a `meta` block (format version,
@@ -618,7 +622,10 @@ runs it, why, what is collected, how long it is kept and how to withdraw.
   from), with the recruitment id or study participant id if the URL asks for
   them; the privacy notice says so.
 - Uses one cookie, the HttpOnly sign-in cookie; no analytics, trackers or
-  third-party cookies. Studies may embed YouTube (privacy-enhanced mode) or
+  third-party cookies — unless the operator enables one of the
+  [optional Google services](#optional-google-services) (reCAPTCHA on
+  registration and password reset, Google Analytics after consent), which the
+  notice then describes. Studies may embed YouTube (privacy-enhanced mode) or
   other video hosts the researcher chose: those receive the viewer's IP.
 - Keeps no client IP in its own logs (method and path only, no query
   string; passwords, tokens, keys, cookies and email addresses masked in
@@ -677,6 +684,69 @@ deploying: every signed-in person is then asked to accept the new version
 their changes with `403 TERMS_NOT_ACCEPTED` — reading, downloading and
 deleting their data stay possible ([API-CONTRACT.md](API-CONTRACT.md#terms-of-use);
 [OPERATIONS.md](OPERATIONS.md#terms-of-use)).
+
+**Optional Google services.** The terms have a clause for each
+[optional Google service](#optional-google-services), shown only while the
+service is on: reCAPTCHA (registration and password reset are protected by
+it; Google's Privacy Policy and Terms of Service apply — the sentence Google
+requires when its badge is hidden) and Google Analytics (audience of the
+public and researcher pages, only with the visitor's consent, withdrawable
+under "Cookie settings", never on study pages or for participants). The
+version in force carries the enabled services — `2026-10-02`,
+`2026-10-02+recaptcha`, `2026-10-02+recaptcha+analytics` — so turning a
+service on (or off) asks every signed-in person to accept the terms again
+through the same flow.
+
+## Optional Google services
+
+Two Google services can be turned on; both are **off by default** and then
+fully inert: no Google script on any page, no request to Google, nothing of
+Google in the Content-Security-Policy, the privacy notice says "no
+analytics or tracking tools" and the Terms of Use have no Google clause.
+
+| Service | What it does | Where it runs |
+|---|---|---|
+| **reCAPTCHA v3** (`RECAPTCHA_SITE_KEY` + `RECAPTCHA_SECRET_KEY`) | Invisible bot check, score-based. The web app sends a token with the form; the API asks Google's `siteverify` before anything else (5 s timeout; the action, the hostname of `PUBLIC_APP_URL` and a score ≥ `RECAPTCHA_MIN_SCORE`, default 0.5, must match): `400 CAPTCHA_FAILED` otherwise. Google unreachable: registration fails closed (`503 CAPTCHA_UNAVAILABLE`); "Forgot your password?" goes on with its usual `202` (the per-address and per-client caps still bound it). The badge is hidden; the forms show Google's attribution text instead. | Registration (both account types) and "Forgot your password?" only. A page that loaded the script leaves it behind with a full page load when the visitor moves on. |
+| **Google Analytics 4** (`GA_MEASUREMENT_ID`, `G-…`) | Audience measurement, **only after an explicit opt-in**: a banner (Accept / Decline, equally prominent) remembered in the browser and changeable from "Cookie settings" in the footer; nothing loads before the choice, nothing ever after "Decline", and withdrawing deletes the `_ga` cookies. Consent Mode v2 with everything denied but `analytics_storage` (after consent), no Google signals, no ad personalization, cookies ≤ 13 months; page views are sent by the app, path only (no query string). GA4 itself does not log or store IP addresses. | Public pages (home, browse, search, watch, channels, guide, privacy, terms) and researcher pages (dashboard, builder, datasets, studio, upload) — **never** on study pages or in study mode, on participant, invitation, sign-in or account-link pages, on any page opened in a study's language (`?lang=`), or while a participant account is signed in. A page that loaded the script leaves it behind with a full page load before any other page. |
+
+**Research participants are never tracked**: no study data, study page or
+participant session reaches Google Analytics. reCAPTCHA sees a participant
+only on the registration page, like any visitor.
+
+**How to enable** (`.env`, then `docker compose up -d` — the API and the
+frontend nginx both read them; the CSP follows by itself):
+
+- reCAPTCHA: at <https://www.google.com/recaptcha/admin> create a key of type
+  **Score based (v3)** whose domain list contains `PUBLIC_HOSTNAME` (and
+  `localhost` to try it locally), then set `RECAPTCHA_SITE_KEY` and
+  `RECAPTCHA_SECRET_KEY` (both, or the API refuses to start) and optionally
+  `RECAPTCHA_MIN_SCORE`. Watch the score distribution in the reCAPTCHA
+  console before raising the threshold.
+- Google Analytics: at <https://analytics.google.com> create a GA4 property
+  and a **web data stream** for `PUBLIC_HOSTNAME`, then set
+  `GA_MEASUREMENT_ID=G-…`. In the property, keep Google signals and the ads
+  links off, and choose the data retention (2 months is enough for audience
+  figures). The app sends its own page views (path only); you may turn off
+  the stream's enhanced measurement, which the app does not need.
+
+**GDPR — your decision as the operator.** Turning a service on sends
+personal data of your visitors to Google: reCAPTCHA collects device and
+interaction data and the IP address on the two protected forms (usually
+justified by the legitimate interest in preventing abuse); Google Analytics
+receives page addresses, device data and the IP address of consenting
+visitors and sets cookies (consent-based, ePrivacy). For Google Analytics
+Google acts as your processor (the data processing terms you accept in the
+property's settings); reCAPTCHA runs under Google's Privacy Policy and Terms
+of Service, which let Google use the data to improve the service. Either way
+data may leave the EU (the United States; EU–US Data Privacy Framework).
+Decide whether that fits
+your institution, record it in your register of processing activities, and
+check that the privacy notice — which then describes both services in the
+four languages — matches your setup. Turning a service on changes the Terms
+of Use version (above), so every signed-in person accepts the terms again.
+The CSP details: [OPERATIONS.md](OPERATIONS.md#optional-google-services).
+The end-to-end journeys (`scripts/e2e-*.mjs`) register accounts without a
+browser, so run them against a stack without reCAPTCHA.
 
 ## Testing
 

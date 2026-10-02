@@ -38,7 +38,7 @@ export const nl: PrivacyNoticeText = {
       heading: 'Wat het platform niet doet',
       items: [
         'Geen reclame, geen profilering voor marketing en geen verkoop van gegevens.',
-        'Geen analyse- of trackingtools, en geen cookies van derden die het platform plaatst.',
+        '{trackers}',
       ],
     },
     {
@@ -46,6 +46,7 @@ export const nl: PrivacyNoticeText = {
       paragraphs: [
         'Het platform gebruikt één enkele cookie: de aanmeldcookie (‘yeh_refresh’). Die is strikt noodzakelijk om u aangemeld te houden, kan niet door scripts worden gelezen, is hoogstens 30 dagen geldig en wordt verwijderd wanneer u zich afmeldt.',
         'De webapp bewaart ook onderzoeksantwoorden die de server nog niet bereikten en enkele instellingen in de opslag van uw browser, zodat er niets verloren gaat als de verbinding wegvalt. Ze worden verwijderd wanneer u zich afmeldt.',
+        '{googleCookies}',
       ],
     },
     {
@@ -54,6 +55,8 @@ export const nl: PrivacyNoticeText = {
         'Onderzoeken kunnen video’s, en hun voorbeeldafbeeldingen, tonen van YouTube of van andere websites die het onderzoeksteam kiest. Wanneer ze worden getoond, ontvangt die website uw IP-adres en technische informatie van uw browser. YouTube-video’s worden ingesloten in de privacyvriendelijke modus.',
         'Als de beheerder het verzenden van e-mails heeft ingesteld, worden de e-mails van het platform — uitnodigingen, links om uw e-mailadres te bevestigen en om uw wachtwoord opnieuw in te stellen — via zijn e-maildienst verzonden, die uw e-mailadres ontvangt.',
         'Aan het einde van een onderzoek kan het onderzoeksteam u terugsturen naar de website waar u vandaan kwam (bijvoorbeeld een wervingsplatform zoals Prolific), zodat die uw deelname kan registreren. Het adres dat het team koos, kan uw identificatiecode op die website of in het onderzoek bevatten.',
+        '{recaptcha}',
+        '{analytics}',
       ],
     },
     {
@@ -74,6 +77,14 @@ export const nl: PrivacyNoticeText = {
       ],
     },
   ],
+  google: {
+    noTrackers: 'Geen analyse- of trackingtools, en geen cookies van derden die het platform plaatst.',
+    otherTrackers: 'Geen analyse- of trackingtools buiten de diensten van Google die onder ‘Andere diensten’ worden beschreven, en die alleen werken waar en zoals daar beschreven.',
+    recaptcha: 'Bescherming tegen geautomatiseerd misbruik: de registratiepagina en de pagina ‘Wachtwoord vergeten?’ gebruiken Google reCAPTCHA, een dienst van Google Ireland Limited. Zolang een van deze pagina’s open is, verzamelt reCAPTCHA informatie over uw apparaat en over hoe u de pagina gebruikt — bijvoorbeeld uw IP-adres, gegevens over uw browser en apparaat en muis- en toetsenbordactiviteit — en stuurt die naar Google, dat beoordeelt of u een mens bent. Het platform gebruikt het resultaat alleen om deze twee formulieren te beschermen (zijn gerechtvaardigd belang om misbruik te voorkomen); reCAPTCHA werkt nooit op andere pagina’s of in onderzoeken. Google kan deze gegevens ook in de Verenigde Staten verwerken; het [Privacybeleid] van Google is van toepassing.',
+    analytics: 'Bezoekersmeting, alleen met uw toestemming: als u die in de banner aanvaardt, gebruiken de openbare pagina’s en de onderzoekerspagina’s van het platform Google Analytics, een dienst van Google Ireland Limited, om bezoeken te tellen en te zien welke pagina’s worden gebruikt. Google Analytics ontvangt dan het adres van elke pagina (zonder zoektermen), gegevens over uw browser en apparaat en uw IP-adres, dat het niet bewaart, en plaatst zijn cookies. Advertentiefuncties en Google-signalen staan uit. Het werkt nooit op de pagina’s van een onderzoek, op de pagina’s van een uitnodiging, van het aanmelden of van een gemailde link, en ook niet terwijl een deelnemersaccount is aangemeld: onderzoeksgegevens worden nooit naar Google gestuurd. Google bewaart de meetgegevens gedurende de termijn die de beheerder heeft ingesteld (ten hoogste 14 maanden) en kan ze in de Verenigde Staten verwerken; het [Privacybeleid] van Google is van toepassing. U kunt uw toestemming op elk moment intrekken via ‘Cookie settings’ onderaan deze pagina’s; de cookies worden dan verwijderd.',
+    recaptchaCookies: 'Op de pagina’s voor registratie en wachtwoordherstel kan Google reCAPTCHA de eigen cookies van Google gebruiken voor zijn beveiligingscontrole.',
+    analyticsCookies: 'Als u de bezoekersmeting aanvaardt, plaatst Google Analytics zijn eigen cookies (‘_ga’ en ‘_ga_…’, ten hoogste 13 maanden bewaard); als u weigert, wordt er geen geplaatst, en het intrekken van uw toestemming verwijdert ze.',
+  },
   backupRetentionUnknown: 'Back-ups: kopieën van de database en van geüploade video’s, die alleen worden bewaard om het platform na een storing te herstellen, volgens de bewaarregels van de beheerder. Gegevens die u verwijdert, verdwijnen eruit wanneer ze verlopen.',
   logRetentionUnknown: 'Serverlogboeken: na een beperkte tijd automatisch verwijderd, volgens de bewaarregels van de beheerder.',
   rights: {

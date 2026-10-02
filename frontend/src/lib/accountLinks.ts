@@ -18,6 +18,10 @@ export const AUTH_ERROR_CODES = {
   invalidToken: 'INVALID_TOKEN',
   /** 403 on sign-in with the right password: an administrator suspended the account. */
   accountSuspended: 'ACCOUNT_SUSPENDED',
+  /** 400 on registration and "Forgot your password?" (reCAPTCHA on): no token, or Google did not vouch for it. */
+  captchaFailed: 'CAPTCHA_FAILED',
+  /** 503 on registration (reCAPTCHA on): Google cannot be asked right now. */
+  captchaUnavailable: 'CAPTCHA_UNAVAILABLE',
 } as const
 
 /** 32 random bytes, base64url. */

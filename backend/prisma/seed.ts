@@ -19,7 +19,7 @@ import { config } from '../src/config.js';
 import { prisma } from '../src/lib/prisma.js';
 import { newId } from '../src/lib/ids.js';
 import { avatarColorFor } from '../src/lib/serialize.js';
-import { TERMS_VERSION } from '../src/modules/account/terms.js';
+import { termsVersionInForce } from '../src/modules/account/terms-in-force.js';
 import { ffmpegAvailable, generateThumbnail, probeDurationSec } from '../src/lib/ffmpeg.js';
 
 const execFileAsync = promisify(execFile);
@@ -472,8 +472,8 @@ async function main(): Promise<void> {
   })).map((user) => ({
     ...user,
     emailVerifiedAt: user.createdAt, // demo addresses count as confirmed
-    // Demo accounts accepted the Terms of Use in force.
-    termsVersion: TERMS_VERSION,
+    // Demo accounts accepted the Terms of Use in force (with this server's optional services).
+    termsVersion: termsVersionInForce(),
     termsAcceptedAt: user.createdAt,
   }));
 

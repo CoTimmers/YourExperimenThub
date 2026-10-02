@@ -309,3 +309,29 @@ describe('email delivery and the email confirmation requirement', () => {
     expect(bootConfig({ NODE_ENV: 'development', RESEND_API_KEY: undefined }).stderr).not.toContain('EMAIL DELIVERY');
   });
 });
+
+describe('optional Google services', () => {
+  const siteKey = 'test-recaptcha-site-key-000000000000';
+  const secretKey = 'test-recaptcha-secret-key-00000000000';
+
+  it('are off unless configured; reCAPTCHA needs both keys, Analytics a G- measurement ID', () => {
+    expect(bootedConfig(bootConfig({ RECAPTCHA_SITE_KEY: '', RECAPTCHA_SECRET_KEY: '', GA_MEASUREMENT_ID: '' }))).toMatchObject({
+      RECAPTCHA_SITE_KEY: '',
+      RECAPTCHA_SECRET_KEY: '',
+      RECAPTCHA_MIN_SCORE: 0.5,
+      GA_MEASUREMENT_ID: '',
+    });
+    for (const half of [{ RECAPTCHA_SITE_KEY: siteKey }, { RECAPTCHA_SECRET_KEY: secretKey }]) {
+      const run = bootConfig({ RECAPTCHA_SITE_KEY: '', RECAPTCHA_SECRET_KEY: '', ...half });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('set both RECAPTCHA_SITE_KEY and RECAPTCHA_SECRET_KEY');
+    }
+    expect(bootedConfig(bootConfig({ RECAPTCHA_SITE_KEY: siteKey, RECAPTCHA_SECRET_KEY: secretKey, RECAPTCHA_MIN_SCORE: '0.7', GA_MEASUREMENT_ID: 'G-AB12CD34EF' })))
+      .toMatchObject({ RECAPTCHA_SITE_KEY: siteKey, RECAPTCHA_MIN_SCORE: 0.7, GA_MEASUREMENT_ID: 'G-AB12CD34EF' });
+    for (const [name, value] of [['GA_MEASUREMENT_ID', 'UA-12345-1'], ['RECAPTCHA_MIN_SCORE', '1.5']] as const) {
+      const run = bootConfig({ [name]: value });
+      expect(run.status, value).toBe(1);
+      expect(run.stderr, value).toContain(name);
+    }
+  });
+});

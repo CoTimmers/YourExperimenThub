@@ -44,7 +44,7 @@ export const en = {
       heading: 'What the platform does not do',
       items: [
         'No advertising, no profiling for marketing and no sale of data.',
-        'No analytics or tracking tools, and no third-party cookies set by the platform.',
+        '{trackers}',
       ],
     },
     {
@@ -52,6 +52,7 @@ export const en = {
       paragraphs: [
         'The platform uses a single cookie: the sign-in cookie (“yeh_refresh”). It is strictly necessary to keep you signed in, cannot be read by scripts, is valid for at most 30 days and is removed when you sign out.',
         'The web app also keeps study answers that have not reached the server yet and a few settings in your browser’s storage, so nothing is lost when the connection drops. They are removed when you sign out.',
+        '{googleCookies}',
       ],
     },
     {
@@ -60,6 +61,8 @@ export const en = {
         'Studies can show videos, and their preview images, from YouTube or from other websites chosen by the research team. When they are shown, that website receives your IP address and technical information from your browser. YouTube videos are embedded in its privacy-enhanced mode.',
         'If the operator configured email delivery, the platform’s emails — invitations, email confirmation and password reset links — are sent through its email provider, which receives your email address.',
         'At the end of a study, the research team can send you back to the website you came from (for example a recruitment platform such as Prolific), so that it can record that you took part. The address the team chose may include your identifier on that website or in the study.',
+        '{recaptcha}',
+        '{analytics}',
       ],
     },
     {
@@ -80,6 +83,21 @@ export const en = {
       ],
     },
   ],
+  /**
+   * The optional Google services (README.md "Optional Google services"). The
+   * markers `{trackers}`, `{googleCookies}`, `{recaptcha}` and `{analytics}`
+   * in the sections above are replaced by these texts according to what the
+   * operator enabled (a service that is off leaves its marker out); `[text]`
+   * marks the link to Google's privacy policy.
+   */
+  google: {
+    noTrackers: 'No analytics or tracking tools, and no third-party cookies set by the platform.',
+    otherTrackers: 'No analytics or tracking tools other than the Google services described under “Other services”, which run only where and as described there.',
+    recaptcha: 'Protection against automated abuse: the registration page and the “Forgot your password?” page use Google reCAPTCHA, a service of Google Ireland Limited. While one of these pages is open, reCAPTCHA collects information about your device and how you use the page — such as your IP address, browser and device details, and mouse and keyboard activity — and sends it to Google, which assesses whether you are a person. The platform uses the result only to protect these two forms (its legitimate interest in preventing abuse); reCAPTCHA never runs on other pages or in studies. Google may also process this data in the United States; Google’s [Privacy Policy] applies.',
+    analytics: 'Audience measurement, only with your consent: if you accept it in the banner, the platform’s public pages and researcher pages use Google Analytics, a service of Google Ireland Limited, to count visits and see which pages are used. Google Analytics then receives the address of each page (without search terms), your browser and device details and your IP address, which it does not store, and sets its cookies. Advertising features and Google signals are off. It never runs on study pages, on the pages of an invitation, of signing in or of an emailed link, or while a participant account is signed in: research data is never sent to Google. Google keeps the measurement data for the period the operator set (at most 14 months) and may process it in the United States; Google’s [Privacy Policy] applies. You can withdraw your consent at any time with “Cookie settings” at the bottom of these pages; its cookies are then deleted.',
+    recaptchaCookies: 'On the registration and password reset pages, Google reCAPTCHA may use Google’s own cookies for its security check.',
+    analyticsCookies: 'If you accept the audience measurement, Google Analytics sets its own cookies (“_ga” and “_ga_…”, kept for at most 13 months); if you decline, none is set, and withdrawing your consent deletes them.',
+  },
   /** The backups item while the server has not said how long backups are kept (`{backupDays}` above is PRIVACY_BACKUP_RETENTION_DAYS). */
   backupRetentionUnknown: 'Backups: copies of the database and of uploaded videos, kept only to restore the platform after a failure, according to the operator’s retention rules. Data you delete disappears from them when they expire.',
   /** The server logs item while the server has not said how long logs are kept (`{logDays}` above is PRIVACY_LOG_RETENTION_DAYS). */

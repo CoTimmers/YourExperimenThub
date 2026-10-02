@@ -247,6 +247,32 @@ const EnvSchema = z.object({
   // (README.md "Terms of Use").
   TERMS_GOVERNING_LAW: z.preprocess(emptyAsUndefined, z.string().trim().max(200).optional()),
   TERMS_JURISDICTION: z.preprocess(emptyAsUndefined, z.string().trim().max(200).optional()),
+  // Optional Google services, both OFF unless configured (README.md "Optional
+  // Google services"). Off, nothing of Google is loaded, contacted or allowed
+  // by the CSP; on, the privacy notice and the Terms of Use say so, and the
+  // Terms' version in force carries the service (every account accepts the
+  // terms again, modules/account/terms.ts).
+  //
+  // reCAPTCHA v3 (invisible, score-based) on registration and "Forgot your
+  // password?": both keys or neither (a boot error otherwise). The site key
+  // is public (GET /capabilities); the secret only ever goes to Google's
+  // siteverify and is never logged. A token scoring below RECAPTCHA_MIN_SCORE
+  // (0 = most likely a bot, 1 = most likely a person) is refused.
+  RECAPTCHA_SITE_KEY: z.preprocess(
+    emptyAsUndefined,
+    z.string().trim().regex(/^[A-Za-z0-9_-]{20,100}$/, 'must be a reCAPTCHA v3 site key').optional(),
+  ),
+  RECAPTCHA_SECRET_KEY: z.preprocess(
+    emptyAsUndefined,
+    z.string().trim().regex(/^[A-Za-z0-9_-]{20,100}$/, 'must be a reCAPTCHA v3 secret key').optional(),
+  ),
+  RECAPTCHA_MIN_SCORE: z.preprocess(emptyAsUndefined, z.coerce.number().min(0).max(1).default(0.5)),
+  // Google Analytics 4 (G-XXXXXXXXXX) on the public and researcher pages, only
+  // after a visitor's explicit consent, never in studies or for participants.
+  GA_MEASUREMENT_ID: z.preprocess(
+    emptyAsUndefined,
+    z.string().trim().regex(/^G-[A-Z0-9]{4,20}$/, 'must be a Google Analytics 4 measurement ID such as G-AB12CD34EF').optional(),
+  ),
   // The Compose stack's container log driver (docker-compose.yml passes its
   // LOG_DRIVER); only read to warn when the notice promises a log retention
   // that size-based rotation cannot guarantee. Unset outside Compose.
@@ -307,8 +333,21 @@ export const config = {
   PRIVACY_LOG_RETENTION_DAYS: parsed.data.PRIVACY_LOG_RETENTION_DAYS ?? null,
   TERMS_GOVERNING_LAW: parsed.data.TERMS_GOVERNING_LAW ?? '',
   TERMS_JURISDICTION: parsed.data.TERMS_JURISDICTION ?? '',
+  RECAPTCHA_SITE_KEY: parsed.data.RECAPTCHA_SITE_KEY ?? '',
+  RECAPTCHA_SECRET_KEY: parsed.data.RECAPTCHA_SECRET_KEY ?? '',
+  GA_MEASUREMENT_ID: parsed.data.GA_MEASUREMENT_ID ?? '',
   LOG_DRIVER: parsed.data.LOG_DRIVER ?? '',
 };
+
+// reCAPTCHA needs its two keys: a site key alone would show the widget to
+// every visitor and refuse every registration; a secret alone checks nothing.
+if (Boolean(config.RECAPTCHA_SITE_KEY) !== Boolean(config.RECAPTCHA_SECRET_KEY)) {
+  console.error(
+    'FATAL: set both RECAPTCHA_SITE_KEY and RECAPTCHA_SECRET_KEY (reCAPTCHA v3 keys of the same site, '
+      + 'https://www.google.com/recaptcha/admin), or neither (README.md "Optional Google services").',
+  );
+  process.exit(1);
+}
 
 // Fail closed: the public development secret (or any short one) is accepted
 // only when NODE_ENV is explicitly `development` or `test`. An unset NODE_ENV

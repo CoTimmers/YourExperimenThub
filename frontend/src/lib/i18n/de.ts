@@ -96,6 +96,12 @@ export const de: ParticipantStrings = {
     emailConfirmed: 'Vielen Dank, Ihre E-Mail-Adresse ist bestätigt.',
     newConfirmationLink: 'Einen neuen Bestätigungslink können Sie in Ihren Kontoeinstellungen senden.',
     openAccountSettings: 'Kontoeinstellungen öffnen',
+    captchaFailed: 'Die Sicherheitsprüfung ist fehlgeschlagen. Bitte laden Sie die Seite neu und versuchen Sie es erneut.',
+    captchaUnavailable: 'Die Sicherheitsprüfung ist gerade nicht erreichbar. Bitte versuchen Sie es in einigen Minuten erneut.',
+    captchaLoadFailed: 'Die Sicherheitsprüfung (Google reCAPTCHA) konnte nicht geladen werden. Prüfen Sie Ihre Internetverbindung, erlauben Sie sie in Ihrem Inhaltsblocker, falls Sie einen verwenden, und versuchen Sie es erneut.',
+    recaptchaNotice: 'Diese Website ist durch reCAPTCHA geschützt, und es gelten die {privacy} und die {terms} von Google.',
+    recaptchaPrivacy: 'Datenschutzerklärung',
+    recaptchaTerms: 'Nutzungsbedingungen',
   },
   study: {
     preparing: 'Ihre Studie wird vorbereitet…',

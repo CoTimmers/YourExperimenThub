@@ -4,7 +4,8 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
 import { AppError, unauthorized } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
-import { TERMS_ERROR_CODES, termsAccepted } from '../modules/account/terms.js';
+import { termsAccepted } from '../modules/account/terms-in-force.js';
+import { TERMS_ERROR_CODES } from '../modules/account/terms.js';
 
 export interface AuthUser {
   id: string;
@@ -19,7 +20,7 @@ export interface RequestUser extends AuthUser {
   emailVerified: boolean;
   /** A platform administrator (granted by the operator's CLI); modules/admin. */
   isAdmin: boolean;
-  /** The account accepted the Terms of Use in force (`termsVersion` = TERMS_VERSION). */
+  /** The account accepted the Terms of Use in force (`termsVersion` = `termsVersionInForce()`). */
   termsAccepted: boolean;
 }
 

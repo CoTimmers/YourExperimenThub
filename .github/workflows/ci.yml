@@ -419,6 +419,11 @@ jobs:
             x-frame-options referrer-policy permissions-policy cross-origin-opener-policy; do
             grep -qi "^$header:" <<<"$headers" || { echo "missing $header"; echo "$headers"; exit 1; }
           done
+          # The optional Google services are off here: the policy allows nothing of Google
+          # (each service's additions: scripts/test_nginx_csp.py).
+          if grep -i '^content-security-policy:' <<<"$headers" | grep -qi google; then
+            echo "the default Content-Security-Policy allows Google"; echo "$headers"; exit 1
+          fi
       - name: Smoke journey (auth cookies, upload, stream, social, search, export, deletion)
         run: node scripts/e2e-smoke.mjs "https://$E2E_HOST"
         env:

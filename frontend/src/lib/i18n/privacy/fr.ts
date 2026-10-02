@@ -38,7 +38,7 @@ export const fr: PrivacyNoticeText = {
       heading: 'Ce que la plateforme ne fait pas',
       items: [
         'Pas de publicité, pas de profilage à des fins de marketing et pas de vente de données.',
-        'Aucun outil d’analyse d’audience ou de suivi, et aucun cookie tiers déposé par la plateforme.',
+        '{trackers}',
       ],
     },
     {
@@ -46,6 +46,7 @@ export const fr: PrivacyNoticeText = {
       paragraphs: [
         'La plateforme utilise un seul cookie : le cookie de connexion (« yeh_refresh »). Il est strictement nécessaire pour vous garder connecté(e), ne peut pas être lu par des scripts, est valable au plus 30 jours et est supprimé lorsque vous vous déconnectez.',
         'L’application conserve aussi dans le stockage de votre navigateur les réponses à l’étude qui ne sont pas encore parvenues au serveur et quelques réglages, afin que rien ne soit perdu en cas de coupure de connexion. Ils sont supprimés lorsque vous vous déconnectez.',
+        '{googleCookies}',
       ],
     },
     {
@@ -54,6 +55,8 @@ export const fr: PrivacyNoticeText = {
         'Les études peuvent afficher des vidéos, et leurs images d’aperçu, de YouTube ou d’autres sites choisis par l’équipe de recherche. Lorsqu’elles sont affichées, ce site reçoit votre adresse IP et des informations techniques de votre navigateur. Les vidéos YouTube sont intégrées dans leur mode de confidentialité renforcée.',
         'Si l’exploitant a configuré l’envoi d’e-mails, les e-mails de la plateforme — invitations, liens de confirmation d’adresse et de réinitialisation du mot de passe — sont envoyés par son prestataire d’e-mails, qui reçoit votre adresse e-mail.',
         'À la fin d’une étude, l’équipe de recherche peut vous renvoyer vers le site d’où vous venez (par exemple une plateforme de recrutement comme Prolific) pour qu’il enregistre votre participation. L’adresse choisie par l’équipe peut contenir votre identifiant sur ce site ou dans l’étude.',
+        '{recaptcha}',
+        '{analytics}',
       ],
     },
     {
@@ -74,6 +77,14 @@ export const fr: PrivacyNoticeText = {
       ],
     },
   ],
+  google: {
+    noTrackers: 'Aucun outil d’analyse d’audience ou de suivi, et aucun cookie tiers déposé par la plateforme.',
+    otherTrackers: 'Aucun outil d’analyse d’audience ou de suivi en dehors des services de Google décrits sous « Autres services », qui ne fonctionnent que là et de la manière qui y est décrite.',
+    recaptcha: 'Protection contre les abus automatisés : la page d’inscription et la page « Mot de passe oublié ? » utilisent Google reCAPTCHA, un service de Google Ireland Limited. Tant que l’une de ces pages est ouverte, reCAPTCHA collecte des informations sur votre appareil et sur la façon dont vous utilisez la page — par exemple votre adresse IP, des données sur votre navigateur et votre appareil, l’activité de la souris et du clavier — et les transmet à Google, qui évalue si vous êtes une personne. La plateforme n’utilise le résultat que pour protéger ces deux formulaires (son intérêt légitime à prévenir les abus) ; reCAPTCHA ne fonctionne jamais sur d’autres pages ni dans les études. Google peut aussi traiter ces données aux États-Unis ; les [Règles de confidentialité] de Google s’appliquent.',
+    analytics: 'Mesure d’audience, uniquement avec votre consentement : si vous l’acceptez dans le bandeau, les pages publiques et les pages des chercheurs de la plateforme utilisent Google Analytics, un service de Google Ireland Limited, pour compter les visites et voir quelles pages sont utilisées. Google Analytics reçoit alors l’adresse de chaque page (sans les termes de recherche), des données sur votre navigateur et votre appareil et votre adresse IP, qu’il ne conserve pas, et dépose ses cookies. Les fonctions publicitaires et Google Signals sont désactivés. Il ne fonctionne jamais sur les pages d’une étude, sur les pages d’une invitation, de connexion ou d’un lien envoyé par e-mail, ni lorsqu’un compte participant est connecté : aucune donnée de recherche n’est envoyée à Google. Google conserve les données de mesure pendant la durée choisie par l’exploitant (au plus 14 mois) et peut les traiter aux États-Unis ; les [Règles de confidentialité] de Google s’appliquent. Vous pouvez retirer votre consentement à tout moment avec « Cookie settings » en bas de ces pages ; ses cookies sont alors supprimés.',
+    recaptchaCookies: 'Sur les pages d’inscription et de réinitialisation du mot de passe, Google reCAPTCHA peut utiliser les cookies propres à Google pour sa vérification de sécurité.',
+    analyticsCookies: 'Si vous acceptez la mesure d’audience, Google Analytics dépose ses propres cookies (« _ga » et « _ga_… », conservés au plus 13 mois) ; si vous refusez, aucun n’est déposé, et le retrait de votre consentement les supprime.',
+  },
   backupRetentionUnknown: 'Sauvegardes : copies de la base de données et des vidéos publiées, conservées uniquement pour restaurer la plateforme après une panne, selon les règles de conservation de l’exploitant. Les données que vous supprimez en disparaissent à leur expiration.',
   logRetentionUnknown: 'Journaux du serveur : supprimés automatiquement après une durée limitée, selon les règles de conservation de l’exploitant.',
   rights: {

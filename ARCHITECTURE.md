@@ -379,7 +379,14 @@ production behaviour.
   work only, and never stored or logged; keyless enrichment falls back to
   public oEmbed fields.
   Email delivery (Resend: invitations, password reset, email confirmation) is
-  the only operator-provided integration.
+  the only operator-provided integration besides two optional Google services,
+  off by default (README.md "Optional Google services"): reCAPTCHA v3 on
+  registration and "Forgot your password?" (verified server-side by
+  `lib/recaptcha.ts` before any other work) and Google Analytics 4 after an
+  explicit consent on public and researcher pages only. A page that loaded
+  either script leaves it behind with a full page load before showing any
+  other page (frontend `lib/thirdPartyPages.ts`), so no Google code ever runs
+  in a study.
 - React escaping + no `dangerouslySetInnerHTML`; embedded players are built
   only from validated YouTube IDs on a fixed origin, direct streams only from
   `http(s)` URLs; media served with exact Content-Type. Security headers are
@@ -388,7 +395,8 @@ production behaviour.
   `connect-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`; media
   and images from any HTTPS origin, because researchers host direct videos
   and thumbnails where they like — the trade-off is documented in
-  OPERATIONS.md "Security headers"), HSTS (TLS overlay), `nosniff`,
+  OPERATIONS.md "Security headers"; an enabled optional Google service adds
+  exactly its own origins), HSTS (TLS overlay), `nosniff`,
   `X-Frame-Options`, `Referrer-Policy: strict-origin-when-cross-origin`
   (YouTube embeds need the origin), a `Permissions-Policy` that delegates the
   player's features to the YouTube embed only, COOP and CORP `same-origin`.

@@ -17,7 +17,9 @@ import {
   withLanguageParam,
 } from '../lib/i18n/participant.ts'
 import { useModalFocus } from '../lib/modalFocus.ts'
-import { TERMS_ERROR_CODES, TERMS_REQUIRED_EVENT, TERMS_VERSION, acceptedCurrentTerms } from '../lib/terms.ts'
+import { normalizePlatformCapabilities } from '../lib/platformCapabilities.ts'
+import { TERMS_ERROR_CODES, TERMS_REQUIRED_EVENT, TERMS_VERSION, acceptedCurrentTerms, termsVersionShown } from '../lib/terms.ts'
+import { loadPlatformCapabilities, usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 import ParticipantLoading from './ParticipantLoading.tsx'
 
 /**
@@ -78,9 +80,15 @@ function useGateLanguage(active: boolean, accountType: string | undefined): Part
   return studyLanguage ?? (accountType === 'participant' ? preferredParticipantLanguage(location.search) : 'en')
 }
 
+/** The text's version of an accepted version (`2026-10-02+recaptcha` → `2026-10-02`). */
+function textVersionOf(version: string | null | undefined): string {
+  return (version ?? '').split('+', 1)[0]!
+}
+
 /**
  * The Terms of Use gate (API-CONTRACT.md "Terms of Use"): a signed-in
- * account that has not accepted `TERMS_VERSION` is asked to, in a modal
+ * account that has not accepted the version in force — `TERMS_VERSION` plus
+ * the optional services the server runs (`termsVersionShown`) — is asked to, in a modal
  * that replaces the page — nothing behind it runs, so nothing is refused
  * (the API answers 403 TERMS_NOT_ACCEPTED to any change before). The terms,
  * the privacy notice, the account settings (download, deletion) and the
@@ -91,18 +99,23 @@ function useGateLanguage(active: boolean, accountType: string | undefined): Part
 export default function TermsGate({ children }: { children: ReactNode }) {
   const { user, refreshUser } = useAuth()
   const location = useLocation()
+  const { capabilities, failed } = usePlatformCapabilities()
+  // The version this page shows: null while the server's services are unknown.
+  const inForce = capabilities || failed ? termsVersionShown(capabilities) : null
   const [serverAhead, setServerAhead] = useState(false)
   useEffect(() => {
     // The API refused a change for the terms. When the server's version is
-    // not the one this page shows, the page is older than the terms in force
-    // and must be reloaded to show them; otherwise the account's acceptance
-    // is re-read (the gate below then asks for the terms if needed).
+    // not the one this page shows (newer terms, or the operator turned an
+    // optional service on or off since the page was loaded), the page must
+    // be reloaded to show them; otherwise the account's acceptance is re-read
+    // (the gate below then asks for the terms if needed).
     let cancelled = false
     const onRequired = () => {
-      getPlatformCapabilities().then((capabilities) => {
+      getPlatformCapabilities().then((fresh) => {
         if (cancelled) return
-        const version = capabilities.terms.version
-        if (version && version !== TERMS_VERSION) setServerAhead(true)
+        const version = fresh.terms.version
+        const shown = inForce ?? termsVersionShown(normalizePlatformCapabilities(fresh))
+        if (version && version !== shown) setServerAhead(true)
         else void refreshUser()
       }, () => { /* Unknown: the next refused request asks again. */ })
     }
@@ -111,16 +124,19 @@ export default function TermsGate({ children }: { children: ReactNode }) {
       cancelled = true
       window.removeEventListener(TERMS_REQUIRED_EVENT, onRequired)
     }
-  }, [refreshUser])
+  }, [inForce, refreshUser])
 
-  const needsAcceptance = Boolean(user) && !acceptedCurrentTerms(user)
+  // Until the server's services are known, only an older text asks (the full version follows).
+  const needsAcceptance = Boolean(user) && (inForce !== null
+    ? !acceptedCurrentTerms(user, inForce)
+    : textVersionOf(user?.termsVersion) !== TERMS_VERSION)
   const needsReload = Boolean(user) && !needsAcceptance && serverAhead
   const active = needsAcceptance || needsReload
   const language = useGateLanguage(active, user?.accountType)
   if (!active) return children
   const open = OPEN_PATHS.includes(location.pathname)
   const panel = language
-    ? <TermsAcceptance language={language} reload={needsReload} modal={!open} />
+    ? <TermsAcceptance language={language} reload={needsReload} modal={!open} version={inForce} />
     : <ParticipantLoading />
   if (open) {
     return (
@@ -135,7 +151,7 @@ export default function TermsGate({ children }: { children: ReactNode }) {
 
 const KEEP_OPEN = () => {}
 
-function TermsAcceptance({ language, reload, modal }: { language: ParticipantLanguage; reload: boolean; modal: boolean }) {
+function TermsAcceptance({ language, reload, modal, version }: { language: ParticipantLanguage; reload: boolean; modal: boolean; version: string | null }) {
   const dictionary = useParticipantDictionary(language)
   // While the dialog replaces the page, the chrome (footer, <html lang>) speaks its language.
   useStudyLanguage(modal ? language : null)
@@ -154,7 +170,8 @@ function TermsAcceptance({ language, reload, modal }: { language: ParticipantLan
     setSaving(true)
     setError(null)
     try {
-      updateUser(await acceptTerms(TERMS_VERSION))
+      const target = version ?? termsVersionShown(await loadPlatformCapabilities().catch(() => null))
+      updateUser(await acceptTerms(target))
       // Study answers the API refused meanwhile are delivered now.
       resumeParticipantOutbox()
     } catch (err) {

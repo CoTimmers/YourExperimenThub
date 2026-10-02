@@ -421,13 +421,70 @@ fieldset.field {
   font-size: 12px;
 }
 
-.site-footer a {
+.site-footer a,
+.site-footer .link-button {
   color: var(--text-2);
 }
 
 .site-footer a:hover,
-.site-footer a:focus-visible {
+.site-footer a:focus-visible,
+.site-footer .link-button:hover,
+.site-footer .link-button:focus-visible {
   color: var(--text);
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Google reCAPTCHA (optional, registration and "Forgot your password?"): the
+   floating badge is hidden; the forms show Google's attribution text instead
+   (components/RecaptchaNotice.tsx), as Google allows. */
+.grecaptcha-badge {
+  visibility: hidden;
+}
+
+/* The analytics consent banner (optional Google Analytics, components/AnalyticsConsent.tsx). */
+.consent-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  z-index: 350;
+  transform: translateX(-50%);
+  width: min(640px, calc(100% - 32px));
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .35);
+  line-height: 1.5;
+}
+
+.consent-banner h2 {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.consent-banner p {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.consent-banner a {
+  color: var(--link);
+}
+
+.consent-banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 @media (max-width: 640px) {

@@ -47,9 +47,11 @@ COPY --from=infra nginx-main.conf /etc/nginx/nginx.conf
 COPY --from=infra nginx.conf /etc/nginx/conf.d/default.conf
 
 # Start-time settings, rendered by the stock entrypoint into /tmp/nginx/conf.d:
-#   - 15-yeh-edge.envsh creates that directory and validates
-#     NGINX_TRUSTED_PROXIES (trusted upstream, realip) and NGINX_HSTS
-#     (sourced; must be executable to be picked up);
+#   - 15-yeh-edge.envsh creates that directory, validates
+#     NGINX_TRUSTED_PROXIES (trusted upstream, realip) and NGINX_HSTS, and
+#     chooses the CSP additions of the optional Google services from
+#     RECAPTCHA_SITE_KEY / GA_MEASUREMENT_ID (sourced; must be executable to
+#     be picked up);
 #   - 20-envsubst-on-templates.sh (stock) renders templates/*.template.
 #     NGINX_ENVSUBST_FILTER restricts substitution to NGINX_* variables so
 #     nginx's own $vars are never touched.

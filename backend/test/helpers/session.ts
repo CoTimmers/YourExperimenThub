@@ -34,6 +34,8 @@ export interface RegisterBody {
   contactAgain?: boolean;
   /** Participants only: the study link's language (the email confirmation's language). */
   language?: string;
+  /** reCAPTCHA's token (checked only when the test turned reCAPTCHA on). */
+  captchaToken?: string;
 }
 
 /** A valid registration: researchers get a handle and display name, participants credentials only. */

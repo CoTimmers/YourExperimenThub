@@ -100,6 +100,12 @@ export const nl: ParticipantStrings = {
     emailConfirmed: 'Bedankt, uw e-mailadres is bevestigd.',
     newConfirmationLink: 'U kunt een nieuwe bevestigingslink versturen vanuit uw accountinstellingen.',
     openAccountSettings: 'Uw accountinstellingen openen',
+    captchaFailed: 'De beveiligingscontrole is mislukt. Laad de pagina opnieuw en probeer het nog eens.',
+    captchaUnavailable: 'De beveiligingscontrole is op dit moment niet bereikbaar. Probeer het over enkele minuten opnieuw.',
+    captchaLoadFailed: 'De beveiligingscontrole (Google reCAPTCHA) kon niet worden geladen. Controleer uw internetverbinding, sta haar toe in uw contentblokkering als u die gebruikt, en probeer het opnieuw.',
+    recaptchaNotice: 'Deze site wordt beschermd door reCAPTCHA en het {privacy} en de {terms} van Google zijn van toepassing.',
+    recaptchaPrivacy: 'Privacybeleid',
+    recaptchaTerms: 'Servicevoorwaarden',
   },
   study: {
     preparing: 'Uw onderzoek wordt voorbereid…',

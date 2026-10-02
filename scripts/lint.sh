@@ -5,7 +5,8 @@
 #   1. pin policy (scripts/check-pins.py): actions by commit SHA, images by
 #      digest, lockfile-only installs, Dependabot coverage; the scanner
 #      exceptions are justified, scoped and expire within 90 days
-#      (scripts/check-exceptions.py); both checkers' tests;
+#      (scripts/check-exceptions.py); both checkers' tests, and the frontend
+#      nginx's CSP per optional Google service (scripts/test_nginx_csp.py);
 #   2. every shell script: `bash -n`/`sh -n`, then ShellCheck (`-x`, all
 #      severities);
 #   3. the Node scripts under scripts/: `node --check`;

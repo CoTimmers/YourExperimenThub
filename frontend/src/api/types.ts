@@ -52,7 +52,8 @@ export interface User {
   isAdmin?: boolean
   /**
    * The Terms of Use version the account accepted (`''` = none) and when.
-   * When it is not the version this build shows (`TERMS_VERSION`), the app
+   * When it is not the version in force (`TERMS_VERSION` plus the server's
+   * optional services, `termsVersionShown`), the app
    * asks for the new terms before anything else (`TermsGate`).
    */
   termsVersion: string

@@ -13,6 +13,13 @@ export const de: TermsText = {
     missing: 'Der Betreiber dieser Installation hat seinen Namen und seine Kontaktadresse noch nicht veröffentlicht.',
   },
   privacyNote: 'Wie personenbezogene Daten verarbeitet werden, erklären die [Datenschutzhinweise].',
+  google: {
+    heading: 'Google-Dienste, die diese Plattform nutzt',
+    recaptcha: 'Die Registrierung und das Zurücksetzen des Passworts sind durch Google reCAPTCHA vor automatisiertem Missbrauch geschützt; dafür gelten die {privacy} und die {terms} von Google.',
+    analytics: 'Nur mit Ihrer Einwilligung misst der Betreiber die Reichweite der öffentlichen Seiten und der Forscherseiten der Plattform mit Google Analytics. Sie können Ihre Einwilligung jederzeit über „Cookie settings“ unten auf diesen Seiten widerrufen. Studienseiten und Studienteilnehmende werden nie gemessen.',
+    privacy: 'Datenschutzerklärung',
+    terms: 'Nutzungsbedingungen',
+  },
   sections: [
     {
       heading: '1. Über diese Bedingungen',
