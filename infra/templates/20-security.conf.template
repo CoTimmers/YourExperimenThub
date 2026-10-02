@@ -1,4 +1,5 @@
-# YourExperimenThub — HSTS header value (Strict-Transport-Security).
+# YourExperimenThub — HSTS header value (Strict-Transport-Security) and the
+# Content-Security-Policy additions of the optional Google services.
 #
 # Rendered at container start like 10-real-ip.conf.template. NGINX_HSTS is
 # validated by /docker-entrypoint.d/15-yeh-edge.envsh (max-age=<seconds>, then
@@ -7,4 +8,19 @@
 # is empty. infra/nginx.conf adds it with the other security headers.
 map $host $yeh_hsts {
     default "${NGINX_HSTS}";
+}
+
+# Origins appended to the CSP's script-src, connect-src and frame-src
+# (infra/nginx.conf), each starting with a space: fixed strings chosen by
+# 15-yeh-edge.envsh from whether RECAPTCHA_SITE_KEY and GA_MEASUREMENT_ID are
+# set — never the values themselves. Empty (the default): the policy allows
+# nothing of Google.
+map $host $yeh_csp_script {
+    default "${NGINX_CSP_SCRIPT_EXTRA}";
+}
+map $host $yeh_csp_connect {
+    default "${NGINX_CSP_CONNECT_EXTRA}";
+}
+map $host $yeh_csp_frame {
+    default "${NGINX_CSP_FRAME_EXTRA}";
 }

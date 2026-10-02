@@ -40,7 +40,7 @@ applies the same check as `GET /videos/:id`:
 ## Capabilities
 | Method | Path | Auth | Returns |
 |---|---|---|---|
-| GET | /capabilities | – | `{ videoUploads: boolean, accountEmails: boolean, emailVerificationRequired: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays }, terms: { version, governingLaw, jurisdiction } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `accountEmails`: password reset and email confirmation links can be sent (email delivery configured — `RESEND_API_KEY` — or a development/test server, which prints them; [Auth](#password-reset-and-email-confirmation)); `false` hides "Forgot your password?". `emailVerificationRequired`: researchers must confirm their address before research actions (`EMAIL_VERIFICATION_REQUIRED`, default `true`). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload (a direct visit explains it) but keeps "Your videos" (`/studio`); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR"), and `logRetentionDays`: the longest time server logs are kept (`PRIVACY_LOG_RETENTION_DAYS`, whole days 1–3650, or `null` when the operator states none; OPERATIONS.md "Logs") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured. `terms`: the [Terms of Use](#terms-of-use) — `version` in force (`TERMS_VERSION`), and the governing law and the competent courts as the operator names them (`TERMS_GOVERNING_LAW`, `TERMS_JURISDICTION`, ≤ 200 characters each, `""` when not configured; the API warns at startup in production while they are unset); the web app's `/terms` page shows them |
+| GET | /capabilities | – | `{ videoUploads: boolean, accountEmails: boolean, emailVerificationRequired: boolean, privacy: { operatorName, contactEmail, policyUrl, backupRetentionDays, logRetentionDays }, recaptchaSiteKey, gaMeasurementId, terms: { version, governingLaw, jurisdiction } }` — what this server offers, read by the web app before anyone signs in (operator configuration only). `accountEmails`: password reset and email confirmation links can be sent (email delivery configured — `RESEND_API_KEY` — or a development/test server, which prints them; [Auth](#password-reset-and-email-confirmation)); `false` hides "Forgot your password?". `emailVerificationRequired`: researchers must confirm their address before research actions (`EMAIL_VERIFICATION_REQUIRED`, default `true`). `videoUploads`: `POST /videos` accepts uploads (`VIDEO_UPLOADS_ENABLED=true`; **off by default**). Off, the upload route answers `403 UPLOADS_DISABLED` and the web app hides Upload (a direct visit explains it) but keeps "Your videos" (`/studio`); videos already stored stay playable, editable and deletable, and studies can still use them. `privacy`: who runs this installation and how to reach them about personal data (`PRIVACY_OPERATOR_NAME`, `PRIVACY_CONTACT_EMAIL`) and the operator's own full privacy policy (`PRIVACY_POLICY_URL`, an `http(s)` URL), each `""` when not configured, and `backupRetentionDays`: the longest time backups keep data, deleted data included (`PRIVACY_BACKUP_RETENTION_DAYS`, whole days 1–3650, default 30; OPERATIONS.md "Retention and GDPR"), and `logRetentionDays`: the longest time server logs are kept (`PRIVACY_LOG_RETENTION_DAYS`, whole days 1–3650, or `null` when the operator states none; OPERATIONS.md "Logs") — the web app's privacy notice (`/privacy`) shows them. In production the API warns at startup while the name or the address is unset and no policy URL is configured. `recaptchaSiteKey`: the public reCAPTCHA v3 site key when the operator enabled reCAPTCHA (`RECAPTCHA_SITE_KEY` + `RECAPTCHA_SECRET_KEY`; [below](#bot-protection-recaptcha)), else `""`; `gaMeasurementId`: the Google Analytics 4 measurement ID (`GA_MEASUREMENT_ID`, `G-…`) when enabled, else `""` — the web app measures the public and researcher pages after the visitor's consent only, never study pages or participants (README.md "Optional Google services"). `terms`: the [Terms of Use](#terms-of-use) — `version` in force (`TERMS_VERSION` plus `+recaptcha` / `+analytics` for each enabled optional service), and the governing law and the competent courts as the operator names them (`TERMS_GOVERNING_LAW`, `TERMS_JURISDICTION`, ≤ 200 characters each, `""` when not configured; the API warns at startup in production while they are unset); the web app's `/terms` page shows them |
 
 Researcher-only integrations are `GET /research/capabilities` (below). The web
 app reads both field by field (frontend `lib/platformCapabilities.ts` and
@@ -51,13 +51,13 @@ answers).
 | Method | Path | Auth | Body | Returns |
 |---|---|---|---|---|
 | GET | /auth/registration-options | – | – | `{ researcherSignup: "open" \| "code" \| "closed" }` |
-| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true, termsVersion }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, termsVersion, contactAgain?, language? }` (`language` ∈ `en \| fr \| nl \| de`, default `en`: the study link's language, for the confirmation email) — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie; an email confirmation link is sent ([below](#password-reset-and-email-confirmation)). `409 TERMS_CHANGED` when `termsVersion` is not the version in force ([Terms of Use](#terms-of-use)) |
+| POST | /auth/register | – | researcher `{ accountType: "researcher", email, password, handle, displayName, researcherSignupCode?, privacyNoticeAcknowledged: true, termsVersion, captchaToken? }`; participant `{ accountType: "participant", email, password, privacyNoticeAcknowledged: true, termsVersion, contactAgain?, language?, captchaToken? }` (`language` ∈ `en \| fr \| nl \| de`, default `en`: the study link's language, for the confirmation email; `captchaToken`: [reCAPTCHA](#bot-protection-recaptcha), ≤ 10 000 characters) — any other field is `400 VALIDATION` (see below) | `201 { user, accessToken }` + session cookie; an email confirmation link is sent ([below](#password-reset-and-email-confirmation)). `409 TERMS_CHANGED` when `termsVersion` is not the version in force ([Terms of Use](#terms-of-use)). With reCAPTCHA on: `400 CAPTCHA_FAILED`, `503 CAPTCHA_UNAVAILABLE` (checked first) |
 | POST | /auth/login | – | `{ email, password }` | `{ user, accessToken }` + session cookie; `401` "Invalid credentials"; `403 ACCOUNT_SUSPENDED` for a [suspended](#administration) account (only with the right password) |
 | POST | /auth/refresh | cookie + `X-YEH-Session: 1` | – | `{ user, accessToken }` + rotated session cookie |
 | POST | /auth/logout | cookie + `X-YEH-Session: 1` | – | `204`, deletes the presented refresh token and clears the cookie (idempotent; no Bearer needed) |
 | PATCH | /auth/password | ✓ | `{ currentPassword, newPassword, language? }` | `{ user, accessToken }` + new session cookie; every other session is ended, and the address gets a ["your password was changed"](#password-reset-and-email-confirmation) email (in `language`, default `en`). A wrong `currentPassword` is `401`; wrong passwords count toward the account's re-authentication lock ([Account](#account)): `429 RATE_LIMITED` while locked |
 | GET | /auth/me | ✓ | – | `{ user }` |
-| POST | /auth/password/forgot | – | `{ email, language? }` | `202 { status: "accepted" }` whether or not an account has this address; `503 EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email. 10 per 15 min per IP |
+| POST | /auth/password/forgot | – | `{ email, language?, captchaToken? }` | `202 { status: "accepted" }` whether or not an account has this address; `503 EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email; with [reCAPTCHA](#bot-protection-recaptcha) on, `400 CAPTCHA_FAILED` (whatever the address). 10 per 15 min per IP |
 | POST | /auth/password/reset | – | `{ token, password, language? }` (password: 8–128 characters, as at registration; `language`: the link's, for the "your password was changed" email) | `204`; `400 INVALID_TOKEN` |
 | POST | /auth/email/verify | – | `{ token }` | `{ emailVerified: true }`; `400 INVALID_TOKEN` |
 | POST | /auth/email/verification | ✓ | `{ language? }` | `202 { status: "sent" }` — a new confirmation link for the signed-in account; `409 CONFLICT` already confirmed; `429 RATE_LIMITED` (+ `retry-after`) past 3 links an hour; `503 EMAIL_DELIVERY_UNAVAILABLE`. 5 per 15 min per account |
@@ -120,6 +120,24 @@ deleted stays taken until its purge has finished (usually before `DELETE
 /account` answers; see [Account](#account)), with exactly the same answer as
 for any existing account — nothing reveals that a deletion is pending. Unknown-email and wrong-password
 logins take the same bcrypt time.
+
+### Bot protection (reCAPTCHA)
+Off unless the operator sets `RECAPTCHA_SITE_KEY` and `RECAPTCHA_SECRET_KEY`
+(both or neither: the API refuses to start otherwise). On, `GET
+/capabilities` publishes the site key and the web app loads reCAPTCHA v3 on
+the registration and "Forgot your password?" pages only, sending a token for
+the action `register` or `forgot_password` as `captchaToken`. Before any
+other work — the terms version, the researcher code, the address lookup — the
+API asks Google's `siteverify` (secret + token; not the client's IP address;
+5 s timeout). Google must answer `success`, the expected action, the
+hostname of `PUBLIC_APP_URL` and a score ≥ `RECAPTCHA_MIN_SCORE` (default
+0.5); otherwise — or without a token — `400 CAPTCHA_FAILED`. When Google
+cannot be asked (network, timeout, an error answer, a secret Google refuses):
+registration answers `503 CAPTCHA_UNAVAILABLE` (fails closed), "Forgot your
+password?" goes on and answers its usual `202` (the per-address and
+per-client caps still bound it). Neither the secret nor a token is ever
+logged. Off, `captchaToken` is accepted and ignored, and Google is never
+contacted.
 
 ### Password reset and email confirmation
 One-time links sent by email: `${PUBLIC_APP_URL}/reset-password[?lang=xx]#<token>`
@@ -316,9 +334,14 @@ the choice and the counts.
 ### Terms of Use
 The platform's Terms of Use (the web app's `/terms`, en/fr/nl/de) have a
 version, `TERMS_VERSION` (backend `modules/account/terms.ts`, frontend
-`lib/terms.ts`, drift-tested; `GET /capabilities` → `terms.version`), bumped
-when the text changes in substance. Registration records the version
-accepted ([Auth](#auth)); `POST /account/terms` accepts a new one.
+`lib/terms.ts`, drift-tested), bumped when the text changes in substance.
+The text has a clause for each optional Google service the operator enabled
+(reCAPTCHA, Google Analytics), so the **version in force** is
+`TERMS_VERSION` plus `+recaptcha` and/or `+analytics` (e.g.
+`2026-10-02+recaptcha+analytics`; `GET /capabilities` → `terms.version`;
+frontend `termsVersionFor`, drift-tested): enabling or disabling a service
+is a new version. Registration records the version accepted
+([Auth](#auth)); `POST /account/terms` accepts a new one.
 
 An account whose accepted version is not the one in force may still read
 (`GET`, `HEAD`, `OPTIONS`), accept the terms (`POST /account/terms`), sign

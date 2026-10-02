@@ -10,12 +10,15 @@ import { AppError, conflict, forbidden, rateLimited, unauthorized } from '../../
 import { authLimit, passwordForgotLimit, verificationEmailLimit } from '../../lib/rate-limits.js';
 import { avatarColorFor, toOwnUser } from '../../lib/serialize.js';
 import { TermsVersionSchema } from '../account/schemas.js';
-import { TERMS_VERSION, termsChanged } from '../account/terms.js';
+import { termsVersionInForce } from '../account/terms-in-force.js';
+import { termsChanged } from '../account/terms.js';
+import { CAPTCHA_ACTIONS, verifyCaptcha } from '../../lib/recaptcha.js';
 import { accountEmailsAvailable, notifyPasswordChanged, requestPasswordReset, sendAccountLink } from './account-emails.js';
 import { claimAccountToken, findUsableAccountToken, supersedeAccountTokens } from './account-tokens.js';
 import { assertReauthAllowed, recordReauthFailure } from './reauth.js';
 import {
   AUTH_ERROR_CODES,
+  CaptchaTokenSchema,
   EmailLanguageSchema,
   EmailSchema,
   ForgotPasswordSchema,
@@ -71,6 +74,8 @@ const RegisterSchema = z.discriminatedUnion('accountType', [
     privacyNoticeAcknowledged: PrivacyNoticeAcknowledgedSchema,
     // The required "I accept the Terms of Use" box: the version the form showed.
     termsVersion: TermsVersionSchema,
+    // reCAPTCHA's token, when the operator enabled it (lib/recaptcha.ts).
+    captchaToken: CaptchaTokenSchema,
   }).strict(),
   z.object({
     accountType: z.literal('participant'),
@@ -84,6 +89,7 @@ const RegisterSchema = z.discriminatedUnion('accountType', [
     // The language of the study link the participant came from (`?lang=`):
     // the email confirmation is written in it.
     language: EmailLanguageSchema,
+    captchaToken: CaptchaTokenSchema,
   }).strict(),
 ]);
 
@@ -113,6 +119,18 @@ const accountSuspended = () => new AppError(
   403,
   AUTH_ERROR_CODES.accountSuspended,
   'This account is suspended. Contact the operator of this platform.',
+);
+
+const captchaFailed = () => new AppError(
+  400,
+  AUTH_ERROR_CODES.captchaFailed,
+  'The security check (reCAPTCHA) did not succeed. Reload the page and try again.',
+);
+
+const captchaUnavailable = () => new AppError(
+  503,
+  AUTH_ERROR_CODES.captchaUnavailable,
+  'The security check (reCAPTCHA) cannot be reached right now. Try again in a few minutes.',
 );
 
 const invalidAccountLink = () => new AppError(
@@ -191,8 +209,14 @@ export default async function authRoutes(app: FastifyInstance) {
 
   app.post('/register', authLimit(10), async (req, reply) => {
     const body = RegisterSchema.parse(req.body);
+    // reCAPTCHA (when on) before anything else; fails closed when Google
+    // cannot be asked — a bot wave must not get through an outage.
+    const captcha = await verifyCaptcha(body.captchaToken, CAPTCHA_ACTIONS.register, req.log);
+    if (captcha === 'unavailable') throw captchaUnavailable();
+    if (captcha === 'failed') throw captchaFailed();
     // The form showed another version than the one in force: reload and read it.
-    if (body.termsVersion !== TERMS_VERSION) throw termsChanged();
+    const termsVersion = termsVersionInForce();
+    if (body.termsVersion !== termsVersion) throw termsChanged();
     const researcher = body.accountType === 'researcher' ? body : null;
     if (researcher) assertResearcherSignupAllowed(researcher.researcherSignupCode);
     const existing = await prisma.user.findFirst({
@@ -221,7 +245,7 @@ export default async function authRoutes(app: FastifyInstance) {
             contactAgain: participant?.contactAgain ?? false,
             contactAgainUpdatedAt: participant ? registeredAt : null,
             privacyNoticeAcknowledgedAt: registeredAt,
-            termsVersion: TERMS_VERSION,
+            termsVersion,
             termsAcceptedAt: registeredAt,
           },
         });
@@ -338,10 +362,15 @@ export default async function authRoutes(app: FastifyInstance) {
 
   // The same 202 whatever the address: the lookup and the email happen after
   // the answer (account-emails.ts), so neither the answer nor its timing
-  // says whether an account exists.
+  // says whether an account exists. reCAPTCHA (when on) is asked first and
+  // depends on the token only: a refused token is a 400 whatever the
+  // address; Google unreachable is not the person's fault, so the request
+  // goes on (the per-address and per-client caps still bound it).
   app.post('/password/forgot', passwordForgotLimit, async (req, reply) => {
     const body = ForgotPasswordSchema.parse(req.body);
     if (!accountEmailsAvailable()) throw emailDeliveryUnavailable();
+    const captcha = await verifyCaptcha(body.captchaToken, CAPTCHA_ACTIONS.forgotPassword, req.log);
+    if (captcha === 'failed') throw captchaFailed();
     requestPasswordReset(body.email, body.language, req.log);
     return reply.status(202).send({ status: 'accepted' });
   });

@@ -102,6 +102,14 @@ export const en = {
     emailConfirmed: 'Thank you, your email address is confirmed.',
     newConfirmationLink: 'You can send a new confirmation link from your account settings.',
     openAccountSettings: 'Open your account settings',
+    /** reCAPTCHA (when the operator enabled it, `lib/recaptcha.ts`): registration and "Forgot your password?". */
+    captchaFailed: 'The security check did not succeed. Please reload the page and try again.',
+    captchaUnavailable: 'The security check cannot be reached right now. Please try again in a few minutes.',
+    captchaLoadFailed: 'The security check (Google reCAPTCHA) could not be loaded. Check your internet connection, allow it in your content blocker if you use one, and try again.',
+    /** Google's attribution, shown instead of the badge: `{privacy}` and `{terms}` are links (`RecaptchaNotice`). */
+    recaptchaNotice: 'This site is protected by reCAPTCHA and the Google {privacy} and {terms} apply.',
+    recaptchaPrivacy: 'Privacy Policy',
+    recaptchaTerms: 'Terms of Service',
   },
   study: {
     preparing: 'Preparing your study…',

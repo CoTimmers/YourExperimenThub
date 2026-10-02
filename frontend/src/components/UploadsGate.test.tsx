@@ -87,9 +87,17 @@ afterEach(async () => {
 
 describe('video uploads switch (GET /capabilities)', () => {
   it('reads only an explicit true as "uploads enabled"', () => {
-    expect(normalizePlatformCapabilities({ videoUploads: true })).toEqual({ videoUploads: true, accountEmails: false, emailVerificationRequired: true, privacy: NO_OPERATOR, terms: NO_TERMS })
-    expect(normalizePlatformCapabilities({ videoUploads: 'true' })).toEqual({ videoUploads: false, accountEmails: false, emailVerificationRequired: true, privacy: NO_OPERATOR, terms: NO_TERMS })
-    expect(normalizePlatformCapabilities(null)).toEqual({ videoUploads: false, accountEmails: false, emailVerificationRequired: true, privacy: NO_OPERATOR, terms: NO_TERMS })
+    expect(normalizePlatformCapabilities({ videoUploads: true })).toEqual({ videoUploads: true, accountEmails: false, emailVerificationRequired: true, privacy: NO_OPERATOR, recaptchaSiteKey: '', gaMeasurementId: '', terms: NO_TERMS })
+    expect(normalizePlatformCapabilities({ videoUploads: 'true' })).toEqual({ videoUploads: false, accountEmails: false, emailVerificationRequired: true, privacy: NO_OPERATOR, recaptchaSiteKey: '', gaMeasurementId: '', terms: NO_TERMS })
+    expect(normalizePlatformCapabilities(null)).toEqual({ videoUploads: false, accountEmails: false, emailVerificationRequired: true, privacy: NO_OPERATOR, recaptchaSiteKey: '', gaMeasurementId: '', terms: NO_TERMS })
+  })
+
+  it('reads the optional Google services only in the shapes the server validates (anything else: off)', () => {
+    const site = 'test-recaptcha-site-key-000000000000'
+    expect(normalizePlatformCapabilities({ recaptchaSiteKey: site, gaMeasurementId: 'G-AB12CD34EF' })).toMatchObject({ recaptchaSiteKey: site, gaMeasurementId: 'G-AB12CD34EF' })
+    for (const [recaptchaSiteKey, gaMeasurementId] of [['short', 'UA-1234-1'], ['"><script>', 'G-x'], [42, true]]) {
+      expect(normalizePlatformCapabilities({ recaptchaSiteKey, gaMeasurementId })).toMatchObject({ recaptchaSiteKey: '', gaMeasurementId: '' })
+    }
   })
 
   it('reads the account email switches: only an exact true sends links, only an exact false lifts the requirement', () => {
@@ -99,9 +107,9 @@ describe('video uploads switch (GET /capabilities)', () => {
 
   it('reads the privacy notice operator field by field, linking only a web page', () => {
     const operator = { operatorName: 'Example University', contactEmail: 'privacy@example.org', policyUrl: 'https://example.org/privacy', backupRetentionDays: 35, logRetentionDays: 14 }
-    expect(normalizePlatformCapabilities({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: operator })).toEqual({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: operator, terms: NO_TERMS })
+    expect(normalizePlatformCapabilities({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: operator })).toEqual({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: operator, recaptchaSiteKey: '', gaMeasurementId: '', terms: NO_TERMS })
     // The Terms of Use settings: text fields, anything else reads as unset.
-    expect(normalizePlatformCapabilities({ terms: { version: '2026-10-01', governingLaw: 'Belgium', jurisdiction: 42 } }).terms)
+    expect(normalizePlatformCapabilities({ recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: '2026-10-01', governingLaw: 'Belgium', jurisdiction: 42 } }).terms)
       .toEqual({ version: '2026-10-01', governingLaw: 'Belgium', jurisdiction: '' })
     expect(normalizePlatformCapabilities({ privacy: { ...operator, policyUrl: 'javascript:alert(1)' } }).privacy.policyUrl).toBe('')
     expect(normalizePlatformCapabilities({ privacy: { operatorName: 42 } }).privacy).toEqual(NO_OPERATOR)
@@ -114,15 +122,15 @@ describe('video uploads switch (GET /capabilities)', () => {
   })
 
   it('asks the server once per page load and retries after a failure', async () => {
-    capabilities.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    capabilities.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     await expect(loadPlatformCapabilities()).rejects.toThrow('offline')
-    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
-    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    expect(await loadPlatformCapabilities()).toEqual({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { ...NO_OPERATOR, backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     expect(capabilities).toHaveBeenCalledTimes(2)
   })
 
   it('shows a clear page instead of the upload form on a server without uploads, before any sign-in', async () => {
-    capabilities.mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    capabilities.mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
     expect(container.textContent).toContain('Uploads are disabled on this server')
     expect(container.textContent).toContain('Videos already on the platform can still be watched')
@@ -130,7 +138,7 @@ describe('video uploads switch (GET /capabilities)', () => {
   })
 
   it('opens the page where uploads are enabled, and lets the server decide when the switch cannot be read', async () => {
-    capabilities.mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    capabilities.mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     await mount(<UploadsGate><div>UPLOAD-FORM</div></UploadsGate>)
     expect(container.textContent).toContain('UPLOAD-FORM')
     await act(async () => root!.unmount())
@@ -154,7 +162,7 @@ describe('video uploads switch (GET /capabilities)', () => {
       })
       return Array.from(container.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent?.trim())
     }
-    capabilities.mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    capabilities.mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     await mount(<Navbar />, researcher, '/researcher')
     // Stored videos stay manageable (edit, make private, delete) with uploads off.
     expect(await menuItems()).toEqual(['Your channel', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
@@ -164,7 +172,7 @@ describe('video uploads switch (GET /capabilities)', () => {
     container.remove()
 
     resetPlatformCapabilitiesForTests()
-    capabilities.mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    capabilities.mockResolvedValue({ videoUploads: true, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     await mount(<Navbar />, researcher, '/researcher')
     const items = await menuItems()
     expect(items).toEqual(['Your channel', 'Upload video', 'Your videos', 'Researcher dashboard', 'Join experiment', 'Account and privacy', 'Sign out'])
@@ -173,7 +181,7 @@ describe('video uploads switch (GET /capabilities)', () => {
   })
 
   it('keeps Your videos usable where uploads are disabled: edit and delete, no Upload button', async () => {
-    capabilities.mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
+    capabilities.mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: 30, logRetentionDays: null }, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } })
     vi.mocked(endpoints.getMine).mockResolvedValue({
       items: [{
         id: 'v1', title: 'Holiday', thumbnailUrl: null, durationSec: 60, viewCount: 3, publishedAt: '2026-01-01T00:00:00.000Z',

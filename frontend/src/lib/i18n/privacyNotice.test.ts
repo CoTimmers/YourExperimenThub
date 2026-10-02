@@ -11,6 +11,8 @@ function strings(value: unknown): string[] {
   return []
 }
 
+const GOOGLE_MARKERS = ['{trackers}', '{googleCookies}', '{recaptcha}', '{analytics}']
+
 describe('privacy notice translations', () => {
   it('has the same sections, lists and no empty text in every language, really translated', async () => {
     const notices = await Promise.all(PARTICIPANT_LANGUAGES.map((language) => loadPrivacyNotice(language)))
@@ -25,7 +27,20 @@ describe('privacy notice translations', () => {
       const texts = strings(notice)
       for (const text of texts) expect(text.trim(), language).not.toBe('')
       const englishTexts = new Set(strings(english))
-      expect(texts.filter((text) => englishTexts.has(text)), language).toEqual([])
+      // The markers of the optional Google services are not texts.
+      expect(texts.filter((text) => englishTexts.has(text) && !GOOGLE_MARKERS.includes(text)), language).toEqual([])
+    }
+  })
+
+  it('marks where the optional Google services go, once each, in every language', async () => {
+    for (const language of PARTICIPANT_LANGUAGES) {
+      const notice = await loadPrivacyNotice(language)
+      const sectionTexts = notice.sections.flatMap((section) => [...(section.paragraphs ?? []), ...(section.items ?? [])])
+      for (const marker of GOOGLE_MARKERS) {
+        expect(sectionTexts.filter((text) => text === marker), `${language} ${marker}`).toHaveLength(1)
+      }
+      // Each service text links Google's privacy policy once.
+      for (const text of [notice.google.recaptcha, notice.google.analytics]) expect(text.match(/\[[^\]]+\]/g), language).toHaveLength(1)
     }
   })
 

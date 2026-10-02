@@ -1,10 +1,12 @@
 import { Fragment } from 'react'
+import type { ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import ParticipantLoading from '../components/ParticipantLoading.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { PARTICIPANT_LANGUAGES } from '../lib/experimentContract.ts'
 import {
   PARTICIPANT_LANGUAGE_NAMES,
+  linkParts,
   preferredParticipantLanguage,
   useParticipantDictionary,
   useStudyLanguage,
@@ -32,6 +34,7 @@ const PRIVACY_CSS = `
 /** Placeholders of the notice texts replaced by the server's backup and log retentions. */
 const BACKUP_DAYS = '{backupDays}'
 const LOG_DAYS = '{logDays}'
+const GOOGLE_PRIVACY_URL = 'https://policies.google.com/privacy'
 
 /**
  * The privacy notice (all visitors, `?lang=` like the participant pages,
@@ -49,15 +52,42 @@ export default function PrivacyPage() {
   // The page chrome (account menu, `<html lang>`) speaks the notice's language.
   const dictionary = useParticipantDictionary(language)
   useStudyLanguage(language)
-  const { capabilities } = usePlatformCapabilities()
+  const { capabilities, failed } = usePlatformCapabilities()
   const operator = capabilities?.privacy ?? EMPTY_PRIVACY_OPERATOR
 
-  if (!notice || !dictionary) return <ParticipantLoading />
+  // The text depends on the optional Google services the server runs: wait for its answer.
+  if (!notice || !dictionary || (!capabilities && !failed)) return <ParticipantLoading />
+  const recaptcha = Boolean(capabilities?.recaptchaSiteKey)
+  const analytics = Boolean(capabilities?.gaMeasurementId)
+  const googleText = (text: string): ReactNode => {
+    const parts = linkParts(text)
+    return <>{parts.before}<a href={GOOGLE_PRIVACY_URL} target="_blank" rel="noopener noreferrer">{parts.link}</a>{parts.after}</>
+  }
+  // The markers of the optional Google services (`google` in the notice texts): a
+  // service that is off leaves its marker out (null).
+  const marker = (text: string): ReactNode | null | undefined => {
+    switch (text) {
+      case '{trackers}':
+        return recaptcha || analytics ? notice.google.otherTrackers : notice.google.noTrackers
+      case '{googleCookies}': {
+        const sentences = [recaptcha ? notice.google.recaptchaCookies : '', analytics ? notice.google.analyticsCookies : ''].filter(Boolean)
+        return sentences.length > 0 ? sentences.join(' ') : null
+      }
+      case '{recaptcha}':
+        return recaptcha ? googleText(notice.google.recaptcha) : null
+      case '{analytics}':
+        return analytics ? googleText(notice.google.analytics) : null
+      default:
+        return undefined
+    }
+  }
   const named = Boolean(operator.operatorName || operator.contactEmail)
   // The backup and log retentions come from the server
   // (PRIVACY_BACKUP_RETENTION_DAYS, PRIVACY_LOG_RETENTION_DAYS); while one is
   // unknown its item says "the operator's retention rules".
-  const withFacts = (item: string) => {
+  const withFacts = (item: string): ReactNode | null => {
+    const google = marker(item)
+    if (google !== undefined) return google
     if (item.includes(BACKUP_DAYS)) {
       const days = operator.backupRetentionDays
       return days === null ? notice.backupRetentionUnknown : item.replaceAll(BACKUP_DAYS, String(days))
@@ -109,10 +139,16 @@ export default function PrivacyPage() {
       {notice.sections.map((section) => (
         <Fragment key={section.heading}>
           <h2>{section.heading}</h2>
-          {section.paragraphs?.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+          {section.paragraphs?.map((paragraph) => {
+            const text = withFacts(paragraph)
+            return text === null ? null : <p key={paragraph}>{text}</p>
+          })}
           {section.items && (
             <ul>
-              {section.items.map((item) => <li key={item}>{withFacts(item)}</li>)}
+              {section.items.map((item) => {
+                const text = withFacts(item)
+                return text === null ? null : <li key={item}>{text}</li>
+              })}
             </ul>
           )}
         </Fragment>

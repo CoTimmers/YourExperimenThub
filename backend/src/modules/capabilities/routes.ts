@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { config } from '../../config.js';
-import { TERMS_VERSION } from '../account/terms.js';
+import { termsVersionInForce } from '../account/terms-in-force.js';
 import { accountEmailsAvailable } from '../auth/account-emails.js';
 
 /**
@@ -37,12 +37,22 @@ export function platformCapabilities() {
       backupRetentionDays: config.PRIVACY_BACKUP_RETENTION_DAYS,
       logRetentionDays: config.PRIVACY_LOG_RETENTION_DAYS,
     },
-    // The Terms of Use (/terms): the version in force (an account that
+    // The optional Google services (README.md "Optional Google services"),
+    // "" when off. `recaptchaSiteKey` (public by design): the web app loads
+    // reCAPTCHA v3 on registration and "Forgot your password?" and sends its
+    // token. `gaMeasurementId`: Google Analytics 4 on the public and
+    // researcher pages, after the visitor's consent only, never in studies or
+    // for participants.
+    recaptchaSiteKey: config.RECAPTCHA_SITE_KEY && config.RECAPTCHA_SECRET_KEY ? config.RECAPTCHA_SITE_KEY : '',
+    gaMeasurementId: config.GA_MEASUREMENT_ID,
+    // The Terms of Use (/terms): the version in force — the text's version
+    // plus one suffix per enabled optional service, e.g.
+    // `2026-10-02+recaptcha` (modules/account/terms.ts); an account that
     // accepted another one must accept it before any change, 403
-    // TERMS_NOT_ACCEPTED), the governing law and the competent courts as the
+    // TERMS_NOT_ACCEPTED — the governing law and the competent courts as the
     // operator names them ("" when not configured).
     terms: {
-      version: TERMS_VERSION,
+      version: termsVersionInForce(),
       governingLaw: config.TERMS_GOVERNING_LAW,
       jurisdiction: config.TERMS_JURISDICTION,
     },

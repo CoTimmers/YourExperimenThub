@@ -85,12 +85,14 @@ export type RegisterInput =
       password: string
       /** The required "I have read the privacy notice" box. */
       privacyNoticeAcknowledged: true
-      /** The required "I accept the Terms of Use" box: the version the form showed (`TERMS_VERSION`). */
+      /** The required "I accept the Terms of Use" box: the version the form showed (`termsVersionShown`). */
       termsVersion: string
       /** "May contact me again for future studies" (off unless ticked); changed later with `updateAccount`. */
       contactAgain?: boolean
       /** The study link's language (`?lang=`): the email confirmation is written in it. */
       language?: ParticipantLanguage
+      /** reCAPTCHA's token, when the server enabled it (`lib/recaptcha.ts`). */
+      captchaToken?: string
     }
   | {
       accountType: 'researcher'
@@ -102,8 +104,10 @@ export type RegisterInput =
       researcherSignupCode?: string
       /** The required "I have read the privacy notice" box. */
       privacyNoticeAcknowledged: true
-      /** The required "I accept the Terms of Use" box: the version the form showed (`TERMS_VERSION`). */
+      /** The required "I accept the Terms of Use" box: the version the form showed (`termsVersionShown`). */
       termsVersion: string
+      /** reCAPTCHA's token, when the server enabled it (`lib/recaptcha.ts`). */
+      captchaToken?: string
     }
 
 /** `GET /capabilities` (public): what this server offers (uploads), validated field by field. */
@@ -203,9 +207,10 @@ export async function deleteAccount(input: { password: string; choice?: Deletion
 /**
  * `POST /auth/password/forgot`: always `202`, whether or not an account has
  * this address (the email, if any, is written in `language`). `503
- * EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email.
+ * EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email; `400
+ * CAPTCHA_FAILED` when reCAPTCHA is on and did not vouch for `captchaToken`.
  */
-export async function requestPasswordReset(input: { email: string; language?: ParticipantLanguage }): Promise<void> {
+export async function requestPasswordReset(input: { email: string; language?: ParticipantLanguage; captchaToken?: string }): Promise<void> {
   await api.post<unknown>('/auth/password/forgot', input)
 }
 

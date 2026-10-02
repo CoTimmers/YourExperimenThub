@@ -361,6 +361,16 @@ services:
       # while they are unset. Have the terms reviewed by a lawyer.
       TERMS_GOVERNING_LAW: ${TERMS_GOVERNING_LAW:-}
       TERMS_JURISDICTION: ${TERMS_JURISDICTION:-}
+      # Optional Google services, off unless set (README.md "Optional Google
+      # services"; the frontend gets the same two switches for its CSP).
+      # reCAPTCHA v3 on registration and "Forgot your password?": both keys
+      # or neither; tokens scoring below RECAPTCHA_MIN_SCORE are refused.
+      RECAPTCHA_SITE_KEY: ${RECAPTCHA_SITE_KEY:-}
+      RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
+      RECAPTCHA_MIN_SCORE: ${RECAPTCHA_MIN_SCORE:-0.5}
+      # Google Analytics 4 (G-…) on public and researcher pages, after the
+      # visitor's consent only, never in studies or for participants.
+      GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-}
       # Schema sync is owned by the one-shot migrate service above.
       RUN_MIGRATIONS: "false"
     volumes:
@@ -431,6 +441,11 @@ services:
       # = none. The TLS overlay defaults it on; behind your own HTTPS proxy
       # set it here (OPERATIONS.md "HSTS" for a safe rollout).
       NGINX_HSTS: ${STRICT_TRANSPORT_SECURITY:-}
+      # The optional Google services (see the api service): when set, the
+      # Content-Security-Policy allows exactly their origins; unset, nothing
+      # of Google. Only whether they are set matters here.
+      RECAPTCHA_SITE_KEY: ${RECAPTCHA_SITE_KEY:-}
+      GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-}
     # Loopback only: for a browser on this machine, or for a proxy on the
     # host (OPERATIONS.md "Alternative: host nginx + certbot"). Public
     # traffic goes through the TLS overlay, which removes this port.

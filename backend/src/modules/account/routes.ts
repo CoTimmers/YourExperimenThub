@@ -11,7 +11,8 @@ import { attachmentName, exportStream } from '../research/tables.js';
 import { accountDeletionPreview, purgeAccount, requestAccountDeletion } from './deletion.js';
 import { personalDataChunks } from './export.js';
 import { ACCOUNT_ERROR_CODES, AcceptTermsSchema, DeleteAccountSchema, UpdateAccountSchema } from './schemas.js';
-import { TERMS_VERSION, termsChanged } from './terms.js';
+import { termsVersionInForce } from './terms-in-force.js';
+import { termsChanged } from './terms.js';
 
 // The signed-in account's own data (API-CONTRACT.md "Account"): the contact
 // consent, the personal-data export, and self-service deletion.
@@ -99,15 +100,16 @@ export default async function accountRoutes(app: FastifyInstance) {
   // that has not accepted them. Records the version and the time.
   app.post('/account/terms', { ...mutationLimit, preHandler: [app.authenticate] }, async (req) => {
     const body = AcceptTermsSchema.parse(req.body ?? {});
-    if (body.version !== TERMS_VERSION) throw termsChanged();
+    const inForce = termsVersionInForce();
+    if (body.version !== inForce) throw termsChanged();
     const current = await prisma.user.findUnique({ where: { id: req.user!.id } });
     if (!current || current.deletionRequestedAt) throw unauthorized();
     // Accepting the same version again keeps the first acceptance time.
-    const user = current.termsVersion === TERMS_VERSION
+    const user = current.termsVersion === inForce
       ? current
       : await prisma.user.update({
           where: { id: current.id },
-          data: { termsVersion: TERMS_VERSION, termsAcceptedAt: new Date() },
+          data: { termsVersion: inForce, termsAcceptedAt: new Date() },
         });
     return { user: toOwnUser(user) };
   });

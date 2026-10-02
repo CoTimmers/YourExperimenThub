@@ -112,7 +112,7 @@ beforeEach(() => {
   resetPlatformCapabilitiesForTests()
   vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({
     videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR,
-    terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' },
+    recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' },
   })
   vi.mocked(endpoints.getRegistrationOptions).mockResolvedValue({ researcherSignup: 'open' })
 })
@@ -129,7 +129,7 @@ describe('the Terms of Use page', () => {
     vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({
       videoUploads: false, accountEmails: true, emailVerificationRequired: true,
       privacy: { ...NO_OPERATOR, operatorName: 'Université Exemple', contactEmail: 'legal@example.org' },
-      terms: { version: TERMS_VERSION, governingLaw: 'Belgique', jurisdiction: 'les tribunaux de Bruxelles' },
+      recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: 'Belgique', jurisdiction: 'les tribunaux de Bruxelles' },
     })
     await renderAt('/terms?lang=fr', null)
     expect(container!.querySelector('h1')?.textContent).toBe('Conditions d’utilisation')
@@ -141,7 +141,7 @@ describe('the Terms of Use page', () => {
     expect(text()).toContain('responsable du traitement')
     expect(text()).toContain('article 28 du RGPD')
     // The version in force, as a date of the page's language.
-    expect(text()).toContain('Version du 1 octobre 2026')
+    expect(text()).toContain('Version du 2 octobre 2026')
   })
 
   it('uses the generic law and courts wording when the operator configured none', async () => {
@@ -292,7 +292,7 @@ describe('accepting the Terms of Use', () => {
     // …when they are newer, the page must be reloaded to show them.
     vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({
       videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR,
-      terms: { version: '2099-01-01', governingLaw: '', jurisdiction: '' },
+      recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: '2099-01-01', governingLaw: '', jurisdiction: '' },
     })
     await act(async () => window.dispatchEvent(new Event(TERMS_REQUIRED_EVENT)))
     await settle()

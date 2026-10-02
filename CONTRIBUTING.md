@@ -156,6 +156,10 @@ follows the same baseline; something it writes goes to a tmpfs or a volume.
 Security headers live in `infra/nginx.conf` only (never in a location
 block with its own `add_header`, which would drop them all); Caddy sets a
 strict baseline on the few responses it makes itself (redirect, 502/504).
+The CSP's additions for the optional Google services are chosen by
+`infra/docker-entrypoint.d/15-yeh-edge.envsh` and checked per configuration
+by `scripts/test_nginx_csp.py`: a new third-party origin goes there, for its
+service only.
 A route whose body can exceed nginx's 8 MB default needs its own location
 with the matching `client_max_body_size` (the study save and the upload
 route have one; `scripts/e2e-smoke.mjs` checks the study save).

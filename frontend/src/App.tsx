@@ -19,6 +19,7 @@ import { useAuth } from './context/useAuth.ts'
 import { extractInvitationToken, storePendingInvitationToken } from './lib/invitations.ts'
 import { loginPathFor } from './lib/loginRedirect.ts'
 import { languageFromSearch, useParticipantDictionary } from './lib/i18n/participant.ts'
+import { guardRouterNavigation, registerPopstateGuard } from './lib/thirdPartyPages.ts'
 
 // Page components are provided by page agents; each default-exports its component.
 const HomePage = lazy(() => import('./pages/HomePage.tsx'))
@@ -305,10 +306,17 @@ const appRoutes = createRoutesFromElements(
  * A data router (not `<BrowserRouter>`): pages can block navigation with
  * `useBlocker` (the experiment builder's unsaved-changes guard). Created on
  * first render, once per page load, so importing this module has no side effects.
+ * A page that loaded an optional Google script (reCAPTCHA, Google Analytics)
+ * leaves it behind with a full page load when the next page is not one of its
+ * pages (lib/thirdPartyPages.ts): the back/forward guard is registered before
+ * the router's own listener, and the router's navigations go through it.
  */
 let appRouter: ReturnType<typeof createBrowserRouter> | null = null
 
 export default function App() {
-  appRouter ??= createBrowserRouter(appRoutes)
+  if (!appRouter) {
+    registerPopstateGuard()
+    appRouter = guardRouterNavigation(createBrowserRouter(appRoutes))
+  }
   return <RouterProvider router={appRouter} />
 }

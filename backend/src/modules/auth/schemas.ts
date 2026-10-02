@@ -21,6 +21,12 @@ export const AUTH_ERROR_CODES = {
   // 403 on POST /auth/login with the right password: an administrator
   // suspended the account (API-CONTRACT.md "Administration").
   accountSuspended: 'ACCOUNT_SUSPENDED',
+  // 400 on POST /auth/register and POST /auth/password/forgot when reCAPTCHA
+  // is on (lib/recaptcha.ts): no token, or Google did not vouch for it.
+  captchaFailed: 'CAPTCHA_FAILED',
+  // 503 on POST /auth/register when reCAPTCHA is on and Google cannot be
+  // asked (registration fails closed; "Forgot your password?" goes on).
+  captchaUnavailable: 'CAPTCHA_UNAVAILABLE',
 } as const;
 
 export const EmailSchema = z.string().trim().toLowerCase().email().max(254);
@@ -28,12 +34,19 @@ export const EmailSchema = z.string().trim().toLowerCase().email().max(254);
 export const NewPasswordSchema = z.string().min(8).max(128);
 /** The language of the page that asked for the email (`?lang=`); English by default. */
 export const EmailLanguageSchema = z.nativeEnum(ParticipantLanguage).default('en');
+/**
+ * The reCAPTCHA token of a protected form (registration, "Forgot your
+ * password?"; ~2 KB, so anything far larger is not one); checked only when
+ * reCAPTCHA is on (lib/recaptcha.ts).
+ */
+export const CaptchaTokenSchema = z.string().max(10_000).optional();
 /** A link's token as the web app read it from the fragment (checked against ACCOUNT_TOKEN_PATTERN later). */
 const TokenSchema = z.string().min(1).max(200);
 
 export const ForgotPasswordSchema = z.object({
   email: EmailSchema,
   language: EmailLanguageSchema,
+  captchaToken: CaptchaTokenSchema,
 }).strict();
 
 export const ResetPasswordSchema = z.object({

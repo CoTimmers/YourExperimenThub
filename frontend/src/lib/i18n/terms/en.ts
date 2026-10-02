@@ -26,6 +26,19 @@ export const en = {
     missing: 'The operator of this installation has not published its name and contact address yet.',
   },
   privacyNote: 'How personal data is handled is explained in the [privacy notice].',
+  /**
+   * The clauses of the optional Google services, shown only where the operator
+   * enabled them (README.md "Optional Google services"); each one is part of
+   * the version in force (`termsVersionFor`). `{privacy}` and `{terms}`: links
+   * to Google's Privacy Policy and Terms of Service.
+   */
+  google: {
+    heading: 'Google services used by this platform',
+    recaptcha: 'Registration and password reset are protected against automated abuse by Google reCAPTCHA; the Google {privacy} and {terms} apply to it.',
+    analytics: 'Only with your consent, the operator measures the audience of the platform’s public pages and researcher pages with Google Analytics. You can withdraw your consent at any time with “Cookie settings” at the bottom of these pages. Study pages and study participants are never measured.',
+    privacy: 'Privacy Policy',
+    terms: 'Terms of Service',
+  },
   sections: [
     {
       heading: '1. About these terms',

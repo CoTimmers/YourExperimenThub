@@ -9,11 +9,14 @@ import BrandWordmark from '../components/BrandWordmark.tsx'
 import type { AccountType } from '../context/AuthContext.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { isParticipantHandle } from '../lib/accounts.ts'
-import { participantAuthErrorMessage } from '../lib/authErrors.ts'
-import { languageFromSearch, linkParts, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
+import RecaptchaNotice from '../components/RecaptchaNotice.tsx'
+import { captchaErrorMessage, participantAuthErrorMessage } from '../lib/authErrors.ts'
+import { languageFromSearch, linkParts, participantStrings, useParticipantDictionary, useStudyLanguage, withLanguageParam } from '../lib/i18n/participant.ts'
+import { RECAPTCHA_ACTIONS, recaptchaToken, usePreloadRecaptcha } from '../lib/recaptcha.ts'
 import { redirectTarget } from '../lib/safeRedirect.ts'
 import { AUTH_LIMITS } from '../lib/authLimits.ts'
-import { TERMS_ERROR_CODES, TERMS_VERSION } from '../lib/terms.ts'
+import { TERMS_ERROR_CODES, termsVersionShown } from '../lib/terms.ts'
+import { loadPlatformCapabilities, usePlatformCapabilities } from '../lib/usePlatformCapabilities.ts'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const HANDLE_RE = /^[a-zA-Z0-9_]{3,30}$/
@@ -98,6 +101,9 @@ export default function RegisterPage() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [apiError, setApiError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // reCAPTCHA, when the operator enabled it: loaded with this page, a token sent with the form.
+  const { capabilities } = usePlatformCapabilities()
+  usePreloadRecaptcha(capabilities?.recaptchaSiteKey)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -128,6 +134,8 @@ export default function RegisterPage() {
   // The study language's texts are on their way (no English flash).
   if (studyLanguage && !studyDictionary) return <ParticipantLoading />
 
+  // The reCAPTCHA texts of the form's language (researchers: English).
+  const authText = t?.auth ?? participantStrings(null).auth
   const privacyText = linkParts(t?.auth.privacyAcknowledge ?? PRIVACY_ACKNOWLEDGE_EN)
   const termsText = linkParts(t?.auth.termsAccept ?? TERMS_ACCEPT_EN)
   const cleanHandle = handle.trim().replace(/^@/, '').toLowerCase()
@@ -157,6 +165,19 @@ export default function RegisterPage() {
     setCodeRejected(false)
     if (!validate()) return
     setSubmitting(true)
+    // The server's optional services decide the Terms version shown and whether a reCAPTCHA token goes along.
+    const server = capabilities ?? await loadPlatformCapabilities().catch(() => null)
+    const termsVersion = termsVersionShown(server)
+    let captchaToken: string | undefined
+    if (server?.recaptchaSiteKey) {
+      try {
+        captchaToken = await recaptchaToken(server.recaptchaSiteKey, RECAPTCHA_ACTIONS.register)
+      } catch {
+        setApiError(authText.captchaLoadFailed)
+        setSubmitting(false)
+        return
+      }
+    }
     try {
       // Participants register with credentials only: the server names the
       // account, so a study identifier never becomes a public name (contract C12).
@@ -170,10 +191,11 @@ export default function RegisterPage() {
               email: email.trim(),
               password,
               privacyNoticeAcknowledged: true,
-              termsVersion: TERMS_VERSION,
+              termsVersion,
               contactAgain,
               // The email confirmation is written in the study link's language.
               ...(studyLanguage && studyLanguage !== 'en' ? { language: studyLanguage } : {}),
+              ...(captchaToken ? { captchaToken } : {}),
             }
           : {
               accountType,
@@ -183,7 +205,8 @@ export default function RegisterPage() {
               displayName: cleanDisplayName,
               ...(needsCode ? { researcherSignupCode: cleanSignupCode } : {}),
               privacyNoticeAcknowledged: true,
-              termsVersion: TERMS_VERSION,
+              termsVersion,
+              ...(captchaToken ? { captchaToken } : {}),
             },
       )
       // AuthContext now has the user — the <Navigate> above takes over.
@@ -194,7 +217,7 @@ export default function RegisterPage() {
         ? t?.auth.termsChanged ?? TERMS_CHANGED_EN
         : t
           ? participantAuthErrorMessage(err, t, 'register')
-          : err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+          : captchaErrorMessage(err, authText) ?? (err instanceof ApiError ? err.message : 'Something went wrong. Please try again.'))
       setSubmitting(false)
       if (err instanceof ApiError && err.status === 403 && needsCode) {
         setCodeRejected(true)
@@ -478,6 +501,7 @@ export default function RegisterPage() {
           >
             {submitting ? t?.auth.creatingAccount ?? 'Creating account…' : t?.auth.createAccountButton ?? 'Create account'}
           </button>
+          {capabilities?.recaptchaSiteKey && <RecaptchaNotice strings={authText} />}
         </form>
 
         <p className="muted" style={{ marginTop: 20, textAlign: 'center' }}>

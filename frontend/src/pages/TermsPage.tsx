@@ -32,11 +32,18 @@ const TERMS_CSS = `
 .terms-page__box dd { margin: 0 0 8px; overflow-wrap: anywhere; }
 `
 
+const GOOGLE_LINKS = {
+  privacy: 'https://policies.google.com/privacy',
+  terms: 'https://policies.google.com/terms',
+} as const
+
 /**
  * The Terms of Use (all visitors, `?lang=` like the privacy notice, else the
- * browser's language): the text of `TERMS_VERSION`, the operator named by
- * the server (`GET /capabilities` → `privacy`) and the governing law and
- * courts it configured (→ `terms`). Linked from registration, the footer,
+ * browser's language): the text of `TERMS_VERSION` with the clauses of the
+ * optional Google services the server runs (→ `recaptchaSiteKey`,
+ * `gaMeasurementId`; they are part of the version in force), the operator
+ * named by the server (`GET /capabilities` → `privacy`) and the governing law
+ * and courts it configured (→ `terms`). Linked from registration, the footer,
  * every study's consent step, the builder and the terms gate.
  */
 export default function TermsPage() {
@@ -46,11 +53,14 @@ export default function TermsPage() {
   // The page chrome (account menu, `<html lang>`) speaks the terms' language.
   const dictionary = useParticipantDictionary(language)
   useStudyLanguage(language)
-  const { capabilities } = usePlatformCapabilities()
+  const { capabilities, failed } = usePlatformCapabilities()
   const operator = capabilities?.privacy ?? EMPTY_PRIVACY_OPERATOR
   const settings = capabilities?.terms ?? EMPTY_TERMS_SETTINGS
 
-  if (!text || !dictionary) return <ParticipantLoading />
+  // The clauses depend on the optional Google services the server runs: wait for its answer.
+  if (!text || !dictionary || (!capabilities && !failed)) return <ParticipantLoading />
+  const recaptcha = Boolean(capabilities?.recaptchaSiteKey)
+  const analytics = Boolean(capabilities?.gaMeasurementId)
   const named = Boolean(operator.operatorName || operator.contactEmail)
   const versionDate = /^\d{4}-\d{2}-\d{2}$/.test(TERMS_VERSION) ? formatLongDate(language, `${TERMS_VERSION}T12:00:00Z`) : ''
   const privacy = linkParts(text.privacyNote)
@@ -91,6 +101,22 @@ export default function TermsPage() {
         <Link to={withLanguageParam('/privacy', language)}>{privacy.link}</Link>
         {privacy.after}
       </p>
+
+      {(recaptcha || analytics) && (
+        <>
+          <h2>{text.google.heading}</h2>
+          {recaptcha && (
+            <p>
+              {text.google.recaptcha.split(/\{(privacy|terms)\}/).map((part, index) => (
+                index % 2 === 1
+                  ? <a key={index} href={GOOGLE_LINKS[part as keyof typeof GOOGLE_LINKS]} target="_blank" rel="noopener noreferrer">{text.google[part as keyof typeof GOOGLE_LINKS]}</a>
+                  : <Fragment key={index}>{part}</Fragment>
+              ))}
+            </p>
+          )}
+          {analytics && <p>{text.google.analytics}</p>}
+        </>
+      )}
 
       {text.sections.map((section) => (
         <Fragment key={section.heading}>

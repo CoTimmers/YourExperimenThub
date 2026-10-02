@@ -46,7 +46,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const TOKEN = 'A'.repeat(20) + 'b_-'.repeat(7) + 'xy'
 const NO_OPERATOR = { operatorName: '', contactEmail: '', policyUrl: '', backupRetentionDays: null, logRetentionDays: null }
-const CAPABILITIES: PlatformCapabilities = { videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR, terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } }
+const CAPABILITIES: PlatformCapabilities = { videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR, recaptchaSiteKey: '', gaMeasurementId: '', terms: { version: TERMS_VERSION, governingLaw: '', jurisdiction: '' } }
 
 function account(accountType: 'participant' | 'researcher', overrides: Partial<User> = {}): User {
   return {

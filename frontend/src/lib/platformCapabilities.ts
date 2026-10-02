@@ -26,13 +26,25 @@ export interface PlatformCapabilities {
   emailVerificationRequired: boolean
   /** Who runs this installation, for the privacy notice (`''` when the operator did not say). */
   privacy: PrivacyOperator
+  /**
+   * reCAPTCHA v3 site key (`''`: off). On, registration and "Forgot your
+   * password?" load Google's script and send its token (`lib/recaptcha.ts`).
+   */
+  recaptchaSiteKey: string
+  /**
+   * Google Analytics 4 measurement ID (`''`: off). On, the public and
+   * researcher pages ask for consent and measure only after it, never in
+   * studies or for participants (`components/AnalyticsConsent.tsx`).
+   */
+  gaMeasurementId: string
   /** The Terms of Use in force and how the operator names their law and courts (`/terms`). */
   terms: TermsSettings
 }
 
 /**
  * `terms.version`: the Terms of Use version in force on the server (this
- * build shows `TERMS_VERSION`); `governingLaw` and `jurisdiction`: as the
+ * build shows `TERMS_VERSION` plus the optional services the server runs,
+ * `termsVersionFor`); `governingLaw` and `jurisdiction`: as the
  * operator names them (`TERMS_GOVERNING_LAW`, `TERMS_JURISDICTION`), `''`
  * when not configured — the page then uses its generic wording.
  */
@@ -72,8 +84,14 @@ export const DEFAULT_PLATFORM_CAPABILITIES: PlatformCapabilities = {
   // The server's default: a researcher's unconfirmed address is reported as such until the server says otherwise.
   emailVerificationRequired: true,
   privacy: EMPTY_PRIVACY_OPERATOR,
+  recaptchaSiteKey: '',
+  gaMeasurementId: '',
   terms: EMPTY_TERMS_SETTINGS,
 }
+
+/** The shapes the server validates (`config.ts`); anything else reads as off. */
+const RECAPTCHA_SITE_KEY_PATTERN = /^[A-Za-z0-9_-]{20,100}$/
+const GA_MEASUREMENT_ID_PATTERN = /^G-[A-Z0-9]{4,20}$/
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
@@ -117,6 +135,8 @@ export function normalizePlatformCapabilities(value: unknown): PlatformCapabilit
     accountEmails: candidate.accountEmails === true,
     emailVerificationRequired: candidate.emailVerificationRequired !== false,
     privacy: normalizePrivacyOperator(candidate.privacy),
+    recaptchaSiteKey: RECAPTCHA_SITE_KEY_PATTERN.test(text(candidate.recaptchaSiteKey)) ? text(candidate.recaptchaSiteKey) : '',
+    gaMeasurementId: GA_MEASUREMENT_ID_PATTERN.test(text(candidate.gaMeasurementId)) ? text(candidate.gaMeasurementId) : '',
     terms: normalizeTermsSettings(candidate.terms),
   }
 }

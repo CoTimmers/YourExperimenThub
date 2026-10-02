@@ -48,6 +48,7 @@ export const LOG_REDACT_PATHS = [
   'body.openRouterApiKey',
   'body.youtubeApiKey',
   'body.researcherSignupCode',
+  'body.captchaToken',
 ];
 
 /** Keys whose value is never logged, at any depth (compared lower-case, without `-`/`_`). */
@@ -56,6 +57,7 @@ const SECRET_KEYS = new Set([
   'token', 'accesstoken', 'refreshtoken', 'mediatoken', 'invitetoken', 'invitationtoken', 'tokenhash', 'rawtoken',
   'apikey', 'openrouterapikey', 'youtubeapikey', 'resendapikey', 'executortoken',
   'authorization', 'cookie', 'setcookie', 'secret', 'jwtsecret', 'researchersignupcode',
+  'captchatoken', 'recaptchasecretkey',
   'email', 'emails', 'participantemails', 'invitedemail',
 ]);
 

@@ -96,6 +96,12 @@ export const fr: ParticipantStrings = {
     emailConfirmed: 'Merci, votre adresse e-mail est confirmée.',
     newConfirmationLink: 'Vous pouvez envoyer un nouveau lien de confirmation depuis les paramètres de votre compte.',
     openAccountSettings: 'Ouvrir les paramètres de votre compte',
+    captchaFailed: 'La vérification de sécurité a échoué. Veuillez recharger la page et réessayer.',
+    captchaUnavailable: 'La vérification de sécurité est momentanément inaccessible. Veuillez réessayer dans quelques minutes.',
+    captchaLoadFailed: 'La vérification de sécurité (Google reCAPTCHA) n’a pas pu être chargée. Vérifiez votre connexion Internet, autorisez-la dans votre bloqueur de contenu si vous en utilisez un, puis réessayez.',
+    recaptchaNotice: 'Ce site est protégé par reCAPTCHA, et les {privacy} et les {terms} de Google s’appliquent.',
+    recaptchaPrivacy: 'Règles de confidentialité',
+    recaptchaTerms: 'Conditions d’utilisation',
   },
   study: {
     preparing: 'Préparation de votre étude…',

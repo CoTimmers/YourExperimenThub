@@ -302,7 +302,7 @@ baseline from the Caddyfile instead (`default-src 'none'` CSP, `nosniff`,
 
 | Header | Value | Why |
 |---|---|---|
-| `Content-Security-Policy` | `default-src 'self'`; scripts from this origin and `https://www.youtube.com` (the IFrame API); frames from `youtube-nocookie.com` / `youtube.com`; **media and images from this origin and any `https:` origin**; `connect-src 'self'`; `frame-ancestors 'none'`; `object-src 'none'`; `base-uri`/`form-action 'self'`; inline styles allowed | only this origin's code runs, and it talks only to its API |
+| `Content-Security-Policy` | `default-src 'self'`; scripts from this origin and `https://www.youtube.com` (the IFrame API); frames from `youtube-nocookie.com` / `youtube.com`; **media and images from this origin and any `https:` origin**; `connect-src 'self'`; `frame-ancestors 'none'`; `object-src 'none'`; `base-uri`/`form-action 'self'`; inline styles allowed — plus exactly the origins of an [optional Google service](#optional-google-services) that is on | only this origin's code runs, and it talks only to its API |
 | `Strict-Transport-Security` | `max-age=31536000` with the TLS overlay | [HSTS](#hsts) |
 | `X-Content-Type-Options` | `nosniff` | no MIME sniffing |
 | `X-Frame-Options` | `DENY` | no framing (old browsers; CSP `frame-ancestors` for the rest) |
@@ -320,6 +320,30 @@ would need stays locked down: script sources, `connect-src`, frames, forms,
 plugins. An installation that only uses YouTube and uploaded videos can
 narrow both to `'self' https://i.ytimg.com` (images) and `'self'` (media) in
 `infra/nginx.conf`.
+
+### Optional Google services
+
+reCAPTCHA v3 and Google Analytics 4 are off unless `.env` sets
+`RECAPTCHA_SITE_KEY` + `RECAPTCHA_SECRET_KEY`, or `GA_MEASUREMENT_ID`
+(what they do, where they run, how to create the keys and what they mean
+for GDPR: [README.md](README.md#optional-google-services)). Compose passes
+the same variables to the API and to the frontend nginx, whose entrypoint
+(`infra/docker-entrypoint.d/15-yeh-edge.envsh`) adds to the CSP exactly what
+an enabled service needs — fixed origins, chosen only by whether the
+variable is set, never its value — and logs what it allowed at startup:
+
+| Service | Added to the CSP |
+|---|---|
+| reCAPTCHA | `script-src https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/`; `frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/`; `connect-src https://www.google.com/recaptcha/` (Google's reCAPTCHA FAQ) |
+| Google Analytics | `script-src https://www.googletagmanager.com`; `connect-src https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com` (images are already allowed from `https:`). Google's CSP guide lists `https://*.google.com` for `connect-src`; the narrower `*.analytics.google.com` covers GA4's collection endpoints without opening every `google.com` service to scripts |
+
+Both unset, the policy is the one above, byte for byte
+(`scripts/test_nginx_csp.py` renders it for each configuration; CI checks
+the live header of the default stack). Behind your own proxy, do not add a
+CSP there: this one is the only one. Turning a service on or off needs
+`docker compose up -d` (the frontend container re-renders its configuration;
+the API re-reads `.env`), and asks every signed-in person to accept the
+Terms of Use again ([Terms of Use](#terms-of-use)).
 
 ### HSTS
 
@@ -903,10 +927,22 @@ stay possible. Announce substantial changes beforehand (by email to your
 researchers, for example). Each account stores the version and the time it
 accepted (also in its data download); nothing else needs migrating.
 
+**Optional Google services.** The terms include a clause for each
+[optional Google service](#optional-google-services) that is on (reCAPTCHA:
+registration and password reset are protected by it, Google's Privacy
+Policy and Terms of Service apply; Google Analytics: audience of the public
+and researcher pages with consent only, never in studies). The version in
+force is `TERMS_VERSION` plus one suffix per enabled service
+(`2026-10-02+recaptcha+analytics`, `GET /capabilities` → `terms.version`),
+so enabling or disabling one is a new version: every account accepts it
+again as above, and the acceptance records which services the text named.
+Tell your researchers before you turn one on.
+
 The terms tell researchers that the operator informs them of intended
 changes of other processors (hosting, email delivery, backup storage) so
 they can object: do so (an email to researchers or an updated privacy
-notice) before you change provider.
+notice) before you change provider — Google, once you enable one of its
+services, is one of them.
 
 ## Updating a deployment
 
@@ -1019,6 +1055,9 @@ application secrets have different lives:
   your password manager (and an offline copy). If it ever leaks, it does not
   let anyone sign in, but someone who also knows account ids could recompute
   participant ids: treat that as a personal-data incident.
+- `RECAPTCHA_SECRET_KEY` (only with the [optional reCAPTCHA](#optional-google-services))
+  goes to Google's siteverify and nowhere else (never logged). If it leaks,
+  create a new key pair in the reCAPTCHA console and replace both keys.
 
 The API refuses to start in production without both (≥ 32 characters) or with
 the same value for both. `POSTGRES_PASSWORD` may change (a restore creates the
@@ -1642,7 +1681,10 @@ unchanged); `PRIVACY_BACKUP_RETENTION_DAYS`
 deletion journal's); `PRIVACY_LOG_RETENTION_DAYS` — the log retention it
 states ([Logs](#logs)); `LOG_DRIVER`; `RESEND_API_KEY`, `EMAIL_FROM`,
 `EMAIL_VERIFICATION_REQUIRED` ([Email](#email)); `TERMS_GOVERNING_LAW`,
-`TERMS_JURISDICTION` ([Terms of Use](#terms-of-use)); `APP_COMMIT` (a build
+`TERMS_JURISDICTION` ([Terms of Use](#terms-of-use)); `RECAPTCHA_SITE_KEY`,
+`RECAPTCHA_SECRET_KEY`, `RECAPTCHA_MIN_SCORE` (default 0.5) and
+`GA_MEASUREMENT_ID` ([Optional Google services](#optional-google-services);
+off when empty); `APP_COMMIT` (a build
 argument: the commit study exports name); the TLS overlay's variables
 ([HTTPS](#https-with-lets-encrypt-the-tls-overlay)); the memory limits
 ([Sizing](#sizing)).

@@ -13,6 +13,13 @@ export const nl: TermsText = {
     missing: 'De beheerder van deze installatie heeft zijn naam en contactadres nog niet gepubliceerd.',
   },
   privacyNote: 'Hoe persoonsgegevens worden verwerkt, staat in de [privacyverklaring].',
+  google: {
+    heading: 'Diensten van Google die dit platform gebruikt',
+    recaptcha: 'Registratie en wachtwoordherstel worden door Google reCAPTCHA beschermd tegen geautomatiseerd misbruik; het {privacy} en de {terms} van Google zijn daarop van toepassing.',
+    analytics: 'Alleen met uw toestemming meet de beheerder het bezoek aan de openbare pagina’s en de onderzoekerspagina’s van het platform met Google Analytics. U kunt uw toestemming op elk moment intrekken via ‘Cookie settings’ onderaan deze pagina’s. Onderzoekspagina’s en deelnemers aan onderzoeken worden nooit gemeten.',
+    privacy: 'Privacybeleid',
+    terms: 'Servicevoorwaarden',
+  },
   sections: [
     {
       heading: '1. Over deze voorwaarden',

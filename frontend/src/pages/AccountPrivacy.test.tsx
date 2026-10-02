@@ -130,7 +130,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   resetPlatformCapabilitiesForTests()
   auth.forgetDeletedAccount.mockImplementation(async () => undefined)
-  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR, terms: NO_TERMS })
+  vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue({ videoUploads: false, accountEmails: true, emailVerificationRequired: true, privacy: NO_OPERATOR, recaptchaSiteKey: '', gaMeasurementId: '', terms: NO_TERMS })
   vi.mocked(endpoints.getAccountDeletionPreview).mockResolvedValue(preview())
 })
 
@@ -148,7 +148,7 @@ describe('PrivacyPage', () => {
       accountEmails: true,
       emailVerificationRequired: true,
       privacy: { operatorName: 'Université Exemple', contactEmail: 'dpo@example.org', policyUrl: '', backupRetentionDays: 45, logRetentionDays: 14 },
-      terms: NO_TERMS,
+      recaptchaSiteKey: '', gaMeasurementId: '', terms: NO_TERMS,
     })
     await renderAt('/privacy?lang=fr', null)
     expect(container!.querySelector('h1')?.textContent).toBe('Politique de confidentialité')
@@ -181,7 +181,7 @@ describe('PrivacyPage', () => {
       accountEmails: true,
       emailVerificationRequired: true,
       privacy: { operatorName: '', contactEmail: '', policyUrl: 'https://example.org/privacy', backupRetentionDays: null, logRetentionDays: null },
-      terms: NO_TERMS,
+      recaptchaSiteKey: '', gaMeasurementId: '', terms: NO_TERMS,
     })
     await renderAt('/privacy', null)
     const policy = container!.querySelector<HTMLAnchorElement>('a[href="https://example.org/privacy"]')!

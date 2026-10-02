@@ -76,11 +76,25 @@ at http://localhost:3001.
     operator, the governing law and the courts come from `GET
     /capabilities`). `components/TermsGate.tsx` (in the layout) replaces the
     page with the acceptance when the signed-in account has not accepted
-    `lib/terms.ts` `TERMS_VERSION` (in a study, in the study's language),
+    the version in force — `lib/terms.ts` `TERMS_VERSION` plus the optional
+    Google services the server runs, `termsVersionShown` (in a study, in the
+    study's language),
     keeps `/terms`, `/privacy`, `/account` and the account-link pages
     (`/forgot-password`, `/reset-password`, `/verify-email`) open with the
     acceptance above them, and asks for a reload when the API answers `403
     TERMS_NOT_ACCEPTED` to a page older than the server's terms.
+  - The optional Google services (README.md "Optional Google services"),
+    inert without their `GET /capabilities` fields: `lib/recaptcha.ts`
+    (reCAPTCHA v3 on `RegisterPage.tsx` and `ForgotPasswordPage.tsx` only, a
+    token per form action; `components/RecaptchaNotice.tsx` is Google's
+    attribution, the badge being hidden in `index.css`),
+    `components/AnalyticsConsent.tsx` + `lib/analytics.ts` (Google Analytics
+    after an explicit consent remembered in localStorage, "Cookie settings"
+    in the footer, path-only page views) and `lib/thirdPartyPages.ts` (the
+    pages each may run on, and the guard installed with the router in
+    `App.tsx`: a document that loaded a Google script reaches any other page
+    by a full page load — never a study). The privacy notice and the terms
+    render their Google texts only for the services that are on.
   - `GuidePage.tsx` (`/guide`, `/guide/codebook`): the researcher guide and
     the export codebook, `../docs/*.md` imported with `?raw` at build time
     (`vite.config.ts` and `vitest.config.ts` allow `../docs`; the Docker
