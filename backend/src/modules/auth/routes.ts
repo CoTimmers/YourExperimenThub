@@ -19,6 +19,7 @@ import { assertReauthAllowed, recordReauthFailure } from './reauth.js';
 import {
   AUTH_ERROR_CODES,
   CaptchaTokenSchema,
+  CheckAccountLinkSchema,
   EmailLanguageSchema,
   EmailSchema,
   ForgotPasswordSchema,
@@ -424,6 +425,16 @@ export default async function authRoutes(app: FastifyInstance) {
     }, SHORT_TRANSACTION);
     if (!verified) throw invalidAccountLink();
     return { emailVerified: true };
+  });
+
+  // Whether a link still works, without using it: the reset page asks when it
+  // opens, so an expired link says so before a password is typed. The same
+  // 400 as the routes that use the link; nothing about the account.
+  app.post('/account-links/check', authLimit(30), async (req) => {
+    const body = CheckAccountLinkSchema.parse(req.body);
+    const usable = await findUsableAccountToken(body.token, body.purpose);
+    if (!usable) throw invalidAccountLink();
+    return { valid: true, expiresAt: usable.expiresAt.toISOString() };
   });
 
   // A new confirmation link for the signed-in account (the earlier one stops working).

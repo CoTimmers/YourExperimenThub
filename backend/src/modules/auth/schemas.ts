@@ -1,4 +1,4 @@
-import { ParticipantLanguage } from '@prisma/client';
+import { AccountTokenPurpose, ParticipantLanguage } from '@prisma/client';
 import { z } from 'zod';
 
 // The account-link routes (API-CONTRACT.md "Auth"): password reset and email
@@ -15,8 +15,9 @@ export const AUTH_ERROR_CODES = {
   // 503 on POST /auth/password/forgot and POST /auth/email/verification: this
   // server cannot send email (production without RESEND_API_KEY).
   emailDeliveryUnavailable: 'EMAIL_DELIVERY_UNAVAILABLE',
-  // 400 on POST /auth/password/reset and POST /auth/email/verify: the link is
-  // unknown, already used, replaced by a newer one, or expired.
+  // 400 on POST /auth/password/reset, POST /auth/email/verify and POST
+  // /auth/account-links/check: the link is unknown, already used, replaced by
+  // a newer one, or expired.
   invalidToken: 'INVALID_TOKEN',
   // 403 on POST /auth/login with the right password: an administrator
   // suspended the account (API-CONTRACT.md "Administration").
@@ -58,6 +59,11 @@ export const ResetPasswordSchema = z.object({
 
 export const VerifyEmailSchema = z.object({
   token: TokenSchema,
+}).strict();
+
+export const CheckAccountLinkSchema = z.object({
+  token: TokenSchema,
+  purpose: z.nativeEnum(AccountTokenPurpose),
 }).strict();
 
 export const SendVerificationSchema = z.object({

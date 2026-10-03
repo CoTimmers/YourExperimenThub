@@ -30,6 +30,7 @@ vi.mock('../api/endpoints', () => ({
   getPlatformCapabilities: vi.fn(),
   requestPasswordReset: vi.fn(),
   resetPassword: vi.fn(),
+  checkAccountLink: vi.fn(),
   verifyEmail: vi.fn(),
   sendEmailVerification: vi.fn(),
   logout: vi.fn(),
@@ -147,6 +148,8 @@ beforeEach(() => {
   resetPlatformCapabilitiesForTests()
   refreshUser.mockImplementation(async () => undefined)
   vi.mocked(endpoints.getPlatformCapabilities).mockResolvedValue(CAPABILITIES)
+  // A reset link works unless a test says otherwise.
+  vi.mocked(endpoints.checkAccountLink).mockResolvedValue(undefined)
   vi.mocked(endpoints.getAccountDeletionPreview).mockResolvedValue({
     accountType: 'participant',
     participation: { studies: 0, interactions: 0, questionnaireResponses: 0 },
@@ -229,7 +232,11 @@ describe('reset password', () => {
     vi.mocked(endpoints.resetPassword).mockResolvedValue(undefined)
     await renderAt(`/reset-password?lang=fr#${TOKEN}`)
     expect(lastLocation).toBe('/reset-password?lang=fr')
+    // Checked once on opening, without being used.
+    expect(endpoints.checkAccountLink).toHaveBeenCalledTimes(1)
+    expect(endpoints.checkAccountLink).toHaveBeenCalledWith({ token: TOKEN, purpose: 'password_reset' })
     expect(text()).toContain('Choisir un nouveau mot de passe')
+    expect(text()).toContain('Votre nouveau mot de passe remplace l’ancien')
     const input = container!.querySelector<HTMLInputElement>('#reset-password')!
     await act(async () => setInput(input, 'short'))
     await submit()
@@ -256,6 +263,7 @@ describe('reset password', () => {
     await act(async () => navigateTo!(`/reset-password#${second}`))
     await settle()
     expect(lastLocation).toBe('/reset-password')
+    expect(endpoints.checkAccountLink).toHaveBeenLastCalledWith({ token: second, purpose: 'password_reset' })
     await act(async () => setInput(container!.querySelector<HTMLInputElement>('#reset-password')!, 'another-long-password'))
     await submit()
     expect(endpoints.resetPassword).toHaveBeenLastCalledWith({ token: second, password: 'another-long-password' })
@@ -271,19 +279,51 @@ describe('reset password', () => {
     expect(text()).toContain('Your password has been changed.')
   })
 
-  it('offers a new link for a used, replaced or expired one, and for a link without a token', async () => {
+  it('checks the link on opening: an expired, used or replaced one offers a new link instead of the form', async () => {
+    vi.mocked(endpoints.checkAccountLink).mockRejectedValue(new ApiError(400, AUTH_ERROR_CODES.invalidToken, 'invalid'))
+    await renderAt(`/reset-password?lang=fr#${TOKEN}`)
+    expect(endpoints.checkAccountLink).toHaveBeenCalledWith({ token: TOKEN, purpose: 'password_reset' })
+    expect(text()).toContain('Ce lien a expiré ou a déjà été utilisé.')
+    expect(link('Obtenir un nouveau lien').getAttribute('href')).toBe('/forgot-password?lang=fr')
+    expect(container!.querySelector('form')).toBeNull()
+    expect(endpoints.resetPassword).not.toHaveBeenCalled()
+  })
+
+  it('shows a neutral loading state while the link is checked', async () => {
+    let answer: () => void = () => undefined
+    vi.mocked(endpoints.checkAccountLink).mockReturnValue(new Promise<void>((resolve) => { answer = resolve }))
+    await renderAt(`/reset-password?lang=de#${TOKEN}`)
+    expect(text()).toContain('Ihr Link wird geprüft…')
+    expect(container!.querySelector('form')).toBeNull()
+    expect(text()).not.toContain('Dieser Link ist abgelaufen')
+    await act(async () => answer())
+    await settle()
+    expect(text()).not.toContain('Ihr Link wird geprüft…')
+    expect(container!.querySelector('#reset-password')).not.toBeNull()
+  })
+
+  it('shows the form when the check fails for another reason; the submit still catches a link that stopped working', async () => {
+    vi.mocked(endpoints.checkAccountLink).mockRejectedValueOnce(new TypeError('Failed to fetch'))
     vi.mocked(endpoints.resetPassword).mockRejectedValue(new ApiError(400, AUTH_ERROR_CODES.invalidToken, 'invalid'))
     await renderAt(`/reset-password?lang=nl#${TOKEN}`)
     await act(async () => setInput(container!.querySelector<HTMLInputElement>('#reset-password')!, 'a-long-new-password'))
     await submit()
-    expect(text()).toContain('Deze link is ongeldig of verlopen.')
+    expect(text()).toContain('Deze link is verlopen of al gebruikt.')
     expect(link('Een nieuwe link aanvragen').getAttribute('href')).toBe('/forgot-password?lang=nl')
     await act(async () => root!.unmount())
     container!.remove()
 
+    vi.mocked(endpoints.checkAccountLink).mockRejectedValueOnce(new ApiError(429, 'RATE_LIMITED', 'Too many', 60))
+    await renderAt(`/reset-password#${TOKEN}`)
+    expect(container!.querySelector('#reset-password')).not.toBeNull()
+  })
+
+  it('offers a new link for a link without a token, without asking the server', async () => {
     await renderAt('/reset-password')
-    expect(text()).toContain('This link is invalid or has expired.')
+    expect(text()).toContain('This link has expired or was already used.')
+    expect(link('Get a new link').getAttribute('href')).toBe('/forgot-password')
     expect(container!.querySelector('form')).toBeNull()
+    expect(endpoints.checkAccountLink).not.toHaveBeenCalled()
   })
 })
 

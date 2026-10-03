@@ -797,7 +797,7 @@ Base path `/api/v1` — full contract with shapes and conventions in
 |---|---|
 | Capabilities | `GET /capabilities` (public: `videoUploads`, `accountEmails`, `emailVerificationRequired`, privacy notice operator and retentions, Terms of Use version, law and courts) |
 | Account | `PATCH /account` (contact consent) · `POST /account/terms` (accept the Terms of Use) · `GET /account/export` · `GET /account/deletion-preview` · `DELETE /account` |
-| Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` · `POST /auth/password/forgot` · `POST /auth/password/reset` · `POST /auth/email/verify` · `POST /auth/email/verification` |
+| Auth | `GET /auth/registration-options` · `POST /auth/register` · `POST /auth/login` · `POST /auth/refresh` · `POST /auth/logout` · `PATCH /auth/password` · `GET /auth/me` · `POST /auth/password/forgot` · `POST /auth/password/reset` · `POST /auth/email/verify` · `POST /auth/account-links/check` · `POST /auth/email/verification` |
 | Channels | `GET /channels/:handle` · `GET /channels/:handle/videos` · `PATCH /channels/me` |
 | Videos | `GET /videos` (feed: `recommended` / `latest` / `popular`) · `GET /videos/search` · `GET /videos/liked` · `GET /videos/mine` · `GET /videos/:id` · `GET /videos/:id/related` · `POST /videos` (upload, when enabled) · `PATCH /videos/:id` · `DELETE /videos/:id` · `POST /videos/:id/view` · `PUT /videos/:id/reaction` |
 | Media | `GET /media/videos/:id/stream` (Range/206) · `GET /media/videos/:id/thumb` |

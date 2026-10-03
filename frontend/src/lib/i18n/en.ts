@@ -96,7 +96,11 @@ export const en = {
     savingNewPassword: 'Saving…',
     passwordChanged: 'Your password has been changed. Sign in with your new password.',
     invalidLink: 'This link is invalid or has expired. It may have been used already, or a newer link was sent.',
-    requestNewLink: 'Request a new link',
+    requestNewLink: 'Get a new link',
+    /** The reset page checks its link when it opens (`POST /auth/account-links/check`). */
+    checkingLink: 'Checking your link…',
+    resetLinkUnusable: 'This link has expired or was already used.',
+    resetLinkRules: 'Each link works only once, for 1 hour, and asking for a new one cancels the earlier ones.',
     verifyTitle: 'Confirm your email address',
     verifying: 'Confirming your email address…',
     emailConfirmed: 'Thank you, your email address is confirmed.',

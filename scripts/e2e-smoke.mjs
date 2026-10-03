@@ -11,7 +11,8 @@
 //   Account links: a researcher with an unconfirmed address is refused a
 //   research action (403 EMAIL_NOT_VERIFIED) until a one-time confirmation
 //   link is opened; forgot-password answers the same for any address; a
-//   password reset link ends every session of the 2nd user. The links come
+//   password reset link (checked first without being used, as the reset page
+//   does when it opens) ends every session of the 2nd user. The links come
 //   from the operator command in the API image (scripts/e2e-account-links.mjs:
 //   run from the stack's directory, or set E2E_ACCOUNT_LINKS_CMD).
 //   Administration: the operator command makes user 1 an administrator
@@ -507,12 +508,20 @@ async function main() {
     const url = await accountLink('reset-password', bob.email);
     assert(url.pathname === '/reset-password', `unexpected reset link ${url.pathname}`);
     const newPassword = 'reset-password-456!';
+    const check = () => authApi('POST', '/api/v1/auth/account-links/check', { body: { token: linkToken(url), purpose: 'password_reset' } });
+    const usable = await check();
+    expectStatus(usable.res, usable.json, 200, 'checking an unused reset link');
+    assert(usable.json?.valid === true && !Number.isNaN(Date.parse(usable.json?.expiresAt)),
+      `the link check should answer { valid: true, expiresAt }, got ${JSON.stringify(usable.json)}`);
     const weak = await authApi('POST', '/api/v1/auth/password/reset', { body: { token: linkToken(url), password: 'short' } });
     expectStatus(weak.res, weak.json, 400, 'a reset with a too-short password');
     const done = await authApi('POST', '/api/v1/auth/password/reset', { body: { token: linkToken(url), password: newPassword } });
     expectStatus(done.res, done.json, 204, 'password reset');
     const again = await authApi('POST', '/api/v1/auth/password/reset', { body: { token: linkToken(url), password: newPassword } });
     expectStatus(again.res, again.json, 400, 'the same reset link a second time');
+    const used = await check();
+    expectStatus(used.res, used.json, 400, 'checking a used reset link');
+    assert(used.json?.error?.code === 'INVALID_TOKEN', `expected INVALID_TOKEN, got ${used.json?.error?.code}`);
     const me = await api('GET', '/api/v1/auth/me', { token: bob.token });
     expectStatus(me.res, me.json, 401, 'the access token from before the reset');
     const refresh = await authApi('POST', '/api/v1/auth/refresh', { cookie: bob.cookie.header, headers: SESSION_HEADERS });

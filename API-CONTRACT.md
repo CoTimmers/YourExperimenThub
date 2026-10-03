@@ -60,6 +60,7 @@ answers).
 | POST | /auth/password/forgot | – | `{ email, language?, captchaToken? }` | `202 { status: "accepted" }` whether or not an account has this address; `503 EMAIL_DELIVERY_UNAVAILABLE` on a server that cannot send email; with [reCAPTCHA](#bot-protection-recaptcha) on, `400 CAPTCHA_FAILED` (whatever the address). 10 per 15 min per IP |
 | POST | /auth/password/reset | – | `{ token, password, language? }` (password: 8–128 characters, as at registration; `language`: the link's, for the "your password was changed" email) | `204`; `400 INVALID_TOKEN` |
 | POST | /auth/email/verify | – | `{ token }` | `{ emailVerified: true }`; `400 INVALID_TOKEN` |
+| POST | /auth/account-links/check | – | `{ token, purpose }` (`purpose` ∈ `password_reset \| email_verification`; any other field is `400 VALIDATION`) | `{ valid: true, expiresAt }` (ISO) when the link would work now, without using it; `400 INVALID_TOKEN` otherwise ([below](#password-reset-and-email-confirmation)). 30/min/IP |
 | POST | /auth/email/verification | ✓ | `{ language? }` | `202 { status: "sent" }` — a new confirmation link for the signed-in account; `409 CONFLICT` already confirmed; `429 RATE_LIMITED` (+ `retry-after`) past 3 links an hour; `503 EMAIL_DELIVERY_UNAVAILABLE`. 5 per 15 min per account |
 
 Session cookie: `yeh_refresh=<opaque>; HttpOnly; SameSite=Strict;
@@ -150,9 +151,9 @@ link works once, until it expires, and only while it is the newest of its
 purpose: asking for another one, using it and — for a reset — a password
 change (`PATCH /auth/password`) end it; deleting the account deletes the
 links. An unknown, used, replaced or expired link is `400 INVALID_TOKEN`
-(one answer for all). Each account receives at most 3 links of a purpose per
-hour, whoever asks (a stranger cannot flood someone's inbox with any number
-of IP addresses); the rows of the last hour count, and the daily retention
+(one answer for all; so is the link of an account being deleted). Each
+account receives at most 3 links of a purpose per hour, whoever asks (a
+stranger cannot flood someone's inbox with any number of IP addresses); the rows of the last hour count, and the daily retention
 job deletes expired rows.
 
 - **Forgot password**: `POST /auth/password/forgot` answers `202 { status:
@@ -160,6 +161,14 @@ job deletes expired rows.
   the link and the email happen after the answer, so neither the answer nor
   its timing says whether an account exists. Nothing is sent to an unknown
   address, an account being deleted, or an account past its hourly cap.
+- **Checking a link**: `POST /auth/account-links/check` answers what using
+  the link would answer now — `{ valid: true, expiresAt }` or the same `400
+  INVALID_TOKEN`, nothing about the account — and never uses it. The reset
+  page asks as it opens: an unusable link shows "This link has expired or was
+  already used" and "Get a new link" (`/forgot-password`, keeping `?lang=`)
+  instead of the form; when the check cannot be made (network, `429`), the
+  form is shown and the reset decides. The confirmation page needs no check:
+  it uses its link as it opens.
 - **Reset**: `POST /auth/password/reset` sets the new password (registration's
   rules), bumps `authVersion` and deletes every refresh token (every session
   and private-media URL ends), clears the re-authentication lock
@@ -1383,7 +1392,7 @@ client stops reading Python responses after 2 MiB.
   `/auth/*` and the expensive research routes are additionally bounded
   globally at nginx (`limit_req`, `429`).
   - reads (default): 300/min · `/media/*`: 1200/min in its own bucket
-  - `/auth/register`, `/auth/login`, `/auth/password`, `/auth/password/reset`: 10/min/IP · `/auth/email/verify`: 30/min/IP ·
+  - `/auth/register`, `/auth/login`, `/auth/password`, `/auth/password/reset`: 10/min/IP · `/auth/email/verify`, `/auth/account-links/check`: 30/min/IP ·
     `/auth/password/forgot`: 10 per 15 min per IP · `/auth/email/verification`: 5 per 15 min per account (and at most
     3 links of a purpose per account and hour, see [Auth](#password-reset-and-email-confirmation)) · `/auth/refresh`: 300/min/IP
   - nginx (global, per client IP): register/login/password and the account-link routes 10/min (burst 5) ·

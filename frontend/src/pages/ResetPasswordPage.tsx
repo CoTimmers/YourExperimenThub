@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { ApiError } from '../api/client.ts'
 import * as endpoints from '../api/endpoints.ts'
 import BrandWordmark from '../components/BrandWordmark.tsx'
 import ParticipantLoading from '../components/ParticipantLoading.tsx'
+import Spinner from '../components/Spinner.tsx'
 import { useAuth } from '../context/useAuth.ts'
 import { AUTH_ERROR_CODES } from '../lib/accountLinks.ts'
 import { AUTH_LIMITS } from '../lib/authLimits.ts'
@@ -13,10 +14,11 @@ import { useAccountLinkToken } from '../lib/useAccountLinkToken.ts'
 
 /**
  * The page of a password reset link (`/reset-password[?lang=xx]#<token>`):
- * the token is read from the fragment and removed from the address bar, then
- * the person chooses a new password (registration's rules). The server ends
- * every session of the account, so the page ends this tab's too and leads to
- * sign-in.
+ * the token is read from the fragment and removed from the address bar, and
+ * checked without being used — an expired, used or replaced link offers a
+ * new one instead of the form. Then the person chooses a new password
+ * (registration's rules). The server ends every session of the account, so
+ * the page ends this tab's too and leads to sign-in.
  */
 export default function ResetPasswordPage() {
   const token = useAccountLinkToken()
@@ -35,8 +37,29 @@ function ResetPasswordForm({ token }: { token: string | null }) {
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [apiError, setApiError] = useState<string | null>(null)
   const [invalid, setInvalid] = useState(token === null)
+  const [checking, setChecking] = useState(token !== null)
   const [submitting, setSubmitting] = useState(false)
   const [done, setDone] = useState(false)
+
+  // Only the server's "this link does not work" hides the form: a network
+  // failure or any other answer shows it (the submit checks the link again).
+  useEffect(() => {
+    if (!token) return
+    let active = true
+    endpoints.checkAccountLink({ token, purpose: 'password_reset' }).then(
+      () => {
+        if (active) setChecking(false)
+      },
+      (error: unknown) => {
+        if (!active) return
+        if (error instanceof ApiError && error.code === AUTH_ERROR_CODES.invalidToken) setInvalid(true)
+        setChecking(false)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [token])
 
   if (!t) return <ParticipantLoading />
 
@@ -70,17 +93,23 @@ function ResetPasswordForm({ token }: { token: string | null }) {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, marginBottom: 24, textAlign: 'center' }}>
           <BrandWordmark large />
           <h1 style={{ fontSize: 22, fontWeight: 500 }}>{t.auth.resetTitle}</h1>
-          {!done && !invalid && <p className="muted">{t.auth.resetIntro}</p>}
+          {!done && !invalid && !checking && <p className="muted">{t.auth.resetIntro}</p>}
         </div>
 
-        {done ? (
+        {checking ? (
+          <div role="status" style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'center' }}>
+            <Spinner size={24} label="" />
+            <span>{t.auth.checkingLink}</span>
+          </div>
+        ) : done ? (
           <>
             <p role="status" style={{ lineHeight: 1.55 }}>{t.auth.passwordChanged}</p>
             <Link to={signIn} className="btn btn-primary" style={{ width: '100%', marginTop: 16 }}>{t.auth.signIn}</Link>
           </>
         ) : invalid ? (
           <>
-            <p role="alert" style={{ lineHeight: 1.55 }}>{t.auth.invalidLink}</p>
+            <p role="alert" style={{ lineHeight: 1.55 }}>{t.auth.resetLinkUnusable}</p>
+            <p className="muted" style={{ marginTop: 8, lineHeight: 1.55 }}>{t.auth.resetLinkRules}</p>
             <Link to={withLanguageParam('/forgot-password', language)} className="btn btn-primary" style={{ width: '100%', marginTop: 16 }}>
               {t.auth.requestNewLink}
             </Link>

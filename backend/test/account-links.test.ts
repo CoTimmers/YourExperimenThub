@@ -71,6 +71,8 @@ const forgot = (email: string, extra: Record<string, unknown> = {}) =>
 const reset = (token: string, password: string) =>
   app.inject({ method: 'POST', url: '/api/v1/auth/password/reset', payload: { token, password } });
 const verify = (token: string) => app.inject({ method: 'POST', url: '/api/v1/auth/email/verify', payload: { token } });
+const check = (token: string, purpose: string = 'password_reset') =>
+  app.inject({ method: 'POST', url: '/api/v1/auth/account-links/check', payload: { token, purpose } });
 const resend = (accessToken: string, payload: Record<string, unknown> = {}) =>
   app.inject({ method: 'POST', url: '/api/v1/auth/email/verification', headers: bearer(accessToken), payload });
 const me = (accessToken: string) => app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: bearer(accessToken) });
@@ -338,6 +340,94 @@ describe('password reset', () => {
   });
 });
 
+describe('checking a link without using it', () => {
+  const unusable: string[] = [];
+  const expectUnusable = (response: { statusCode: number; body: string; json: () => any }, what: string) => {
+    expect(response.statusCode, what).toBe(400);
+    expect(response.json().error.code, what).toBe('INVALID_TOKEN');
+    unusable.push(response.body);
+  };
+
+  it('says a usable link works and until when, as often as asked, and never uses it', async () => {
+    const participant = await registered();
+    await forgot(participant.email);
+    const link = await lastLink(participant.email, 'password_reset');
+    const row = await prisma.accountToken.findUniqueOrThrow({ where: { tokenHash: sha256(link!.token) } });
+    for (let index = 0; index < 3; index += 1) {
+      const checked = await check(link!.token);
+      expect(checked.statusCode, checked.body).toBe(200);
+      expect(checked.json()).toEqual({ valid: true, expiresAt: row.expiresAt.toISOString() });
+    }
+    expect((await prisma.accountToken.findUniqueOrThrow({ where: { id: row.id } })).consumedAt).toBeNull();
+    expect((await reset(link!.token, 'a-new-password-1')).statusCode).toBe(204);
+    // Used now.
+    expectUnusable(await check(link!.token), 'a used reset link');
+
+    const confirmation = await lastLink(participant.email, 'email_verification');
+    expect((await check(confirmation!.token, 'email_verification')).statusCode).toBe(200);
+    expect((await verify(confirmation!.token)).statusCode).toBe(200);
+    expectUnusable(await check(confirmation!.token, 'email_verification'), 'a used confirmation link');
+  });
+
+  it('answers one 400 for an unknown, malformed, expired, replaced or wrong-purpose link and an account being deleted', async () => {
+    const participant = await registered();
+    const confirmation = await lastLink(participant.email, 'email_verification');
+    await forgot(participant.email);
+    const first = await lastLink(participant.email, 'password_reset');
+    await forgot(participant.email);
+    const second = await lastLink(participant.email, 'password_reset');
+
+    expectUnusable(await check('x'.repeat(43)), 'an unknown link');
+    expectUnusable(await check('not a token'), 'a malformed link');
+    expectUnusable(await check(second!.token.slice(0, 20)), 'a truncated link');
+    expectUnusable(await check(first!.token), 'a replaced link');
+    expectUnusable(await check(second!.token, 'email_verification'), 'a reset link checked as a confirmation');
+    expectUnusable(await check(confirmation!.token), 'a confirmation link checked as a reset');
+    expect((await check(second!.token)).statusCode).toBe(200);
+
+    await prisma.accountToken.updateMany({ where: { tokenHash: sha256(second!.token) }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    expectUnusable(await check(second!.token), 'an expired link');
+    expect((await reset(second!.token, 'a-new-password-1')).statusCode).toBe(400);
+
+    await forgot(participant.email);
+    const third = await lastLink(participant.email, 'password_reset');
+    expect((await check(third!.token)).statusCode).toBe(200);
+    await prisma.user.update({ where: { id: participant.user.id }, data: { deletionRequestedAt: new Date() } });
+    expectUnusable(await check(third!.token), 'the link of an account being deleted');
+    expectUnusable(await check(confirmation!.token, 'email_verification'), 'the confirmation link of an account being deleted');
+    expect((await reset(third!.token, 'a-new-password-1')).statusCode).toBe(400);
+
+    // One answer for every case: nothing tells them apart.
+    expect(new Set(unusable).size).toBe(1);
+  });
+
+  it('agrees with the reset for a suspended account (an administrator may send it a link)', async () => {
+    const participant = await registered();
+    await forgot(participant.email);
+    const link = await lastLink(participant.email, 'password_reset');
+    await prisma.user.update({ where: { id: participant.user.id }, data: { suspendedAt: new Date() } });
+    expect((await check(link!.token)).statusCode).toBe(200);
+    expect((await reset(link!.token, 'a-new-password-1')).statusCode).toBe(204);
+  });
+
+  it('accepts only a token and a known purpose', async () => {
+    const participant = await registered();
+    const link = await lastLink(participant.email, 'email_verification');
+    for (const payload of [
+      { token: link!.token },
+      { token: link!.token, purpose: 'login' },
+      { token: link!.token, purpose: 'email_verification', email: participant.email },
+      { token: 'x'.repeat(201), purpose: 'email_verification' },
+      { purpose: 'email_verification' },
+    ]) {
+      const response = await app.inject({ method: 'POST', url: '/api/v1/auth/account-links/check', payload });
+      expect(response.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(response.json().error.code).toBe('VALIDATION');
+    }
+    expect((await check(link!.token, 'email_verification')).statusCode).toBe(200);
+  });
+});
+
 describe('what needs a confirmed address', () => {
   const forbiddenUnverified = (response: { statusCode: number; json: () => any }) => {
     expect(response.statusCode).toBe(403);
@@ -574,6 +664,23 @@ describe('rate limits', () => {
       }
       expect(statuses.slice(0, 10).every((status) => status === 202)).toBe(true);
       expect(statuses[10]).toBe(429);
+    } finally {
+      await limited.close();
+    }
+  });
+
+  it('bounds link checks per client address: 30 a minute', async () => {
+    const limited = await buildTestAppWith({ rateLimit: true });
+    try {
+      const statuses: number[] = [];
+      for (let index = 0; index < 31; index += 1) {
+        const response = await limited.inject({
+          method: 'POST', url: '/api/v1/auth/account-links/check', payload: { token: 'x'.repeat(43), purpose: 'password_reset' },
+        });
+        statuses.push(response.statusCode);
+      }
+      expect(statuses.slice(0, 30).every((status) => status === 400)).toBe(true);
+      expect(statuses[30]).toBe(429);
     } finally {
       await limited.close();
     }

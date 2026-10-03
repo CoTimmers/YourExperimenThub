@@ -91,12 +91,24 @@ export async function supersedeAccountTokens(
   await db.accountToken.updateMany({ where: { userId, purpose, consumedAt: null }, data: { consumedAt: now } });
 }
 
-/** The account of a usable token of `purpose` (not used, superseded or expired), without claiming it. */
-export async function findUsableAccountToken(raw: string, purpose: AccountTokenPurpose, now = new Date()): Promise<string | null> {
+/**
+ * The account and expiry of a token of `purpose` that `claimAccountToken`
+ * would accept now — not used, superseded or expired, of an account not
+ * being deleted — without claiming it. Read only: it never uses the link.
+ */
+export async function findUsableAccountToken(
+  raw: string,
+  purpose: AccountTokenPurpose,
+  now = new Date(),
+): Promise<{ userId: string; expiresAt: Date } | null> {
   if (!ACCOUNT_TOKEN_PATTERN.test(raw)) return null;
-  const row = await prisma.accountToken.findUnique({ where: { tokenHash: accountTokenHash(raw) } });
+  const row = await prisma.accountToken.findUnique({
+    where: { tokenHash: accountTokenHash(raw) },
+    select: { userId: true, purpose: true, consumedAt: true, expiresAt: true, user: { select: { deletionRequestedAt: true } } },
+  });
   if (!row || row.purpose !== purpose || row.consumedAt || row.expiresAt.getTime() <= now.getTime()) return null;
-  return row.userId;
+  if (row.user.deletionRequestedAt) return null;
+  return { userId: row.userId, expiresAt: row.expiresAt };
 }
 
 /**

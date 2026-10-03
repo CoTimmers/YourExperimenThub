@@ -224,6 +224,15 @@ export async function resetPassword(input: { token: string; password: string; la
   await api.post<unknown>('/auth/password/reset', input)
 }
 
+/**
+ * `POST /auth/account-links/check`: whether a link still works, without using
+ * it (`200 { valid: true, expiresAt }`). `400 INVALID_TOKEN`: unknown, used,
+ * replaced or expired link.
+ */
+export async function checkAccountLink(input: { token: string; purpose: 'password_reset' | 'email_verification' }): Promise<void> {
+  await api.post<unknown>('/auth/account-links/check', input)
+}
+
 /** `POST /auth/email/verify`: the token of a confirmation link (no session needed). `400 INVALID_TOKEN` otherwise. */
 export async function verifyEmail(token: string): Promise<void> {
   await api.post<unknown>('/auth/email/verify', { token })
