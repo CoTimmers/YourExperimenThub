@@ -13,7 +13,7 @@
 # pin is an ordinary FROM line that Dependabot updates.
 FROM docker:29.8.1-cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca AS docker-cli
 
-FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.12.15-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
 
 # The executor talks to the daemon through the mounted /var/run/docker.sock —
 # see README.md "Security model": this makes the executor the most privileged

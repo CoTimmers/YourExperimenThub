@@ -3,7 +3,7 @@
 # tag deliberately, re-run the recommender tests, review any surface drift.
 # The digest pins the exact image (Debian packages included); Dependabot
 # proposes digest and patch updates (CONTRIBUTING.md "Dependencies and pins").
-FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.12.15-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
 
 # HOST=0.0.0.0 is explicit here because main.py defaults to loopback: inside
 # this container the API reaches the service over the internal network, and the
