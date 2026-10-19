@@ -11,7 +11,7 @@
 # updates (CONTRIBUTING.md "Dependencies and pins"). Any change to this file
 # changes the base content hash, so executors rebuild the base at their next
 # start.
-FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.12.15-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
 
 # PYTHON* variables are ignored by `python -I` (the agent runs isolated), they
 # are kept for the pip step below and for interactive debugging. The BLAS /
