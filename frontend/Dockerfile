@@ -33,7 +33,7 @@ RUN npm run build
 # Unprivileged: the image's `nginx` user (uid 101), port 8080, and nothing
 # written outside /tmp/nginx — docker-compose.yml runs it with a read-only
 # root filesystem, a tmpfs on /tmp and no capability.
-FROM nginx:1.31.6-alpine@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2
+FROM nginx:1.31.7-alpine@sha256:892bb2152464f0c5d8972593a5f5afaf8054552580b699d95f8ff4af08c2d33d
 
 # Alpine's security fixes (pcre2, OpenSSL, libexpat…) between two upstream
 # rebuilds of the pinned image: resolved at build time like the API image's
