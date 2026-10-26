@@ -14,7 +14,7 @@
 # repository serves at build time. CONTRIBUTING.md "Dependencies and pins".
 
 # --- Stage 1: build ----------------------------------------------------------
-FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
+FROM node:22.23.4-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -28,7 +28,7 @@ COPY src ./src
 RUN npm run build
 
 # --- Stage 2: runtime --------------------------------------------------------
-FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402
+FROM node:22.23.4-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914
 # CHECKPOINT_DISABLE: the Prisma CLI's update check would try to reach the
 # network and write a cache file — pointless on a read-only, egress-less root.
 ENV NODE_ENV=production \
