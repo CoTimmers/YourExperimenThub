@@ -57,6 +57,8 @@ fi
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 command -v docker >/dev/null 2>&1 || die "Docker is not installed; install Docker Engine first (https://docs.docker.com/engine/install/)"
+# Provided by the target Linux host, absent on macOS.
+# shellcheck source=/dev/null
 [[ -r /etc/os-release ]] && . /etc/os-release
 case "${ID:-}${ID_LIKE:-}" in
   *debian*|*ubuntu*) ;;

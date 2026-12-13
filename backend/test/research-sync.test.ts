@@ -629,7 +629,8 @@ describe('research experiment sync routes', () => {
       const draft = experimentDraft({ [field]: value });
       const response = await putExperiment(app, owner, draft);
       expect(response.statusCode, field).toBe(400);
-      expect(response.json().error.message, field).toMatch(new RegExp(`Unrecognized key\\(s\\) in object: '${field}'`));
+      expect(response.json().error.code, field).toBe('VALIDATION');
+      expect(response.json().error.message, field).toContain(`Unrecognized key: "${field}"`);
     }
     const draft = experimentDraft();
     expect((await putExperiment(app, owner, draft)).statusCode).toBe(200);

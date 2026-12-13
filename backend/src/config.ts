@@ -54,7 +54,7 @@ const EnvSchema = z.object({
   // required rather than defaulted. Development: backend/.env points at the
   // docker-compose.dev.yml database (scripts/setup-dev.sh starts it).
   DATABASE_URL: z
-    .string({ required_error: 'is required (see backend/.env.example)' })
+    .string({ error: (issue) => issue.input === undefined ? 'is required (see backend/.env.example)' : undefined })
     .trim()
     .regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// URL (see backend/.env.example)')
     .refine((value) => URL.canParse(value), 'must be a valid URL (percent-encode special characters in the password)'),

@@ -11,9 +11,14 @@
 
 # Static docker CLI, pinned. A named stage (not `COPY --from=<image>`) so the
 # pin is an ordinary FROM line that Dependabot updates.
-FROM docker:29.8.1-cli@sha256:018edbc908e08fcc9dbf029c812c34251e9b4719e6f71ca0e5eae2a987d014ca AS docker-cli
+FROM docker:29.10.2-cli@sha256:7033d6e9290fd5ef08d3844decb87257ec87670a62865d5be57f8fa10bbb3a08 AS docker-cli
 
-FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.12.16-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+# Apply distribution security fixes published after the pinned base build.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 
 # The executor talks to the daemon through the mounted /var/run/docker.sock —
 # see README.md "Security model": this makes the executor the most privileged

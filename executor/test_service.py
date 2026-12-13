@@ -52,7 +52,7 @@ class ServiceTestCase(unittest.TestCase):
 class StartupTests(unittest.TestCase):
     def test_base_manifest(self) -> None:
         packages, python = read_base_manifest(SANDBOX_DIR)
-        self.assertEqual(python, "3.12.14")
+        self.assertEqual(python, "3.12.16")
         for name in ("numpy", "scipy", "pandas", "scikit-learn"):
             self.assertIn(name, packages)
         self.assertEqual(len(base_content_hash(SANDBOX_DIR)), 32)

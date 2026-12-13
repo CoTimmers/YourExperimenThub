@@ -987,7 +987,7 @@ bash scripts/backup.sh --tag before-upgrade && bash scripts/backup-verify.sh
 ```bash
 git merge --ff-only origin/main          # or: git checkout <commit>
 python3 scripts/check-pins.py            # every image pinned by digest, lockfile installs only
-docker compose pull --ignore-buildable   # the pinned third-party images (postgres, caddy), never ours
+docker compose pull --ignore-buildable   # the pinned postgres image; Caddy is rebuilt below with Alpine security updates
 APP_COMMIT=$(git rev-parse --short HEAD) docker compose build   # our images, from their pinned bases and lockfiles (study exports name the commit)
 docker compose up -d --wait              # migrate runs first, then the API replicas
 docker compose ps; docker compose logs --tail 20 migrate
@@ -1030,7 +1030,7 @@ path; rehearse it on a copy of the server first.
 | The stack's `.env` (`DATA_KEY_SECRET`, `JWT_SECRET`, `POSTGRES_PASSWORD`, privacy operator, …) | repository checkout | **no** | keep a copy in your password manager (below) |
 | `/etc/yeh-backup.env`, systemd units, rclone configuration | the server | no | reinstall from `infra/backup/` and your notes |
 | The age **private key** of encrypted backups | never on the server | no | your password manager + an offline copy |
-| Images: api, frontend, recommender, executor, egress proxy | Docker | no | rebuilt from the repository (`docker compose build`) at the backup's commit |
+| Images: api, frontend, recommender, executor, egress proxy, Caddy | Docker | no | rebuilt from the repository (`docker compose build`) at the backup's commit |
 | Executor base image `yeh-sandbox-base:scientific-cpu-1` | Docker | no | rebuilt by the executor at its first start |
 | Researchers' environment images (`yeh-env:<hash>`) | Docker | no | rebuilt from the requirements stored in the database ([below](#executor-images)) |
 | TLS certificates and the ACME account (`caddy_data` volume, TLS overlay) | Docker | no (optional) | Caddy obtains new ones at its first start — within Let's Encrypt's rate limits (5 certificates per name and week); copy the volume if you move servers often |

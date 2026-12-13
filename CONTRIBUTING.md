@@ -7,8 +7,8 @@ change. The root [README](README.md) explains the product; the
 
 ## Set up a local environment
 
-Install Node.js 20.19+ (22 recommended), npm, Python 3.10+ (3.12
-recommended), and Docker with Compose v2: the database is PostgreSQL in every
+Install Node.js 22.13+ on the 22 LTS line (see `.nvmrc`) or Node.js 24+,
+npm, Python 3.12+, and Docker with Compose v2: the database is PostgreSQL in every
 environment, and development and the backend tests run it in containers.
 `ffmpeg` is optional for most development and required for seeded sample
 videos, thumbnails, and duration probing.
@@ -316,8 +316,10 @@ Run the complete local gate before opening a pull request:
 ```
 
 It includes `scripts/lint.sh` (pins, ShellCheck, actionlint, Compose
-validation), which skips — and names — a tool you do not have. Install the
-exact versions CI uses once (Linux x86_64; SHA-256 verified):
+validation), which skips — and names — a tool you do not have.
+On macOS, Bash 4+ is needed for the Linux backup scripts' syntax checks;
+ShellCheck can still validate those scripts when the system Bash is older.
+Install the exact versions CI uses once (Linux x86_64; SHA-256 verified):
 
 ```bash
 scripts/ci-tools.sh install ~/.local/bin shellcheck actionlint   # or: all (adds gitleaks, trivy)
@@ -482,7 +484,7 @@ Updating by hand (when Dependabot is not an option or you need it now):
 # An action: the commit behind a release tag (dereference annotated tags: ^{})
 git ls-remote https://github.com/actions/checkout refs/tags/v7.0.1 'refs/tags/v7.0.1^{}'
 # An image: the multi-platform index digest of a tag
-docker buildx imagetools inspect postgres:16.15-alpine --format '{{json .Manifest}}' | jq -r .digest
+docker buildx imagetools inspect postgres:16.16-alpine --format '{{json .Manifest}}' | jq -r .digest
 # npm, with the npm that ships with Node 22 (the lockfiles' npm), lockfile only
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/backend:/app" -w /app \
   "$(sed -n 's/^FROM \(node:[^ ]*\).*/\1/p' backend/Dockerfile | head -n 1)" \
@@ -527,14 +529,13 @@ reports advisories published since the last push. For each finding:
    silences the finding in every image. `scripts/check-exceptions.py` (part
    of `lint`) rejects an entry without a reason, an expiry or (Trivy) a
    scope, or with an expiry more than 90 days ahead. Expired entries fail CI
-   again; unused npm/pip entries are reported so they get removed. Current exceptions (reviewed
-   2026-09-30): Caddy 2.11.4's Go toolchain and modules (no fixed release
-   yet; expires 2026-10-31), OpenSSL QUIC/DTLS CVEs in the Debian-based
-   Python images (fixed in Debian on 2026-09-29, waiting for the rebuilt image;
-   2026-10-31), PCRE2 in the same images (no service compiles a pattern with
-   it; reviewed 2026-10-01, waiting for the rebuilt image; 2026-10-31); the
-   frontend image applies Alpine's security updates at build time instead
-   (`apk upgrade`), so it needs no exception; the
+   again; unused npm/pip entries are reported so they get removed. Current
+   exceptions (reviewed 2026-12-13, expire 2027-01-12): two Go modules in
+   Caddy 2.11.9, concerning zstd decoding and HTML parsing, neither used by
+   `infra/caddy/Caddyfile`. Remove them when an upstream Caddy binary bundles
+   the fixes, or re-review before enabling either code path. The Python
+   images apply Debian security updates at build time (`apt-get upgrade`);
+   the frontend and Caddy images do the same for Alpine (`apk upgrade`). The
    postgres image's `gosu` is not scanned (its upstream policy and the
    reasons are in `security/trivyignore.yaml`).
 4. **A secret in the history is never allowlisted.** Revoke or rotate it

@@ -11,7 +11,7 @@
 # updates (CONTRIBUTING.md "Dependencies and pins"). Any change to this file
 # changes the base content hash, so executors rebuild the base at their next
 # start.
-FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.12.16-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # PYTHON* variables are ignored by `python -I` (the agent runs isolated), they
 # are kept for the pip step below and for interactive debugging. The BLAS /
@@ -33,6 +33,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Resolved from Debian at build time, like other OS packages (CONTRIBUTING.md
 # "Not pinned").
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 

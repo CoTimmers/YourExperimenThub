@@ -65,7 +65,7 @@ class ParseResponseTests(unittest.TestCase):
         self.assertNotEqual(new_nonce(), new_nonce())
 
     def test_boot_requires_the_current_protocol(self) -> None:
-        boot = parse_response(line(ok=True, op="boot", stage="boot", protocol=PROTOCOL_VERSION, python="3.12.14",
+        boot = parse_response(line(ok=True, op="boot", stage="boot", protocol=PROTOCOL_VERSION, python="3.12.16",
                                    durationMs=0, output=""), expected_op="boot")
         self.assertEqual(boot.extra["protocol"], PROTOCOL_VERSION)
         for protocol in (1, None, True, "2"):

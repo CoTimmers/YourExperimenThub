@@ -34,16 +34,16 @@ fi
 # shellcheck disable=SC2016 # ${…} below is a JavaScript template literal
 node -e '
   const [major, minor] = process.versions.node.split(".").map(Number);
-  if (major < 20 || (major === 20 && minor < 19)) {
-    console.error(`Node.js 20.19+ is required; found ${process.versions.node}`);
+  if (!((major === 22 && minor >= 13) || major >= 24)) {
+    console.error(`Node.js 22.13+ (22 LTS) or 24+ is required; found ${process.versions.node}. Use the version in .nvmrc.`);
     process.exit(1);
   }
 '
 
 python3 -c '
 import sys
-if sys.version_info < (3, 10):
-    raise SystemExit(f"Python 3.10+ is required; found {sys.version.split()[0]}")
+if sys.version_info < (3, 12):
+    raise SystemExit(f"Python 3.12+ is required by the locked NumPy release; found {sys.version.split()[0]}")
 '
 
 if [[ ! -f "$repo_root/backend/.env" ]]; then

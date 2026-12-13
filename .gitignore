@@ -59,6 +59,9 @@ cover/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+# Legacy local development databases (the platform now uses PostgreSQL).
+*.db
+*.db-*
 
 # Flask stuff:
 instance/

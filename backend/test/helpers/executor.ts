@@ -53,7 +53,7 @@ export class FakeExecutor {
   bases = [
     {
       id: 'scientific-cpu-1',
-      python: '3.12.14',
+      python: '3.12.16',
       packages: [
         { name: 'numpy', version: '2.1.1' },
         { name: 'scipy', version: '1.14.1' },

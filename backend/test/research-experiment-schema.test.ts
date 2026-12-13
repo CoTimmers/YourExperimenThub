@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_PYTHON_FILTER_CODE_LENGTH } from '../src/modules/research/python-filter-client.js';
 import { ExperimentDraftSchema } from '../src/modules/research/routes.js';
+import { MAX_QUESTIONS } from '../src/modules/research/schemas.js';
 
 const baseDraft = {
   id: 'experiment-1',
@@ -19,6 +20,18 @@ function issuePaths(overrides: Record<string, unknown>): string[] {
 }
 
 describe('research experiment custom algorithm schema', () => {
+  it('rejects an oversized questionnaire before collecting errors for every invalid question', () => {
+    const result = ExperimentDraftSchema.safeParse({
+      ...baseDraft,
+      questions: Array.from({ length: MAX_QUESTIONS + 1 }, () => null),
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues).toEqual([
+      expect.objectContaining({ code: 'too_big', path: ['questions'], maximum: MAX_QUESTIONS }),
+    ]);
+  });
+
   it('accepts a paired researcher-defined Python scorer', () => {
     const result = ExperimentDraftSchema.safeParse({
       ...baseDraft,

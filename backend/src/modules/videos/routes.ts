@@ -80,7 +80,7 @@ const VisibilityField = z.enum(['public', 'unlisted', 'private']);
 const UploadFieldsSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(100),
   description: z.string().max(5000).default(''),
-  tags: TagsField.default(''),
+  tags: TagsField.prefault(''),
   visibility: VisibilityField.default('public'),
 });
 

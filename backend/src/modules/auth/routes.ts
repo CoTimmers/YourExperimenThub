@@ -53,7 +53,7 @@ const RegisterPasswordSchema = NewPasswordSchema;
  * with the account.
  */
 const PrivacyNoticeAcknowledgedSchema = z.literal(true, {
-  errorMap: () => ({ message: 'Confirm that you have read the privacy notice' }),
+  error: 'Confirm that you have read the privacy notice',
 });
 
 // Strict per account type: a participant sending a handle or display name
@@ -65,7 +65,7 @@ const RegisterSchema = z.discriminatedUnion('accountType', [
     password: RegisterPasswordSchema,
     // The researcher's public channel identity.
     handle: z
-      .string()
+      .string({ error: (issue) => issue.input === undefined ? 'Required' : undefined })
       .trim()
       .toLowerCase()
       .regex(/^[a-z0-9_]{3,30}$/, 'Handle must be 3-30 chars: letters, numbers, underscore')

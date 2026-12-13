@@ -44,7 +44,7 @@ export const DeleteAccountSchema = z.object({
  * the one in force is `409 TERMS_CHANGED` (the routes check it).
  */
 export const TermsVersionSchema = z
-  .string({ required_error: 'Accept the Terms of Use' })
+  .string({ error: (issue) => issue.input === undefined ? 'Accept the Terms of Use' : undefined })
   .trim()
   .min(1, 'Accept the Terms of Use')
   .max(TERMS_VERSION_MAX_LENGTH);

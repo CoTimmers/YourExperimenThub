@@ -71,7 +71,7 @@ class AuthAndRoutingTests(HttpTestCase):
     def test_bases(self) -> None:
         status, body, _ = self.call("GET", "/bases")
         self.assertEqual(status, 200)
-        self.assertEqual(body["items"][0]["python"], "3.12.14")
+        self.assertEqual(body["items"][0]["python"], "3.12.16")
         self.assertIn({"name": "numpy", "version": "2.5.3"}, body["items"][0]["packages"])
 
     def test_not_found_and_method_not_allowed(self) -> None:

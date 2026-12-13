@@ -34,7 +34,7 @@ export const EmailSchema = z.string().trim().toLowerCase().email().max(254);
 /** Every new password: registration, password change and reset. */
 export const NewPasswordSchema = z.string().min(8).max(128);
 /** The language of the page that asked for the email (`?lang=`); English by default. */
-export const EmailLanguageSchema = z.nativeEnum(ParticipantLanguage).default('en');
+export const EmailLanguageSchema = z.enum(ParticipantLanguage).default('en');
 /**
  * The reCAPTCHA token of a protected form (registration, "Forgot your
  * password?"; ~2 KB, so anything far larger is not one); checked only when
@@ -63,7 +63,7 @@ export const VerifyEmailSchema = z.object({
 
 export const CheckAccountLinkSchema = z.object({
   token: TokenSchema,
-  purpose: z.nativeEnum(AccountTokenPurpose),
+  purpose: z.enum(AccountTokenPurpose),
 }).strict();
 
 export const SendVerificationSchema = z.object({

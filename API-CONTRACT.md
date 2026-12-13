@@ -2,6 +2,8 @@
 
 All responses are JSON (except media streams). Errors follow
 `{ "error": { "code": string, "message": string } }` with proper HTTP status.
+Clients should branch on the HTTP status and `error.code`; `error.message`
+is human-readable and its wording can change with validation-library updates.
 Every `/api/v1` response is sent with `cache-control: no-store` (errors
 included) unless its route documents another policy (the participant study
 payload: `private, no-cache` with an ETag); `/media` sets its own.

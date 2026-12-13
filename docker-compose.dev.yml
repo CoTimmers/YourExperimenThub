@@ -22,7 +22,7 @@ name: yourexperimenthub-dev
 services:
   postgres:
     # The same pinned image as docker-compose.yml (scripts/check-pins.py).
-    image: postgres:16.15-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    image: postgres:16.16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: yeh-dev-postgres
     environment:
       POSTGRES_USER: yeh

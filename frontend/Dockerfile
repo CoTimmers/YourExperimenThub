@@ -16,7 +16,7 @@
 #   - plain docker:   docker build --build-context infra=./infra --build-context docs=./docs -f frontend/Dockerfile ./frontend
 
 # --- Stage 1: build ----------------------------------------------------------
-FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
+FROM node:22.24.0-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -33,7 +33,7 @@ RUN npm run build
 # Unprivileged: the image's `nginx` user (uid 101), port 8080, and nothing
 # written outside /tmp/nginx — docker-compose.yml runs it with a read-only
 # root filesystem, a tmpfs on /tmp and no capability.
-FROM nginx:1.31.6-alpine@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2
+FROM nginx:1.31.11-alpine@sha256:05bbdd396baa23e1a0d84ea5d8794b5fc2ff3f1039570159041fd859d7fec96e
 
 # Alpine's security fixes (pcre2, OpenSSL, libexpat…) between two upstream
 # rebuilds of the pinned image: resolved at build time like the API image's

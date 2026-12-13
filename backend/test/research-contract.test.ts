@@ -124,11 +124,11 @@ function unwrap(schema: AnyZod): AnyZod {
   let current = schema;
   for (;;) {
     if (current instanceof z.ZodDefault || current instanceof z.ZodOptional || current instanceof z.ZodNullable) {
-      current = current._def.innerType as AnyZod;
+      current = current.unwrap();
       continue;
     }
-    if (current instanceof z.ZodEffects) {
-      current = current.innerType() as AnyZod;
+    if (current instanceof z.ZodPipe) {
+      current = current.in instanceof z.ZodTransform ? current.out : current.in;
       continue;
     }
     return current;
@@ -160,16 +160,15 @@ function enumValues(schema: AnyZod): string[] {
 
 function bounds(schema: AnyZod): { min?: number; max?: number } {
   const inner = unwrap(schema);
-  if (inner instanceof z.ZodString || inner instanceof z.ZodNumber) {
-    const result: { min?: number; max?: number } = {};
-    for (const check of inner._def.checks as Array<{ kind: string; value?: number }>) {
-      if (check.kind === 'min') result.min = check.value;
-      if (check.kind === 'max') result.max = check.value;
-    }
-    return result;
+  if (inner instanceof z.ZodString) {
+    return { min: inner.minLength ?? undefined, max: inner.maxLength ?? undefined };
+  }
+  if (inner instanceof z.ZodNumber) {
+    return { min: inner.minValue ?? undefined, max: inner.maxValue ?? undefined };
   }
   if (inner instanceof z.ZodArray) {
-    return { min: inner._def.minLength?.value, max: inner._def.maxLength?.value };
+    const jsonSchema = z.toJSONSchema(inner, { unrepresentable: 'any', io: 'input' });
+    return { min: jsonSchema.minItems, max: jsonSchema.maxItems };
   }
   throw new Error('expected a string, number or array schema');
 }
@@ -184,13 +183,14 @@ function range(schema: AnyZod): { min: number; max: number } {
 }
 
 function defaultOf(schema: AnyZod): unknown {
-  return schema instanceof z.ZodDefault ? schema._def.defaultValue() : undefined;
+  return schema instanceof z.ZodDefault ? schema.def.defaultValue : undefined;
 }
 
 function regexOf(schema: AnyZod): RegExp | undefined {
   const inner = unwrap(schema);
   if (!(inner instanceof z.ZodString)) return undefined;
-  return (inner._def.checks as Array<{ kind: string; regex?: RegExp }>).find((check) => check.kind === 'regex')?.regex;
+  const jsonSchema = z.toJSONSchema(inner, { unrepresentable: 'any', io: 'input' });
+  return jsonSchema.pattern ? new RegExp(jsonSchema.pattern) : undefined;
 }
 
 const draft = (path: string) => field(ExperimentDraftSchema, path);
@@ -507,8 +507,8 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     const files = unwrap(draft('customProjectFiles'));
     expect(files).toBeInstanceOf(z.ZodRecord);
     const record = files as z.ZodRecord<z.ZodString, z.ZodString>;
-    expect(regexOf(record.keySchema)!.source).toBe(PROJECT_FILE_PATH_PATTERN.source);
-    expect(max(record.valueSchema)).toBe(PROJECT_LIMITS.fileMaxChars);
+    expect(regexOf(record.keyType)!.source).toBe(PROJECT_FILE_PATH_PATTERN.source);
+    expect(max(record.valueType)).toBe(PROJECT_LIMITS.fileMaxChars);
     expect(max(draft('customProjectEnvironmentId'))).toBe(MAX_ENVIRONMENT_ID_LENGTH);
 
     expect(range(field(CreateEnvironmentSchema, 'name'))).toEqual({
@@ -517,7 +517,7 @@ describe('frontend experiment contract mirrors the backend schemas', () => {
     });
     expect(max(field(CreateEnvironmentSchema, 'requirements'))).toBe(ENVIRONMENT_LIMITS.requirementsMaxChars);
     expect(max(field(ValidateProjectSchema, 'environmentId'))).toBe(MAX_ENVIRONMENT_ID_LENGTH);
-    expect(regexOf((unwrap(field(ValidateProjectSchema, 'files')) as z.ZodRecord<z.ZodString, z.ZodString>).keySchema)!.source)
+    expect(regexOf((unwrap(field(ValidateProjectSchema, 'files')) as z.ZodRecord<z.ZodString, z.ZodString>).keyType)!.source)
       .toBe(PROJECT_FILE_PATH_PATTERN.source);
   });
 

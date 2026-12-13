@@ -54,12 +54,12 @@ import { experimentDatabase, experimentDraft, putExperiment, videoRow } from './
 const values = (enumObject: Record<string, string>) => Object.values(enumObject);
 const zodEnum = (schema: z.ZodTypeAny): string[] => {
   let current = schema;
-  while (current instanceof z.ZodDefault || current instanceof z.ZodOptional) current = current._def.innerType as z.ZodTypeAny;
+  while (current instanceof z.ZodDefault || current instanceof z.ZodOptional) current = current.unwrap();
   if (current instanceof z.ZodArray) current = current.element as z.ZodTypeAny;
   if (!(current instanceof z.ZodEnum)) throw new Error('expected an enum schema');
   return [...(current.options as string[])];
 };
-const draftShape = (ExperimentDraftSchema as unknown as { innerType(): z.ZodObject<z.ZodRawShape> }).innerType().shape;
+const draftShape = ExperimentDraftSchema.shape;
 const callShape = SyntheticLlmCallRowSchema.shape;
 
 describe('database enums mirror the API value sets', () => {

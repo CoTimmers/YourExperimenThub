@@ -265,7 +265,7 @@ async function executorRequest<T>(input: {
   method: 'GET' | 'POST' | 'DELETE';
   path: string;
   payload?: unknown;
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>;
+  schema: z.ZodType<T, unknown>;
   timeoutMs: number;
   /** Treat these statuses as an empty success (204 / idempotent 404). */
   emptyStatuses?: readonly number[];

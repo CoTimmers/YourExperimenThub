@@ -14,7 +14,7 @@ export default fp(async function errorPlugin(app: FastifyInstance) {
       return reply.status(err.statusCode).send({ error: { code: err.code, message: err.message } });
     }
     if (err instanceof ZodError) {
-      const first = err.errors[0];
+      const first = err.issues[0];
       const where = first?.path.join('.') ?? '';
       return reply.status(400).send({
         error: { code: 'VALIDATION', message: `${where ? where + ': ' : ''}${first?.message ?? 'Invalid input'}` },

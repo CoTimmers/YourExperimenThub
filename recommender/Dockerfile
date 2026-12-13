@@ -3,7 +3,12 @@
 # tag deliberately, re-run the recommender tests, review any surface drift.
 # The digest pins the exact image (Debian packages included); Dependabot
 # proposes digest and patch updates (CONTRIBUTING.md "Dependencies and pins").
-FROM python:3.12.14-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
+FROM python:3.12.16-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+# Apply distribution security fixes published after the pinned base build.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 
 # HOST=0.0.0.0 is explicit here because main.py defaults to loopback: inside
 # this container the API reaches the service over the internal network, and the

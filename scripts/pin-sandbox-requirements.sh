@@ -5,7 +5,7 @@
 #
 # 1. Resolves the full dependency closure of the exact top-level pins in
 #    requirements.in with pip's resolver, inside the SAME interpreter image the
-#    sandbox base is built from (the pinned python:3.12.14-slim@sha256:… of
+#    sandbox base is built from (the pinned python:3.12.16-slim@sha256:… of
 #    sandbox/Dockerfile), restricted to binary wheels (`--only-binary=:all:`,
 #    no sdist builds).
 #    Falls back to the local python3 when Docker is unavailable.

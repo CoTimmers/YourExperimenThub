@@ -17,7 +17,8 @@
 #   scripts/lint.sh               # skips a missing tool (says so)
 #   LINT_STRICT=1 scripts/lint.sh # CI: a missing tool is a failure
 #
-# Tools: python3, node, git; shellcheck and actionlint at the versions CI uses
+# Tools: python3, node, git; Bash 4+ for Linux backup-script syntax checks;
+# ShellCheck and actionlint at the versions CI uses
 # (scripts/ci-tools.sh install ~/.local/bin shellcheck actionlint); docker
 # with Compose v2 for step 5.
 
@@ -47,11 +48,21 @@ fi
 echo "checker tests: $(grep -m 1 '^Ran ' <<<"$tests"), OK"
 
 echo "Checking shell scripts…"
+if ((BASH_VERSINFO[0] < 4)); then
+  missing_tool "Bash 4+" "Bash syntax checks (the Linux backup scripts use coproc); ShellCheck still checks them when installed"
+fi
 # Tracked and new (not ignored) files, so a script is linted before its first commit.
-mapfile -t shell_scripts < <(git ls-files --cached --others --exclude-standard '*.sh' '*.envsh' | sort -u)
+shell_scripts=()
+# macOS ships Bash 3.2, which has no mapfile. NUL-delimited paths also keep
+# names containing whitespace intact.
+while IFS= read -r -d '' script; do
+  shell_scripts+=("$script")
+done < <(git ls-files --cached --others --exclude-standard -z '*.sh' '*.envsh')
 for script in "${shell_scripts[@]}"; do
   case "$(head -n 1 "$script")" in
-    *bash*) bash -n "$script" ;;
+    *bash*)
+      if ((BASH_VERSINFO[0] >= 4)); then "$BASH" -n "$script"; fi
+      ;;
     *) sh -n "$script" ;;
   esac
 done
@@ -82,11 +93,11 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   executor=(EXECUTOR_TOKEN=12345678901234567890123456789012 DOCKER_GID=0)
   tls=(PUBLIC_HOSTNAME=yeh.example.org ACME_EMAIL=ops@example.org)
   validate() { # label, then VAR=value… -- compose arguments
-    local label=$1 assignments=()
+    local label=$1 compose_env=(env -u COMPOSE_FILE -u COMPOSE_PROFILES)
     shift
-    while [[ $1 != -- ]]; do assignments+=("$1"); shift; done
+    while [[ $1 != -- ]]; do compose_env+=("$1"); shift; done
     shift
-    env -u COMPOSE_FILE -u COMPOSE_PROFILES "${assignments[@]}" \
+    "${compose_env[@]}" \
       docker compose --project-directory "$repo_root" --env-file /dev/null "$@" config --quiet
     echo "  $label: valid"
   }

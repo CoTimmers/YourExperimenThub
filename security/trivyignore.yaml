@@ -29,118 +29,19 @@
 # https://github.com/tianon/gosu/blob/master/SECURITY.md), and the stack runs
 # postgres as `user: postgres`, where the entrypoint never calls it.
 
+
 vulnerabilities:
-  # --- Caddy (docker-compose.tls.yml), the public TLS edge — reviewed 2026-09-30.
-  # caddy 2.11.4 (June 2026, the latest release; its image was rebuilt on
-  # 2026-09-23) is compiled with Go 1.26.3 and older golang.org/x modules; the
-  # fixes need a Caddy release built with Go >= 1.26.6. Nothing to take yet:
-  # Dependabot proposes the release as soon as it exists (compose-images group).
-  # Most entries concern code Caddy never runs in this configuration (only
-  # TLS termination, ACME and reverse_proxy to nginx: infra/caddy/Caddyfile);
-  # the first four are availability risks on the edge (restart: unless-stopped,
-  # nginx rate limits behind it). If they become pressing before a release,
-  # build Caddy with a current Go toolchain (xcaddy, the caddy:*-builder image).
-  # Short expiry on purpose: re-check upstream at least monthly.
-  - id: CVE-2026-56862
+  # Caddy 2.11.9: reviewed 2026-12-13 against infra/caddy/Caddyfile.
+  # Alpine packages receive security updates in infra/caddy/Dockerfile.
+  # These two Go module fixes need a new upstream Caddy binary. Both concern
+  # code paths unused by this TLS/reverse-proxy-only configuration.
+  # https://github.com/klauspost/compress/releases/tag/v1.20.2
+  - id: CVE-2026-116591
     paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; crypto/tls: endless KeyUpdate messages (DoS) — reachable on the TLS listener."
-    expired_at: 2026-10-31
-  - id: CVE-2026-56860
+    statement: "Caddy 2.11.9 embeds compress 1.20.1; the vulnerable zstd decoder is unused: no zstd decoding is configured and the reverse proxy passes response bodies through. Remove when Caddy bundles compress >=1.20.2; re-review before enabling a handler that decodes zstd input."
+    expired_at: 2027-01-12
+  # https://pkg.go.dev/vuln/GO-2026-6860
+  - id: CVE-2026-78661
     paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; net/url: quadratic path resolution (DoS) — request URLs, reachable."
-    expired_at: 2026-10-31
-  - id: CVE-2026-42504
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; mime: crafted MIME header (DoS) — plausibly reachable through header parsing."
-    expired_at: 2026-10-31
-  - id: CVE-2026-39821
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; x/net/idna in the standard library: Punycode labels — host names, plausibly reachable."
-    expired_at: 2026-10-31
-  - id: CVE-2026-27145
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; crypto/x509: DNS SAN processing (DoS) — only certificates Caddy parses: its own and Let's Encrypt's; client certificates are not requested."
-    expired_at: 2026-10-31
-  - id: CVE-2026-33818
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; encoding/asn1: recursion (DoS) — reached through x509 parsing of the same trusted certificates."
-    expired_at: 2026-10-31
-  - id: CVE-2026-46600
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; x/net/dns/dnsmessage: invalid DNS record (DoS) — only answers of the host's resolver during ACME."
-    expired_at: 2026-10-31
-  - id: CVE-2026-56853
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; net/http: unencrypted HTTP/2 (h2c) DoS — h2c is not enabled (protocols h1 h2 h3)."
-    expired_at: 2026-10-31
-  - id: CVE-2026-39822
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; os.Root symlink traversal — no file server is configured."
-    expired_at: 2026-10-31
-  - id: CVE-2026-56858
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; html/template XSS — the templates directive is not used."
-    expired_at: 2026-10-31
-  - id: CVE-2026-56859
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; encoding/xml recursion — no XML is parsed."
-    expired_at: 2026-10-31
-  - id: CVE-2026-56852
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; x/text invalid UTF-8 (DoS) — reached only through the same idna/host-name paths as CVE-2026-39821."
-    expired_at: 2026-10-31
-  - id: CVE-2026-56854
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; x/crypto/ssh — SSH is not used by Caddy."
-    expired_at: 2026-10-31
-  - id: CVE-2026-84304
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; gRPC — not used (no tracing exporter, no gRPC upstream)."
-    expired_at: 2026-10-31
-  - id: CVE-2026-84445
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; gRPC — not used (no tracing exporter, no gRPC upstream)."
-    expired_at: 2026-10-31
-  - id: GHSA-hrxh-6v49-42gf
-    paths: [usr/bin/caddy]
-    statement: "Caddy 2.11.4 has no fixed release yet; gRPC xDS/RBAC — not used."
-    expired_at: 2026-10-31
-
-  # --- OpenSSL of the python:3.12.14-slim images (recommender, executor,
-  # egress-proxy, sandbox base) — reviewed 2026-09-30. Debian fixed both in
-  # 3.5.7-1~deb13u3 on 2026-09-29; the official python image has not been
-  # rebuilt yet (Dependabot proposes the new digest in one pull request for
-  # the four Dockerfiles). QUIC and DTLS are not used by any of these
-  # services (Python's ssl module, pip over TLS 1.2/1.3 only). Scoped to the
-  # base image's Debian OpenSSL packages (3.5.7-1~deb13u2): a rebuilt base
-  # and the Alpine-based images are scanned normally.
-  - id: CVE-2026-75804
-    purls:
-      - pkg:deb/debian/libssl3t64@3.5.7-1~deb13u2
-      - pkg:deb/debian/openssl@3.5.7-1~deb13u2
-      - pkg:deb/debian/openssl-provider-legacy@3.5.7-1~deb13u2
-    statement: "QUIC flow-control DoS; no service here uses OpenSSL's QUIC; fixed in Debian 3.5.7-1~deb13u3, waiting for the rebuilt python base image."
-    expired_at: 2026-10-31
-  - id: CVE-2026-84782
-    purls:
-      - pkg:deb/debian/libssl3t64@3.5.7-1~deb13u2
-      - pkg:deb/debian/openssl@3.5.7-1~deb13u2
-      - pkg:deb/debian/openssl-provider-legacy@3.5.7-1~deb13u2
-    statement: "DTLS handshake retransmission information disclosure; no DTLS here; fixed in Debian 3.5.7-1~deb13u3, waiting for the rebuilt python base image."
-    expired_at: 2026-10-31
-
-  # --- PCRE2 of the python:3.12.14-slim images (recommender, executor,
-  # egress-proxy, sandbox base) — reviewed 2026-10-01. Debian fixed it in
-  # 10.46-1~deb13u3; the official python image (digest f77ac9e4…, Debian
-  # 13.7) has not been rebuilt yet. libpcre2-8-0 is only loaded by system
-  # tools (through libselinux1, grep): no service compiles a regular
-  # expression with PCRE2 — Python's `re` is its own engine and the
-  # executor, the egress proxy and the recommender are Python processes —
-  # and researcher code in a sandbox already runs arbitrary code there
-  # (inside gVisor), so a PCRE2 bug gives it nothing more. Scoped to the
-  # vulnerable build: a rebuilt base image is scanned normally.
-  - id: CVE-2026-103111
-    purls:
-      - pkg:deb/debian/libpcre2-8-0@10.46-1~deb13u2
-    statement: "PCRE2 out-of-bounds write via a crafted pattern; no service here compiles a pattern with PCRE2 (Python's re is separate); fixed in Debian 10.46-1~deb13u3, waiting for the rebuilt python base image."
-    expired_at: 2026-10-31
+    statement: "Caddy 2.11.9 embeds x/net 0.60.0; the vulnerable HTML parser is unused by TLS termination and reverse_proxy (no templates or HTML processing). Remove when Caddy bundles x/net >=0.62.0; re-review before enabling HTML-processing handlers."
+    expired_at: 2027-01-12

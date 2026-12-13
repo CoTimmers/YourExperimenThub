@@ -31,9 +31,11 @@ x-logging: &logging
 
 services:
   caddy:
-    # Pinned by digest (tag kept for readability); the certificate logic lives
-    # in the image. Dependabot proposes updates.
-    image: caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+    # The upstream image is pinned in the Dockerfile; build-time Alpine
+    # security updates cover the interval between upstream image rebuilds.
+    build:
+      context: ./infra/caddy
+    image: yourexperimenthub-caddy:local
     environment:
       PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:?PUBLIC_HOSTNAME is required with the TLS overlay (the site's DNS name)}
       ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required with the TLS overlay (contact of the Let's Encrypt account)}

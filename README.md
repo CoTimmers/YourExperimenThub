@@ -1,5 +1,7 @@
 # YourExperimenThub
 
+[![CI](https://github.com/CoTimmers/YourExperimenThub/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CoTimmers/YourExperimenThub/actions/workflows/ci.yml)
+
 A self-hostable platform for researchers to build online experiments around
 recommender systems in a YouTube-like video interface. Researchers configure
 datasets, algorithms, participant flows, feedback signals, and sharing options;
@@ -25,6 +27,7 @@ development and tests, a Docker Compose stack in production.
 | Update a deployment (and roll back) | [OPERATIONS.md](OPERATIONS.md#updating-a-deployment) |
 | Report a vulnerability; supply chain and scanning | [SECURITY.md](SECURITY.md) |
 | Understand CI, pins and Dependabot | [CONTRIBUTING.md](CONTRIBUTING.md#continuous-integration) |
+| Review maintenance updates | [CHANGELOG.md](CHANGELOG.md) |
 | Run it for real participants (GDPR) | [Privacy / GDPR](#privacy--gdpr) and [Terms of Use](#terms-of-use) |
 
 ## Features
@@ -131,8 +134,8 @@ Browser ──▶ Caddy (TLS overlay: Let's Encrypt, the only public ports)
 
 ## Development quickstart
 
-Prerequisites: Node.js 20.19+ (22 recommended), npm, Python 3.10+ (3.12
-recommended), and Docker with Compose v2 (the development PostgreSQL runs in a
+Prerequisites: Node.js 22.13+ on the 22 LTS line (see `.nvmrc`) or Node.js 24+,
+npm, Python 3.12+, and Docker with Compose v2 (the development PostgreSQL runs in a
 container, and so do the backend tests). Install `ffmpeg` too if you want
 generated thumbnails, duration metadata, and the seeded demo videos.
 

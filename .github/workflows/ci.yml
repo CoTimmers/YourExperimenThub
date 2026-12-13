@@ -35,7 +35,7 @@ concurrency:
 env:
   # The runner's Python, the same release as the python:3.12.N-slim base of
   # the images (updated by hand with it; Dependabot does not see this line).
-  PYTHON_VERSION: "3.12.14"
+  PYTHON_VERSION: "3.12.16"
 
 jobs:
   # Pins, shell scripts, workflows, Compose files (scripts/lint.sh).
@@ -267,6 +267,7 @@ jobs:
           docker build -t yeh-ci/executor:scan --build-context sandbox=./sandbox executor/
           docker build -t yeh-ci/egress-proxy:scan infra/egress-proxy/
           docker build -t yeh-ci/sandbox-base:scan sandbox/
+          docker build -t yeh-ci/caddy:scan infra/caddy/
       - name: Scan the images (fixable HIGH/CRITICAL fail)
         run: |
           # The digest-pinned third-party images of the Compose files, read by
@@ -275,7 +276,7 @@ jobs:
           mapfile -t third_party <<<"$compose_images"
           bash scripts/security-scan.sh images \
             yeh-ci/api:scan yeh-ci/frontend:scan yeh-ci/recommender:scan yeh-ci/executor:scan \
-            yeh-ci/egress-proxy:scan yeh-ci/sandbox-base:scan "${third_party[@]}"
+            yeh-ci/egress-proxy:scan yeh-ci/sandbox-base:scan yeh-ci/caddy:scan "${third_party[@]}"
         env:
           REPORT_DIR: ${{ runner.temp }}/security-reports
       - name: SBOM of the repository's lockfiles

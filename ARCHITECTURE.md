@@ -312,7 +312,8 @@ production behaviour.
   server substitutes a participant's values URL-encoded and returns their
   link with the progress only once their study is `completed`, and the web
   app navigates to it only then.
-- Zod-validated bodies/params/queries; Prisma parameterized queries (the few
+- Zod 4 validates bodies/params/queries and rejects oversized constrained
+  collections before validating their elements; Prisma parameterized queries (the few
   raw SQL statements are parameterized). Input containing U+0000, which
   PostgreSQL text cannot store, is rejected with `400` before any query.
 - Visibility convention (single source: API-CONTRACT.md): private = owner-only
@@ -474,9 +475,11 @@ production behaviour.
   by the api service, never pulled). Every base and third-party image is
   pinned as `name:tag@sha256:digest` (one pin per image across the
   repository, enforced by `scripts/check-pins.py`), dependencies install
-  only from lockfiles (`npm ci`, `pip install --require-hashes`; the API
-  image's Alpine packages, ffmpeg and openssl, are resolved at build time),
-  and the runtime API image carries no package manager. Dependabot proposes updates
+  only from lockfiles (`npm ci`, `pip install --require-hashes`; OS packages
+  are resolved at build time). The API, frontend and Caddy images apply
+  Alpine security updates, and all Python images apply Debian security updates
+  during each build. Caddy is built from `infra/caddy/Dockerfile`.
+  The runtime API image carries no package manager. Dependabot proposes updates
   weekly; CI scans every image (Trivy), the lockfiles (npm audit,
   pip-audit) and the git history (gitleaks) and publishes CycloneDX SBOMs
   (CONTRIBUTING.md "Continuous integration", SECURITY.md).
