@@ -137,7 +137,7 @@ services:
   postgres:
     # Pinned by digest (tag kept for readability); Dependabot proposes updates,
     # never a new major (that needs a dump/restore: OPERATIONS.md).
-    image: postgres:16.16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     # Explicit sizing instead of the image defaults (128 MB shared_buffers,
     # 4 MB work_mem, 2 parallel workers per query, spinning-disk costs).
     # Defaults suit a 4-8 GB VPS that also runs the API and the recommender;
